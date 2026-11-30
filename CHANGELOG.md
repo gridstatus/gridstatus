@@ -18,7 +18,7 @@
 * Add `MISO.get_lmp_day_ahead_hourly_ex_ante` and `MISO.get_lmp_day_ahead_hourly_ex_post`, which read day-ahead LMPs from MISO's public daily market report files (`YYYYMMDD_da_exante_lmp.csv` and `YYYYMMDD_da_expost_lmp.csv`) and need no API key. They return the same columns, types, `Market` and `Location Type` values, and row order as the `MISOAPI` methods of the same name, with `Energy` computed as `LMP` minus `Congestion` minus `Loss`. A single date returns the whole market day, a date range returns the hours from `date` up to `end`, and a market day whose file MISO does not serve raises `NoDataFoundException`.
 
 #### NYISO
-* `NYISO.get_fuel_mix` returns a `Solar` column, which NYISO has reported since November 23, 2026. Days from then on are read from oasis-postings, whose fuel mix has solar; earlier days still come from mis.nyiso.com, which leaves solar out, so `Solar` is empty for them. oasis-postings calls `Other Fossil Fuels` "Oil" and `Other Renewables` "Other", and these keep their existing names.
+* `NYISO.get_fuel_mix` returns a `Solar` column, which NYISO has reported since November 23, 2026. The fuel mix is now read from oasis-postings, whose files match mis.nyiso.com's for every day and add solar, which mis.nyiso.com leaves out. `Solar` is empty before November 23, 2026, where oasis-postings reports zeros. oasis-postings calls `Other Fossil Fuels` "Oil" and `Other Renewables` "Other" from November 20, 2026, and these keep their existing names.
 
 ### Fixes
 

@@ -68,8 +68,7 @@ class OasisPosting(NamedTuple):
 # Keyed by the mis.nyiso.com filename because the zone and generator LMP files share
 # a dataset name but live in different oasis-postings folders. The load forecast
 # switches only where mis.nyiso.com stopped, because oasis-postings timestamps the
-# same file differently and earlier publish times would change. The fuel mix switches
-# on the first day oasis-postings reports solar, which mis.nyiso.com leaves out.
+# same file differently and earlier publish times would change.
 OASIS_POSTINGS = {
     LOAD_DATASET: OasisPosting("RT_ACTUAL_LOAD", "2001-05-26"),
     ZONAL_LOAD_HOURLY_DATASET: OasisPosting("INT_RT_ACT_LOAD", "2001-06-21"),
@@ -103,15 +102,18 @@ OASIS_POSTINGS = {
         "DAM_LIMITING_CONSTRAINTS",
         "2001-08-01",
     ),
-    FUEL_MIX_DATASET: OasisPosting("RT_FUEL_MIX", "2026-11-23"),
+    FUEL_MIX_DATASET: OasisPosting("RT_FUEL_MIX", "2015-12-09"),
 }
 
-# oasis-postings renamed these fuel categories on 2026-11-20. The values match
-# mis.nyiso.com's, so they keep mis.nyiso.com's names.
+# oasis-postings renamed these fuel categories on 2026-11-20. They keep their
+# earlier names.
 FUEL_MIX_CATEGORY_RENAMES = {
     "Oil": "Other Fossil Fuels",
     "Other": "Other Renewables",
 }
+# oasis-postings reports zero solar in the files before this day, when NYISO
+# started publishing it. Each day's file runs from 00:05 to the next midnight.
+FUEL_MIX_SOLAR_FIRST_DATE = "2026-11-23"
 
 
 def _get_oasis_postings_file(url: str) -> requests.Response:
@@ -382,6 +384,13 @@ class NYISO(ISOBase):
         ).reset_index()
 
         mix_df.columns.name = None
+
+        if "Solar" in mix_df.columns:
+            solar_first_date = pd.Timestamp(
+                FUEL_MIX_SOLAR_FIRST_DATE,
+                tz=self.default_timezone,
+            )
+            mix_df.loc[mix_df["Time"] <= solar_first_date, "Solar"] = np.nan
 
         return mix_df
 

@@ -116,7 +116,7 @@ class TestNYISO(BaseTestISO):
             "Wind",
         ]
         day = df["Time"].dt.strftime("%Y-%m-%d")
-        # 2026-11-22 is read from mis.nyiso.com, which has no solar
+        # oasis-postings reports zero solar before NYISO started publishing it
         assert df.loc[day == "2026-11-22", "Solar"].isna().all()
         assert df.loc[day == "2026-11-23", "Solar"].max() > 0
         # oasis-postings calls these "Other" and "Oil"
