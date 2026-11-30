@@ -1,6 +1,6 @@
 import io
 from typing import Literal
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from zipfile import ZipFile, ZipInfo
 
 import numpy as np
@@ -1427,7 +1427,7 @@ class TestNYISO(BaseTestISO):
                 "csv",
                 (
                     "Timestamp,PTID,Equipment Name,Scheduled Out Date/Time,Scheduled In Date/Time\n"
-                    "10/01/2024 00:00:00,101,Line A,10/01/2024 08:00:00,10/01/2024 09:00:00\n"
+                    "10/01/2024 00:00:00,101,Line A,10/1/2024 8:00,10/01/2024 09:00:00\n"
                 ),
             ),
         ],
@@ -1466,12 +1466,53 @@ class TestNYISO(BaseTestISO):
             },
         ]
 
-    def test_transmission_outage_scheduled_repeated_hour(self: "TestNYISO") -> None:
+    @pytest.mark.parametrize(
+        "modified",
+        ["Thu, 24 Sep 2026 13:38:36 GMT", "Sat, 26 Sep 2026 13:38:36 GMT"],
+    )
+    def test_transmission_outage_day_ahead_missing_zip_member(
+        self: "TestNYISO",
+        modified: str,
+    ) -> None:
+        buffer = io.BytesIO()
+        with ZipFile(buffer, "w") as archive:
+            archive.writestr("20260901outSched.csv", "")
+        monthly = Mock(status_code=200, content=buffer.getvalue())
+        daily = Mock(
+            status_code=200,
+            content=(
+                b"Timestamp,PTID,Equipment Name,Scheduled Out Date/Time,Scheduled In Date/Time\n"
+                b"09/25/2026 00:00:00,101,Line A,09/25/2026 08:00:00,09/25/2026 09:00:00\n"
+            ),
+            headers={"Last-Modified": modified},
+        )
+        with patch(
+            "gridstatus.nyiso.requests.get",
+            side_effect=[monthly, daily],
+        ) as get:
+            df = self.iso.get_transmission_outages_day_ahead_scheduled(
+                "2026-09-25",
+                archive=True,
+            )
+        assert get.call_args.args == (
+            "https://oasis-postings.prod.nysdi.com/DAM_SCHEDULED_OUTAGES/CSV/2026/09/25/outSched-20260925.csv",
+        )
+        assert df["Publish Time"].tolist() == [pd.Timestamp(modified)]
+
+    @pytest.mark.parametrize("jitter_seconds", [0, 1])
+    def test_transmission_outage_scheduled_repeated_hour(
+        self: "TestNYISO",
+        jitter_seconds: int,
+    ) -> None:
         postings = pd.date_range(
             "2026-11-01 00:30",
             periods=5,
             freq="30min",
             tz=self.iso.default_timezone,
+        )
+        # The clock can fall back between postings without repeating an exact wall timestamp.
+        postings = postings[:3].append(
+            postings[3:] + pd.Timedelta(seconds=jitter_seconds),
         )
         csv = (
             "Timestamp,PTID,Equipment Name,Scheduled Out Date/Time,Scheduled In Date/Time\n"

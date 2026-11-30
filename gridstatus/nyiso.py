@@ -294,7 +294,12 @@ class NYISO(ISOBase):
             times.notna()
             & times.dt.tz_localize(self.default_timezone, ambiguous="NaT").isna()
         )
-        if not is_ambiguous.any() or times[is_ambiguous].duplicated().any():
+        ambiguous_times = times[is_ambiguous]
+        if (
+            ambiguous_times.empty
+            or ambiguous_times.duplicated().any()
+            or not ambiguous_times.is_monotonic_increasing
+        ):
             return "infer"
 
         if last_modified is None:
@@ -821,12 +826,30 @@ class NYISO(ISOBase):
                     ),
                     None,
                 )
-                if member is None:
+                if member is not None:
+                    content = monthly_zip.read(member)
+                    published = pd.Timestamp(
+                        *member.date_time,
+                        tz=self.default_timezone,
+                    )
+            if member is None:
+                if legacy:
                     raise NoDataFoundException(
                         f"No day-ahead outage file for {day:%Y-%m-%d}",
                     )
-                content = monthly_zip.read(member)
-                published = pd.Timestamp(*member.date_time, tz=self.default_timezone)
+                response = self._get_outage_file(
+                    f"{OASIS_POSTINGS_URL}/DAM_SCHEDULED_OUTAGES/CSV/{day:%Y/%m/%d}/outSched-{day:%Y%m%d}.csv",
+                    verbose,
+                )
+                published = pd.Timestamp(response.headers["Last-Modified"]).tz_convert(
+                    self.default_timezone,
+                )
+                # Migrated historical files can carry the migration date instead of the posting time.
+                if published >= day + pd.DateOffset(days=2):
+                    raise NoDataFoundException(
+                        f"No original publication time for {day:%Y-%m-%d}",
+                    )
+                content = response.content
 
         if legacy:
             # Header gives the run/operating dates. A line containing just 0
@@ -877,10 +900,23 @@ class NYISO(ISOBase):
             }
         df = df.rename(columns=dates)
         for col in dates.values():
-            df[col] = pd.to_datetime(
-                df[col].replace("MM/DD/CCYY HH:MM:SS", pd.NA),
-                format="%Y-%b-%d %H:%M" if legacy else "%m/%d/%Y %H:%M:%S",
-            ).dt.tz_localize(
+            values = df[col].replace("MM/DD/CCYY HH:MM:SS", pd.NA)
+            if legacy:
+                parsed = pd.to_datetime(values, format="%Y-%b-%d %H:%M")
+            else:
+                parsed = pd.to_datetime(
+                    values,
+                    format="%m/%d/%Y %H:%M:%S",
+                    errors="coerce",
+                )
+                # Some archived CSVs omit seconds, including the April 3, 2006 forecast.
+                minutes = values.notna() & parsed.isna()
+                if minutes.any():
+                    parsed.loc[minutes] = pd.to_datetime(
+                        values.loc[minutes],
+                        format="%m/%d/%Y %H:%M",
+                    )
+            df[col] = parsed.dt.tz_localize(
                 self.default_timezone,
                 ambiguous=True,
                 nonexistent="shift_forward",
