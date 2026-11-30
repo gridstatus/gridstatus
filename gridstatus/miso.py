@@ -455,15 +455,16 @@ class MISO(ISOBase):
 
         logger.info(f"Downloading mom forecast data from {url}")
 
-        try:
-            # Ignore the UserWarning from openpyxl about styles
-            warnings.filterwarnings("ignore", category=UserWarning, module="openpyxl")
-            excel_file = pd.ExcelFile(url, engine="openpyxl")
-        except urllib.error.HTTPError as e:
-            if e.status == 404:
-                raise NoDataFoundException(
-                    f"No solar or wind forecast found for {date}",
-                )
+        response = requests.get(url, timeout=60)
+        if response.status_code == 404:
+            raise NoDataFoundException(
+                f"No solar or wind forecast found for {date}",
+            )
+        response.raise_for_status()
+
+        # Ignore the UserWarning from openpyxl about styles
+        warnings.filterwarnings("ignore", category=UserWarning, module="openpyxl")
+        excel_file = pd.ExcelFile(io.BytesIO(response.content), engine="openpyxl")
 
         return excel_file
 
