@@ -98,6 +98,32 @@ class TestNYISO(BaseTestISO):
         assert df["Time"].dt.date.nunique() == 3  # 2 days in range + 1 day for midnight
         self._check_fuel_mix(df)
 
+    def test_get_fuel_mix_solar_from_oasis_postings(self):
+        with nyiso_vcr.use_cassette(
+            "test_get_fuel_mix_solar_from_oasis_postings_2026-11-22_2026-11-23.yaml",
+        ):
+            df = self.iso.get_fuel_mix(start="2026-11-22", end="2026-11-23")
+
+        assert list(df.columns) == [
+            "Time",
+            "Dual Fuel",
+            "Hydro",
+            "Natural Gas",
+            "Nuclear",
+            "Other Fossil Fuels",
+            "Other Renewables",
+            "Solar",
+            "Wind",
+        ]
+        day = df["Time"].dt.strftime("%Y-%m-%d")
+        # 2026-11-22 is read from mis.nyiso.com, which has no solar
+        assert df.loc[day == "2026-11-22", "Solar"].isna().all()
+        assert df.loc[day == "2026-11-23", "Solar"].max() > 0
+        # oasis-postings calls these "Other" and "Oil"
+        assert df.loc[day == "2026-11-23", "Other Renewables"].notna().all()
+        assert df.loc[day == "2026-11-23", "Other Fossil Fuels"].notna().all()
+        self._check_fuel_mix(df)
+
     @pytest.mark.parametrize(
         "date,end",
         [
