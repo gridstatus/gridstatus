@@ -1,4 +1,5 @@
 import io
+from pathlib import Path
 from typing import Literal
 from unittest.mock import patch
 
@@ -17,6 +18,11 @@ from gridstatus.tests.vcr_utils import RECORD_MODE, setup_vcr
 nyiso_vcr = setup_vcr(
     source="nyiso",
     record_mode=RECORD_MODE,
+)
+
+
+OUTAGE_SAMPLES = str(
+    Path(__file__).resolve().parents[1] / "fixtures/nyiso/outage_samples.yaml",
 )
 
 
@@ -1311,7 +1317,7 @@ class TestNYISO(BaseTestISO):
             ).all()
 
     def test_get_transmission_outage_schedules(self: "TestNYISO") -> None:
-        with nyiso_vcr.use_cassette("test_get_transmission_outage_schedules.yaml"):
+        with nyiso_vcr.use_cassette(OUTAGE_SAMPLES, record_mode="none"):
             df = self.iso.get_transmission_outage_schedules()
 
         assert df.columns.tolist() == [
@@ -1385,7 +1391,7 @@ class TestNYISO(BaseTestISO):
         day: str,
         columns: list[str],
     ) -> None:
-        with nyiso_vcr.use_cassette(f"{method}_{day}.yaml"):
+        with nyiso_vcr.use_cassette(OUTAGE_SAMPLES, record_mode="none"):
             df = getattr(self.iso, method)(
                 date=(day, pd.Timestamp(day) + pd.DateOffset(days=1)),
                 error="raise",
@@ -1409,7 +1415,7 @@ class TestNYISO(BaseTestISO):
             ]
 
     def test_transmission_outage_scheduled_repeated_hour(self: "TestNYISO") -> None:
-        with nyiso_vcr.use_cassette("scheduled_outages_2026-11-01.yaml"):
+        with nyiso_vcr.use_cassette(OUTAGE_SAMPLES, record_mode="none"):
             df = self.iso.get_transmission_outage_real_time_scheduled("2026-11-01")
         times = df["Publish Time"].drop_duplicates()
         assert pd.Timestamp("2026-11-01 01:30-04:00") in times.array
