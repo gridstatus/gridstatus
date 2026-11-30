@@ -2881,10 +2881,10 @@ class SPP(ISOBase):
             ).reset_index(drop=True)
 
         # Handle tuple date ranges by checking if the start is recent
-        if isinstance(date, tuple):
-            start = date[0]
-        else:
-            start = utils._handle_date(date, tz=self.default_timezone)
+        start = utils._handle_date(
+            date[0] if isinstance(date, tuple) else date,
+            tz=self.default_timezone,
+        )
 
         if utils.is_within_last_days(start, days=2, tz=self.default_timezone):
             url = f"{MARKETPLACE_BASE_URL}/chart-api/interchange-trend/asFile"
@@ -2895,7 +2895,7 @@ class SPP(ISOBase):
         # Historical data: download monthly CSV
         month_str = start.strftime("%b%Y")  # e.g., "Apr2015"
         # Starting March 2026, files use "TieFlows_SPP_" prefix
-        if start >= pd.Timestamp("2026-03-01"):
+        if start >= pd.Timestamp("2026-03-01", tz=self.default_timezone):
             filename = f"TieFlows_SPP_{month_str}.csv"
         else:
             filename = f"TieFlows_{month_str}.csv"
@@ -2912,7 +2912,9 @@ class SPP(ISOBase):
                 )
             raise
 
-        # Normalize historical column names to match real-time format
+        # Normalize historical column names to match real-time format. Since
+        # Apr2026 some files name the time column "#GMTTIME" instead of "GMTTIME".
+        df.columns = df.columns.str.strip().str.lstrip("#")
         df = df.rename(
             columns={
                 "GMTTIME": "GMTTime",
@@ -2957,10 +2959,10 @@ class SPP(ISOBase):
             ).reset_index(drop=True)
 
         # Handle tuple date ranges by checking if the start is recent
-        if isinstance(date, tuple):
-            start = date[0]
-        else:
-            start = utils._handle_date(date, tz=self.default_timezone)
+        start = utils._handle_date(
+            date[0] if isinstance(date, tuple) else date,
+            tz=self.default_timezone,
+        )
 
         if utils.is_within_last_days(start, days=2, tz=self.default_timezone):
             url = f"{MARKETPLACE_BASE_URL}/chart-api/interchange-trend-swpw/asFile"
@@ -2986,7 +2988,9 @@ class SPP(ISOBase):
                 )
             raise
 
-        # Normalize historical column names to match real-time format
+        # Normalize historical column names to match real-time format. Since
+        # Apr2026 some files name the time column "#GMTTIME" instead of "GMTTIME".
+        df.columns = df.columns.str.strip().str.lstrip("#")
         df = df.rename(
             columns={
                 "GMTTIME": "GMTTime",
