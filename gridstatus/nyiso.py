@@ -3,6 +3,7 @@ from email.utils import parsedate_to_datetime
 from enum import StrEnum
 from io import BytesIO
 from typing import BinaryIO, Literal, NamedTuple
+from zipfile import ZipFile
 
 import numpy as np
 import pandas as pd
@@ -73,6 +74,8 @@ class OasisPosting(NamedTuple):
 # switches only where mis.nyiso.com stopped, because oasis-postings timestamps the
 # same file differently and earlier publish times would change.
 OASIS_POSTINGS = {
+    "SCLineOutages": OasisPosting("RT_SCHEDULED_OUTAGES", "2005-02-01"),
+    "RTLineOutages": OasisPosting("RT_ACTUAL_OUTAGE", "2008-11-01"),
     LOAD_DATASET: OasisPosting("RT_ACTUAL_LOAD", "2001-05-26"),
     ZONAL_LOAD_HOURLY_DATASET: OasisPosting("INT_RT_ACT_LOAD", "2001-06-21"),
     LOAD_FORECAST_DATASET: OasisPosting("ISO_LF", "2026-10-12"),
@@ -675,12 +678,12 @@ class NYISO(ISOBase):
         The file has no DST indicator. For a repeated hour, use its first
         occurrence. For a skipped hour, use the next valid local time.
         """
-        if verbose:
-            logger.info(f"Requesting {TRANSMISSION_OUTAGE_SCHEDULES_URL}")
-        response = requests.get(TRANSMISSION_OUTAGE_SCHEDULES_URL, timeout=30)
-        response.raise_for_status()
+        response = self._get_outage_file(TRANSMISSION_OUTAGE_SCHEDULES_URL, verbose)
         df = pd.read_csv(BytesIO(response.content), dtype="string")
         df["PTID"] = df["PTID"].astype("Int64")
+        df["Publish Time"] = pd.Timestamp(response.headers["Last-Modified"]).tz_convert(
+            self.default_timezone,
+        )
 
         for column, values, date_format in (
             ("Interval Start", df["Date Out"] + " " + df["Time Out"], "%m/%d/%Y %H:%M"),
@@ -695,6 +698,7 @@ class NYISO(ISOBase):
 
         return df[
             [
+                "Publish Time",
                 "Interval Start",
                 "Interval End",
                 "PTID",
@@ -708,6 +712,184 @@ class NYISO(ISOBase):
                 "ARR",
             ]
         ]
+
+    @support_date_range(frequency="DAY_START")
+    def get_transmission_outage_real_time_scheduled(
+        self: "NYISO",
+        date: str | pd.Timestamp | tuple[pd.Timestamp, pd.Timestamp],
+        end: str | pd.Timestamp | None = None,
+        verbose: bool = False,
+    ) -> pd.DataFrame:
+        """P-54A scheduled outage rosters for the requested Eastern report days.
+
+        PTID-based files begin February 1, 2005. Each publication may contain
+        multiple schedules for the same equipment and start time.
+        """
+        return self._get_real_time_outage_report(date, scheduled=True, verbose=verbose)
+
+    @support_date_range(frequency="DAY_START")
+    def get_transmission_outages_real_time_actual(
+        self: "NYISO",
+        date: str | pd.Timestamp | tuple[pd.Timestamp, pd.Timestamp],
+        end: str | pd.Timestamp | None = None,
+        verbose: bool = False,
+    ) -> pd.DataFrame:
+        """P-54B actual outage rosters for the requested Eastern report days.
+
+        Each publication lists the equipment observed out and its outage start.
+        NYISO does not report a restoration time.
+        """
+        return self._get_real_time_outage_report(date, scheduled=False, verbose=verbose)
+
+    def _get_real_time_outage_report(
+        self: "NYISO",
+        day: pd.Timestamp,
+        *,
+        scheduled: bool,
+        verbose: bool,
+    ) -> pd.DataFrame:
+        filename = "SCLineOutages" if scheduled else "RTLineOutages"
+        posting = OASIS_POSTINGS[filename]
+        if day.date() < pd.Timestamp(posting.first_date).date():
+            raise NoDataFoundException(
+                f"{filename} PTID reports begin {posting.first_date}",
+            )
+        url = (
+            f"{OASIS_POSTINGS_URL}/{posting.folder}/CSV/{day:%Y/%m/%d}/"
+            f"{filename}-{day:%Y%m%d}.csv"
+        )
+        response = self._get_outage_file(url, verbose)
+        df = pd.read_csv(BytesIO(response.content), dtype="string")
+        df.columns = df.columns.str.strip()
+        stamps = pd.to_datetime(df["Timestamp"], format="%m/%d/%Y %H:%M:%S")
+        # The daily file is in posting order. Localize each consecutive block
+        # once, so all equipment in a posting shares the same fall-back fold.
+        if stamps.isna().any():
+            raise ValueError("NYISO outage roster contains a missing publication time")
+        blocks = stamps.ne(stamps.shift())
+        times = stamps[blocks]
+        localized = times.dt.tz_localize(
+            self.default_timezone,
+            ambiguous=self._infer_daylight_time(times, last_modified=None),
+        )
+        df["Publish Time"] = localized.reindex(df.index).ffill()
+        return self._format_outage_roster(df, scheduled)
+
+    @support_date_range(frequency="DAY_START")
+    def get_transmission_outages_day_ahead_scheduled(
+        self: "NYISO",
+        date: str | pd.Timestamp | tuple[pd.Timestamp, pd.Timestamp],
+        end: str | pd.Timestamp | None = None,
+        verbose: bool = False,
+        *,
+        archive: bool = False,
+    ) -> pd.DataFrame:
+        """P-54C day-ahead schedules by operating day, including the TXT archive.
+
+        Publish Time is the modification time of the individual MIS file. Older
+        files retain that time in their ZIP entry with two-second precision.
+        Set archive=True to use that same timestamp for recent reports and replays.
+        """
+        day = date.normalize()
+        recent = pd.Timestamp.now(tz=self.default_timezone).normalize() - pd.DateOffset(
+            days=7,
+        )
+        root = "https://mis.nyiso.com/public"
+        legacy = day < pd.Timestamp("2005-02-01", tz=self.default_timezone)
+        if day >= recent and not archive:
+            response = self._get_outage_file(
+                f"{root}/csv/outSched/{day:%Y%m%d}outSched.csv",
+                verbose,
+            )
+            content = response.content
+            published = pd.Timestamp(response.headers["Last-Modified"]).tz_convert(
+                self.default_timezone,
+            )
+        else:
+            ext = "txt" if legacy else "csv"
+            response = self._get_outage_file(
+                f"{root}/{ext}/outSched/{day:%Y%m}01outSched_{ext}.zip",
+                verbose,
+            )
+            with ZipFile(BytesIO(response.content)) as monthly_zip:
+                filename = f"{day:%Y%m%d}outsched.{ext}"
+                member = next(
+                    (
+                        i
+                        for i in monthly_zip.infolist()
+                        if i.filename.lower() == filename
+                    ),
+                    None,
+                )
+                if member is None:
+                    raise NoDataFoundException(
+                        f"No day-ahead outage file for {day:%Y-%m-%d}",
+                    )
+                content = monthly_zip.read(member)
+                published = pd.Timestamp(*member.date_time, tz=self.default_timezone)
+
+        if legacy:
+            # Header gives the run/operating dates. A line containing just 0
+            # delimits the equipment records. Equipment names may contain spaces.
+            rows = [
+                line.split("  ")
+                for line in content.decode().splitlines()[1:]
+                if line.strip() and line.strip() != "0"
+            ]
+            df = pd.DataFrame(
+                [[part.strip() for part in row if part.strip()] for row in rows],
+                columns=[
+                    "PTID",
+                    "Equipment Name",
+                    "Scheduled Out Date/Time",
+                    "Scheduled In Date/Time",
+                    "Type",
+                ],
+            )
+        else:
+            df = pd.read_csv(BytesIO(content), dtype="string")
+            df.columns = df.columns.str.strip()
+        df["Publish Time"] = published
+        df["Market Date"] = day.date()
+        return self._format_outage_roster(df, scheduled=True, legacy=legacy)
+
+    @staticmethod
+    def _get_outage_file(url: str, verbose: bool) -> requests.Response:
+        if verbose:
+            logger.info(f"Requesting {url}")
+        response = requests.get(url, timeout=30)
+        if response.status_code == 404:
+            raise NoDataFoundException(f"No outage report at {url}")
+        response.raise_for_status()
+        return response
+
+    def _format_outage_roster(
+        self: "NYISO",
+        df: pd.DataFrame,
+        scheduled: bool,
+        legacy: bool = False,
+    ) -> pd.DataFrame:
+        dates = {"Outage Date/Time": "Interval Start"}
+        if scheduled:
+            dates = {
+                "Scheduled Out Date/Time": "Interval Start",
+                "Scheduled In Date/Time": "Interval End",
+            }
+        df = df.rename(columns=dates)
+        for col in dates.values():
+            df[col] = pd.to_datetime(
+                df[col].replace("MM/DD/CCYY HH:MM:SS", pd.NA),
+                format="%Y-%b-%d %H:%M" if legacy else "%m/%d/%Y %H:%M:%S",
+            ).dt.tz_localize(
+                self.default_timezone,
+                ambiguous=True,
+                nonexistent="shift_forward",
+            )
+        df["PTID"] = df["PTID"].astype("Int64")
+        columns = ["Publish Time", *dates.values(), "PTID", "Equipment Name"]
+        if "Market Date" in df:
+            columns.insert(1, "Market Date")
+        return df[columns].drop_duplicates().reset_index(drop=True)
 
     @support_date_range(frequency="MONTH_START")
     def get_zonal_load_hourly(

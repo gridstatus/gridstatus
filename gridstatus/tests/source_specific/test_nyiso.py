@@ -1315,6 +1315,7 @@ class TestNYISO(BaseTestISO):
             df = self.iso.get_transmission_outage_schedules()
 
         assert df.columns.tolist() == [
+            "Publish Time",
             "Interval Start",
             "Interval End",
             "PTID",
@@ -1344,6 +1345,9 @@ class TestNYISO(BaseTestISO):
         )
         with patch("gridstatus.nyiso.requests.get") as get:
             get.return_value.content = csv
+            get.return_value.headers = {
+                "Last-Modified": "Mon, 30 Nov 2026 05:15:36 GMT",
+            }
             df = self.iso.get_transmission_outage_schedules()
 
         row = df.iloc[0]
@@ -1353,6 +1357,68 @@ class TestNYISO(BaseTestISO):
         assert row["ARR"] == "09"
         assert df.iloc[1]["Interval Start"] == pd.Timestamp("2026-01-02 00:01-05:00")
         assert df.iloc[1][["Status", "Status Date", "Message", "ARR"]].isna().all()
+
+    @pytest.mark.parametrize(
+        ("method", "day", "columns"),
+        [
+            (
+                "get_transmission_outage_real_time_scheduled",
+                "2005-02-01",
+                ["Interval End"],
+            ),
+            ("get_transmission_outages_real_time_actual", "2008-11-01", []),
+            (
+                "get_transmission_outages_day_ahead_scheduled",
+                "2001-12-23",
+                ["Market Date", "Interval End"],
+            ),
+            (
+                "get_transmission_outages_day_ahead_scheduled",
+                "2024-10-01",
+                ["Market Date", "Interval End"],
+            ),
+        ],
+    )
+    def test_transmission_outage_archives(
+        self: "TestNYISO",
+        method: str,
+        day: str,
+        columns: list[str],
+    ) -> None:
+        with nyiso_vcr.use_cassette(f"{method}_{day}.yaml"):
+            df = getattr(self.iso, method)(
+                date=(day, pd.Timestamp(day) + pd.DateOffset(days=1)),
+                error="raise",
+            )
+        assert set(df.columns) == {
+            "Publish Time",
+            "Interval Start",
+            "Equipment Name",
+            "PTID",
+            *columns,
+        }
+        assert len(df) > 0
+        assert df["PTID"].notna().all()
+        assert str(df["Interval Start"].dt.tz) == self.iso.default_timezone
+        if "Market Date" in df:
+            assert df["Market Date"].unique().tolist() == [pd.Timestamp(day).date()]
+            assert df["Publish Time"].max().date() < pd.Timestamp(day).date()
+        else:
+            assert df["Publish Time"].dt.date.unique().tolist() == [
+                pd.Timestamp(day).date(),
+            ]
+
+    def test_transmission_outage_scheduled_repeated_hour(self: "TestNYISO") -> None:
+        with nyiso_vcr.use_cassette("scheduled_outages_2026-11-01.yaml"):
+            df = self.iso.get_transmission_outage_real_time_scheduled("2026-11-01")
+        times = df["Publish Time"].drop_duplicates()
+        assert pd.Timestamp("2026-11-01 01:30-04:00") in times.array
+        assert pd.Timestamp("2026-11-01 01:30-05:00") in times.array
+        assert times.is_monotonic_increasing
+
+    def test_transmission_outage_scheduled_before_ptids(self: "TestNYISO") -> None:
+        with pytest.raises(NoDataFoundException, match="2005-02-01"):
+            self.iso.get_transmission_outage_real_time_scheduled("2005-01-31")
 
     """get_generation_outages_forecast"""
 
