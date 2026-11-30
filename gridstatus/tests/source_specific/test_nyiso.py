@@ -1,7 +1,7 @@
 import io
-from pathlib import Path
 from typing import Literal
 from unittest.mock import patch
+from zipfile import ZipFile, ZipInfo
 
 import numpy as np
 import pandas as pd
@@ -18,11 +18,6 @@ from gridstatus.tests.vcr_utils import RECORD_MODE, setup_vcr
 nyiso_vcr = setup_vcr(
     source="nyiso",
     record_mode=RECORD_MODE,
-)
-
-
-OUTAGE_SAMPLES = str(
-    Path(__file__).resolve().parents[1] / "fixtures/nyiso/outage_samples.yaml",
 )
 
 
@@ -1317,8 +1312,24 @@ class TestNYISO(BaseTestISO):
             ).all()
 
     def test_get_transmission_outage_schedules(self: "TestNYISO") -> None:
-        with nyiso_vcr.use_cassette(OUTAGE_SAMPLES, record_mode="none"):
+        csv = (
+            b"PTID,Outage ID,Equipment Name,Equipment Type,Date Out,Time Out,"
+            b"Date In,Time In,Called In,Status,Status Date,Message,ARR\n"
+            b"123,26-00001-1,Unit A,LINE,03/08/2026,02:30,11/01/2026,01:30,"
+            b"Owner,EXTENDED,06-25-2026 13:42,,09\n"
+            b"456,26-00001-2,Unit B,LINE,01/02/2026,00:01,01/02/2026,23:59,"
+            b"Owner,,,,\n"
+        )
+        with patch("gridstatus.nyiso.requests.get") as get:
+            get.return_value.content = csv
+            get.return_value.headers = {
+                "Last-Modified": "Mon, 30 Nov 2026 05:15:36 GMT",
+            }
             df = self.iso.get_transmission_outage_schedules()
+        get.assert_called_once_with(
+            "https://mis.nyiso.com/public/csv/os/outage-schedule.csv",
+            timeout=30,
+        )
 
         assert df.columns.tolist() == [
             "Publish Time",
@@ -1334,28 +1345,8 @@ class TestNYISO(BaseTestISO):
             "Message",
             "ARR",
         ]
-        assert not df.empty
-        assert df[["PTID", "Outage ID"]].notna().all().all()
-        assert not df.duplicated(["PTID", "Outage ID"]).any()
-        for column in ["Interval Start", "Interval End", "Status Date"]:
-            assert str(df[column].dt.tz) == self.iso.default_timezone
-
-    def test_transmission_outage_schedules_local_times(self: "TestNYISO") -> None:
-        csv = (
-            b"PTID,Outage ID,Equipment Name,Equipment Type,Date Out,Time Out,"
-            b"Date In,Time In,Called In,Status,Status Date,Message,ARR\n"
-            b"123,26-00001-1,Unit A,LINE,03/08/2026,02:30,11/01/2026,01:30,"
-            b"Owner,EXTENDED,06-25-2026 13:42,,09\n"
-            b"456,26-00001-2,Unit B,LINE,01/02/2026,00:01,01/02/2026,23:59,"
-            b"Owner,,,,\n"
-        )
-        with patch("gridstatus.nyiso.requests.get") as get:
-            get.return_value.content = csv
-            get.return_value.headers = {
-                "Last-Modified": "Mon, 30 Nov 2026 05:15:36 GMT",
-            }
-            df = self.iso.get_transmission_outage_schedules()
-
+        assert df["Publish Time"].eq(pd.Timestamp("2026-11-30 05:15:36Z")).all()
+        assert df["PTID"].tolist() == [123, 456]
         row = df.iloc[0]
         assert row["Interval Start"] == pd.Timestamp("2026-03-08 03:00-04:00")
         assert row["Interval End"] == pd.Timestamp("2026-11-01 01:30-04:00")
@@ -1365,62 +1356,135 @@ class TestNYISO(BaseTestISO):
         assert df.iloc[1][["Status", "Status Date", "Message", "ARR"]].isna().all()
 
     @pytest.mark.parametrize(
-        ("method", "day", "columns"),
+        ("method", "day", "path", "csv", "expected_intervals"),
         [
             (
                 "get_transmission_outage_real_time_scheduled",
                 "2005-02-01",
-                ["Interval End"],
+                "RT_SCHEDULED_OUTAGES/CSV/2005/02/01/SCLineOutages-20050201.csv",
+                (
+                    b"Timestamp,PTID,Equipment Name,Scheduled Out Date/Time,Scheduled In Date/Time\n"
+                    b"02/01/2005 00:00:00,101,Line A,01/31/2005 21:00:00,02/01/2005 09:00:00\n"
+                ),
+                ["Interval Start", "Interval End"],
             ),
-            ("get_transmission_outages_real_time_actual", "2008-11-01", []),
             (
-                "get_transmission_outages_day_ahead_scheduled",
-                "2001-12-23",
-                ["Market Date", "Interval End"],
-            ),
-            (
-                "get_transmission_outages_day_ahead_scheduled",
-                "2024-10-01",
-                ["Market Date", "Interval End"],
+                "get_transmission_outages_real_time_actual",
+                "2008-11-01",
+                "RT_ACTUAL_OUTAGE/CSV/2008/11/01/RTLineOutages-20081101.csv",
+                (
+                    b"Timestamp,PTID,Equipment Name, Outage Date/Time \n"
+                    b"11/01/2008 00:00:00,101,Line A,10/31/2008 21:00:00\n"
+                ),
+                ["Interval Start"],
             ),
         ],
     )
-    def test_transmission_outage_archives(
+    def test_real_time_transmission_outage_archive(
         self: "TestNYISO",
         method: str,
         day: str,
-        columns: list[str],
+        path: str,
+        csv: bytes,
+        expected_intervals: list[str],
     ) -> None:
-        with nyiso_vcr.use_cassette(OUTAGE_SAMPLES, record_mode="none"):
+        start = pd.Timestamp(day, tz=self.iso.default_timezone)
+        with patch("gridstatus.nyiso.requests.get") as get:
+            get.return_value.content = csv
             df = getattr(self.iso, method)(
-                date=(day, pd.Timestamp(day) + pd.DateOffset(days=1)),
+                date=(start, start + pd.DateOffset(days=1)),
                 error="raise",
             )
-        assert set(df.columns) == {
+        get.assert_called_once_with(
+            f"https://oasis-postings.prod.nysdi.com/{path}",
+            timeout=30,
+        )
+        assert df.columns.tolist() == [
             "Publish Time",
-            "Interval Start",
-            "Equipment Name",
+            *expected_intervals,
             "PTID",
-            *columns,
-        }
-        assert len(df) > 0
-        assert df["PTID"].notna().all()
-        assert str(df["Interval Start"].dt.tz) == self.iso.default_timezone
-        if "Market Date" in df:
-            assert df["Market Date"].unique().tolist() == [pd.Timestamp(day).date()]
-            assert df["Publish Time"].max().date() < pd.Timestamp(day).date()
-        else:
-            assert df["Publish Time"].dt.date.unique().tolist() == [
-                pd.Timestamp(day).date(),
-            ]
+            "Equipment Name",
+        ]
+        assert df["Publish Time"].tolist() == [start]
+        assert df["Interval Start"].tolist() == [start - pd.Timedelta(hours=3)]
+        if "Interval End" in expected_intervals:
+            assert df["Interval End"].tolist() == [start + pd.Timedelta(hours=9)]
+        assert df["PTID"].tolist() == [101]
+
+    @pytest.mark.parametrize(
+        ("day", "extension", "contents"),
+        [
+            (
+                "2001-12-23",
+                "txt",
+                (
+                    "2001-DEC-22 09:00  2001-DEC-23 00:00  2001-DEC-23 23:00\n"
+                    "0\n101  Line A  2001-DEC-23 08:00  2001-DEC-23 09:00  LINE\n0\n"
+                ),
+            ),
+            (
+                "2024-10-01",
+                "csv",
+                (
+                    "Timestamp,PTID,Equipment Name,Scheduled Out Date/Time,Scheduled In Date/Time\n"
+                    "10/01/2024 00:00:00,101,Line A,10/01/2024 08:00:00,10/01/2024 09:00:00\n"
+                ),
+            ),
+        ],
+    )
+    def test_day_ahead_transmission_outage_archive(
+        self: "TestNYISO",
+        day: str,
+        extension: str,
+        contents: str,
+    ) -> None:
+        market_day = pd.Timestamp(day, tz=self.iso.default_timezone)
+        published = market_day - pd.Timedelta(hours=15)
+        member = ZipInfo(
+            f"{market_day:%Y%m%d}outSched.{extension}",
+            published.timetuple()[:6],
+        )
+        buffer = io.BytesIO()
+        with ZipFile(buffer, "w") as archive:
+            archive.writestr(member, contents)
+
+        with patch("gridstatus.nyiso.requests.get") as get:
+            get.return_value.content = buffer.getvalue()
+            df = self.iso.get_transmission_outages_day_ahead_scheduled(day)
+        get.assert_called_once_with(
+            f"https://mis.nyiso.com/public/{extension}/outSched/{market_day:%Y%m}01outSched_{extension}.zip",
+            timeout=30,
+        )
+        assert df.to_dict("records") == [
+            {
+                "Market Date": market_day.date(),
+                "Publish Time": published,
+                "PTID": 101,
+                "Equipment Name": "Line A",
+                "Interval Start": market_day + pd.Timedelta(hours=8),
+                "Interval End": market_day + pd.Timedelta(hours=9),
+            },
+        ]
 
     def test_transmission_outage_scheduled_repeated_hour(self: "TestNYISO") -> None:
-        with nyiso_vcr.use_cassette(OUTAGE_SAMPLES, record_mode="none"):
+        postings = pd.date_range(
+            "2026-11-01 00:30",
+            periods=5,
+            freq="30min",
+            tz=self.iso.default_timezone,
+        )
+        csv = (
+            "Timestamp,PTID,Equipment Name,Scheduled Out Date/Time,Scheduled In Date/Time\n"
+            + "".join(
+                f"{stamp:%m/%d/%Y %H:%M:%S},{ptid},Line A,10/31/2026 20:00:00,11/02/2026 09:00:00\n"
+                for stamp in postings
+                for ptid in (101, 102)
+            )
+        )
+        with patch("gridstatus.nyiso.requests.get") as get:
+            get.return_value.content = csv.encode()
             df = self.iso.get_transmission_outage_real_time_scheduled("2026-11-01")
-        times = df["Publish Time"].drop_duplicates()
-        assert pd.Timestamp("2026-11-01 01:30-04:00") in times.array
-        assert pd.Timestamp("2026-11-01 01:30-05:00") in times.array
-        assert times.is_monotonic_increasing
+        assert df["Publish Time"].tolist() == postings.repeat(2).tolist()
 
     def test_transmission_outage_scheduled_before_ptids(self: "TestNYISO") -> None:
         with pytest.raises(NoDataFoundException, match="2005-02-01"):
