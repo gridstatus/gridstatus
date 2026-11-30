@@ -17,6 +17,9 @@
 #### MISO
 * Add `MISO.get_lmp_day_ahead_hourly_ex_ante` and `MISO.get_lmp_day_ahead_hourly_ex_post`, which read day-ahead LMPs from MISO's public daily market report files (`YYYYMMDD_da_exante_lmp.csv` and `YYYYMMDD_da_expost_lmp.csv`) and need no API key. They return the same columns, types, `Market` and `Location Type` values, and row order as the `MISOAPI` methods of the same name, with `Energy` computed as `LMP` minus `Congestion` minus `Loss`. A single date returns the whole market day, a date range returns the hours from `date` up to `end`, and a market day whose file MISO does not serve raises `NoDataFoundException`.
 
+#### NYISO
+* Add `NYISO.get_transmission_outage_schedules()` for the current transmission outage schedule, including scheduled start and end times, equipment, and outage status.
+
 ### Fixes
 
 #### CAISO

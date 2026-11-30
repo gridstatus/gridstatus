@@ -37,6 +37,9 @@ ZONAL_LOAD_HOURLY_DATASET = "palIntegrated"
 GENERATION_OUTAGES_FORECAST_URL = (
     f"{OASIS_POSTINGS_URL}/GENERATION_MAINTENANCE_REPORT/CSV/gen_maint_report.csv"
 )
+TRANSMISSION_OUTAGE_SCHEDULES_URL = (
+    "https://mis.nyiso.com/public/csv/os/outage-schedule.csv"
+)
 FUEL_MIX_DATASET = "rtfuelmix"
 LOAD_FORECAST_DATASET = "isolf"
 DAM_LMP_DATASET = "damlbmp"
@@ -660,6 +663,51 @@ class NYISO(ISOBase):
             .sort_values(["Interval Start"])
             .reset_index(drop=True)
         )
+
+    def get_transmission_outage_schedules(
+        self: "NYISO",
+        *,
+        verbose: bool = False,
+    ) -> pd.DataFrame:
+        """Return NYISO's current transmission outage schedule (posting P-14B).
+
+        NYISO replaces this CSV in place. Times are Eastern prevailing time.
+        The file has no DST indicator. For a repeated hour, use its first
+        occurrence. For a skipped hour, use the next valid local time.
+        """
+        if verbose:
+            logger.info(f"Requesting {TRANSMISSION_OUTAGE_SCHEDULES_URL}")
+        response = requests.get(TRANSMISSION_OUTAGE_SCHEDULES_URL, timeout=30)
+        response.raise_for_status()
+        df = pd.read_csv(BytesIO(response.content), dtype="string")
+        df["PTID"] = df["PTID"].astype("Int64")
+
+        for column, values, date_format in (
+            ("Interval Start", df["Date Out"] + " " + df["Time Out"], "%m/%d/%Y %H:%M"),
+            ("Interval End", df["Date In"] + " " + df["Time In"], "%m/%d/%Y %H:%M"),
+            ("Status Date", df["Status Date"], "%m-%d-%Y %H:%M"),
+        ):
+            df[column] = pd.to_datetime(values, format=date_format).dt.tz_localize(
+                self.default_timezone,
+                ambiguous=True,
+                nonexistent="shift_forward",
+            )
+
+        return df[
+            [
+                "Interval Start",
+                "Interval End",
+                "PTID",
+                "Outage ID",
+                "Equipment Name",
+                "Equipment Type",
+                "Called In",
+                "Status",
+                "Status Date",
+                "Message",
+                "ARR",
+            ]
+        ]
 
     @support_date_range(frequency="MONTH_START")
     def get_zonal_load_hourly(

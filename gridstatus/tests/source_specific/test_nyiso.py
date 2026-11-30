@@ -1,5 +1,6 @@
 import io
 from typing import Literal
+from unittest.mock import patch
 
 import numpy as np
 import pandas as pd
@@ -1308,6 +1309,50 @@ class TestNYISO(BaseTestISO):
             assert (
                 (df["Interval End"] - df["Interval Start"]) == pd.Timedelta(minutes=60)
             ).all()
+
+    def test_get_transmission_outage_schedules(self: "TestNYISO") -> None:
+        with nyiso_vcr.use_cassette("test_get_transmission_outage_schedules.yaml"):
+            df = self.iso.get_transmission_outage_schedules()
+
+        assert df.columns.tolist() == [
+            "Interval Start",
+            "Interval End",
+            "PTID",
+            "Outage ID",
+            "Equipment Name",
+            "Equipment Type",
+            "Called In",
+            "Status",
+            "Status Date",
+            "Message",
+            "ARR",
+        ]
+        assert not df.empty
+        assert df[["PTID", "Outage ID"]].notna().all().all()
+        assert not df.duplicated(["PTID", "Outage ID"]).any()
+        for column in ["Interval Start", "Interval End", "Status Date"]:
+            assert str(df[column].dt.tz) == self.iso.default_timezone
+
+    def test_transmission_outage_schedules_local_times(self: "TestNYISO") -> None:
+        csv = (
+            b"PTID,Outage ID,Equipment Name,Equipment Type,Date Out,Time Out,"
+            b"Date In,Time In,Called In,Status,Status Date,Message,ARR\n"
+            b"123,26-00001-1,Unit A,LINE,03/08/2026,02:30,11/01/2026,01:30,"
+            b"Owner,EXTENDED,06-25-2026 13:42,,09\n"
+            b"456,26-00001-2,Unit B,LINE,01/02/2026,00:01,01/02/2026,23:59,"
+            b"Owner,,,,\n"
+        )
+        with patch("gridstatus.nyiso.requests.get") as get:
+            get.return_value.content = csv
+            df = self.iso.get_transmission_outage_schedules()
+
+        row = df.iloc[0]
+        assert row["Interval Start"] == pd.Timestamp("2026-03-08 03:00-04:00")
+        assert row["Interval End"] == pd.Timestamp("2026-11-01 01:30-04:00")
+        assert row["Status Date"] == pd.Timestamp("2026-06-25 13:42-04:00")
+        assert row["ARR"] == "09"
+        assert df.iloc[1]["Interval Start"] == pd.Timestamp("2026-01-02 00:01-05:00")
+        assert df.iloc[1][["Status", "Status Date", "Message", "ARR"]].isna().all()
 
     """get_generation_outages_forecast"""
 
