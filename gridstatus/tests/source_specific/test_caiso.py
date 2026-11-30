@@ -1,8 +1,12 @@
+import io
 import math
+from unittest.mock import Mock
+from zipfile import ZipFile
 
 import numpy as np
 import pandas as pd
 import pytest
+import requests
 
 from gridstatus import CAISO, Markets
 from gridstatus.base import NoDataFoundException, NotSupported
@@ -1856,6 +1860,45 @@ class TestCAISO(BaseTestISO):
         for column in text_columns:
             assert isinstance(df[column].dtype, pd.StringDtype)
         assert pd.api.types.is_float_dtype(df["Max CB MW"])
+
+    def test_pricing_nodes_rate_limit_is_a_fetch_failure(
+        self: "TestCAISO",
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        limited = requests.Response()
+        limited.status_code = 429
+        get = Mock(return_value=limited)
+        monkeypatch.setattr(requests, "get", get)
+        with pytest.raises(requests.HTTPError, match="429"):
+            self.iso.get_pricing_nodes("2026-03-08")
+        assert get.call_count == 3
+        # March 8 is a 23-hour Pacific day.
+        assert "enddatetime=20260309T07:00-0000" in get.call_args.args[0]
+
+    @pytest.mark.parametrize(
+        ("code", "error"),
+        [(1000, NoDataFoundException), (1015, RuntimeError)],
+    )
+    def test_pricing_nodes_oasis_xml_errors(
+        self: "TestCAISO",
+        monkeypatch: pytest.MonkeyPatch,
+        code: int,
+        error: type[Exception],
+    ) -> None:
+        archive = io.BytesIO()
+        with ZipFile(archive, "w") as report:
+            report.writestr(
+                "result.xml",
+                f"<m:ERR_CODE>{code}</m:ERR_CODE><m:ERR_DESC>message</m:ERR_DESC>",
+            )
+        get = Mock(
+            return_value=Mock(status_code=200, content=archive.getvalue(), headers={}),
+        )
+        monkeypatch.setattr(requests, "get", get)
+        with pytest.raises(error):
+            self.iso.get_aggregated_pricing_nodes("2026-11-01")
+        # November 1 is a 25-hour Pacific day.
+        assert "enddatetime=20261102T08:00-0000" in get.call_args.args[0]
 
     def test_get_pnodes(self):
         with caiso_vcr.use_cassette("test_get_pnodes.yaml"):

@@ -388,7 +388,7 @@ class CAISO(ISOBase):
         return df
 
     def _get_oasis(
-        self,
+        self: "CAISO",
         config: dict,
         start: str | pd.Timestamp,
         end: str | pd.Timestamp | None = None,
@@ -397,6 +397,10 @@ class CAISO(ISOBase):
         sleep: int = 5,
         max_retries: int = 3,
     ) -> pd.DataFrame | None:
+        node_report = config.get("queryname") in {"ATL_PNODE", "ATL_APNODE"}
+        if node_report and end is None and start == start.normalize():
+            # A single market date spans the whole Pacific day on DST transitions.
+            end = start + pd.DateOffset(days=1)
         start, end = _caiso_handle_start_end(start, end)
         config = copy.deepcopy(config)
         config["startdatetime"] = start
@@ -425,12 +429,13 @@ class CAISO(ISOBase):
             time.sleep(sleep)
             sleep *= retry_num
 
-        if r.status_code == 429:
+        if node_report:
+            # An unsuccessful window must not disappear from a historical range.
+            r.raise_for_status()
+        elif r.status_code == 429:
             logger.warning(f"CAISO rate limit exceeded. Tried {retry_num} times.")
             return None
-
-        # this is when no data is available
-        if (
+        elif (
             "Content-Disposition" not in r.headers
             or ".xml.zip;" in r.headers["Content-Disposition"]
             or b".xml" in r.content
@@ -446,6 +451,13 @@ class CAISO(ISOBase):
         logger.debug(f"Found {len(z.namelist())} files: {z.namelist()}")
         for f in z.namelist():
             logger.debug(f"Parsing file: {f}")
+            if node_report and f.lower().endswith(".xml"):
+                contents = z.read(f)
+                error = OASIS_ERROR.search(contents)
+                if error and error.group(1) == b"1000":
+                    time.sleep(sleep)
+                    return None
+                raise RuntimeError(_oasis_error_message(contents))
             df = pd.read_csv(z.open(f))
             dfs.append(df)
 
