@@ -1495,6 +1495,83 @@ class CAISO(ISOBase):
 
         return rows
 
+    def get_aggregated_pricing_nodes(
+        self: "CAISO",
+        date: str | pd.Timestamp | tuple[pd.Timestamp, pd.Timestamp],
+        end: str | pd.Timestamp | None = None,
+        verbose: bool = False,
+    ) -> pd.DataFrame:
+        """Aggregated pricing nodes effective during the requested OASIS window.
+
+        Effective dates are UTC. OASIS does not report when it published a row.
+        """
+        return self._get_pricing_node_report(
+            "aggregated_pricing_nodes",
+            date,
+            end,
+            verbose,
+        )
+
+    def get_pricing_nodes(
+        self: "CAISO",
+        date: str | pd.Timestamp | tuple[pd.Timestamp, pd.Timestamp],
+        end: str | pd.Timestamp | None = None,
+        verbose: bool = False,
+    ) -> pd.DataFrame:
+        """Pricing nodes effective during the requested OASIS window.
+
+        Effective dates are UTC. OASIS does not report when it published a row.
+        """
+        return self._get_pricing_node_report("pricing_nodes", date, end, verbose)
+
+    def _get_pricing_node_report(
+        self: "CAISO",
+        dataset: str,
+        date: str | pd.Timestamp | tuple[pd.Timestamp, pd.Timestamp],
+        end: str | pd.Timestamp | None,
+        verbose: bool,
+    ) -> pd.DataFrame:
+        if date == "latest":
+            raise NotSupported("Pass an effective date or a date range.")
+        df = self.get_oasis_dataset(
+            dataset=dataset,
+            date=date,
+            end=end,
+            verbose=verbose,
+            error="raise",
+        )
+        if df.empty:
+            raise NoDataFoundException(f"No {dataset} data for {date}.")
+
+        if dataset == "pricing_nodes":
+            columns = {"PNODE_ID": "PNode ID", "PNODE_TYPE": "PNode Type"}
+        else:
+            columns = {
+                "APNODE_ID": "APNode ID",
+                "APNODE_TYPE": "APNode Type",
+                "CRR_SOURCE_SINK": "CRR Source Sink",
+            }
+        columns.update(
+            {
+                "DESCRIPTION": "Description",
+                "COMMENTS": "Comments",
+                "CB_NODE_FLAG": "CB Node Flag",
+                "MAX_CB_MW": "Max CB MW",
+                "MAX_CB_MW_EFF_START_DT_GMT": "Max CB MW Effective Start Date",
+                "MAX_CB_MW_EFF_END_DT_GMT": "Max CB MW Effective End Date",
+                "EFF_START_DT_GMT": "Effective Start Date",
+                "EFF_END_DT_GMT": "Effective End Date",
+            },
+        )
+        # OASIS repeats effective records across consecutive 31-day query windows.
+        df = df[list(columns)].drop_duplicates(ignore_index=True)
+        # Comments and some other text fields can be empty throughout a report.
+        for column in columns:
+            if not column.endswith("_GMT") and column != "MAX_CB_MW":
+                df[column] = df[column].astype("string")
+        df["MAX_CB_MW"] = df["MAX_CB_MW"].astype("float64")
+        return df.rename(columns=columns)
+
     def get_pnodes(self, verbose: bool = False) -> pd.DataFrame:
         start = utils._handle_date("today")
 

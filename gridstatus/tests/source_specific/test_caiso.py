@@ -1816,6 +1816,47 @@ class TestCAISO(BaseTestISO):
 
             assert df.empty
 
+    @pytest.mark.caiso_oasis
+    @pytest.mark.real_sleep
+    @pytest.mark.parametrize("aggregated", [False, True], ids=["pnode", "apnode"])
+    def test_get_pricing_nodes_historical_range(
+        self: "TestCAISO",
+        aggregated: bool,
+    ) -> None:
+        method = (
+            self.iso.get_aggregated_pricing_nodes
+            if aggregated
+            else self.iso.get_pricing_nodes
+        )
+        start = pd.Timestamp("2019-11-01", tz=self.iso.default_timezone)
+        end = pd.Timestamp("2019-12-05", tz=self.iso.default_timezone)
+        with caiso_vcr.use_cassette(f"{method.__name__}_2019-11-01_2019-12-05.yaml"):
+            df = method(date=start, end=end)
+
+        node = "APNode" if aggregated else "PNode"
+        text_columns = [f"{node} ID", f"{node} Type"]
+        if aggregated:
+            text_columns.append("CRR Source Sink")
+        text_columns.extend(["Description", "Comments", "CB Node Flag"])
+        date_columns = [
+            "Max CB MW Effective Start Date",
+            "Max CB MW Effective End Date",
+            "Effective Start Date",
+            "Effective End Date",
+        ]
+        assert df.columns.tolist() == [*text_columns, "Max CB MW", *date_columns]
+        assert not df.empty
+        assert df[f"{node} ID"].notna().all()
+        assert not df.duplicated([f"{node} ID", "Effective Start Date"]).any()
+        assert (df["Effective Start Date"] < end).all()
+        assert (df["Effective End Date"] >= start).all()
+        assert df["Effective Start Date"].min() < start
+        for column in date_columns:
+            assert str(df[column].dt.tz) == "UTC"
+        for column in text_columns:
+            assert isinstance(df[column].dtype, pd.StringDtype)
+        assert pd.api.types.is_float_dtype(df["Max CB MW"])
+
     def test_get_pnodes(self):
         with caiso_vcr.use_cassette("test_get_pnodes.yaml"):
             df = self.iso.get_pnodes()
