@@ -4117,6 +4117,76 @@ class TestErcot(BaseTestISO):
         assert df["Interval Start"].min() == pd.Timestamp(date, tz="US/Central")
         assert df["Interval End"].max() == pd.Timestamp(end, tz="US/Central")
 
+    @staticmethod
+    def _fake_post_settlements_year(year):
+        """A full year of hourly post settlements data, like one ERCOT file."""
+        interval_start = pd.date_range(
+            pd.Timestamp(f"{year}-01-01", tz="US/Central"),
+            pd.Timestamp(f"{year + 1}-01-01", tz="US/Central"),
+            freq="h",
+            inclusive="left",
+        )
+        df = pd.DataFrame(
+            {
+                "Interval Start": interval_start,
+                "Interval End": interval_start + pd.Timedelta(hours=1),
+            },
+        )
+        for col in [
+            "Coast",
+            "East",
+            "Far West",
+            "North",
+            "North Central",
+            "South",
+            "South Central",
+            "West",
+            "ERCOT",
+        ]:
+            df[col] = 1.0
+        return df
+
+    @pytest.mark.parametrize(
+        "date, end, expected_years",
+        [
+            ("2023-07-01", "2023-08-02", [2023]),
+            ("2023-12-31", "2024-01-01", [2023]),
+            ("2022-11-15", "2024-02-10", [2022, 2023, 2024]),
+        ],
+    )
+    def test_get_hourly_load_post_settlements_filters_to_range(
+        self,
+        date,
+        end,
+        expected_years,
+    ):
+        with mock.patch.object(
+            self.iso,
+            "_download_post_settlements_load_file",
+            side_effect=self._fake_post_settlements_year,
+        ) as mock_download:
+            df = self.iso.get_hourly_load_post_settlements(date, end)
+
+        assert [c.args[0] for c in mock_download.call_args_list] == expected_years
+        self._check_hourly_load_post_settlements(df)
+        assert df["Interval Start"].min() == pd.Timestamp(date, tz="US/Central")
+        assert df["Interval End"].max() == pd.Timestamp(end, tz="US/Central")
+        assert df["Interval Start"].is_unique
+        assert df["Interval Start"].is_monotonic_increasing
+
+    def test_get_hourly_load_post_settlements_single_date_returns_whole_year(self):
+        with mock.patch.object(
+            self.iso,
+            "_download_post_settlements_load_file",
+            side_effect=self._fake_post_settlements_year,
+        ) as mock_download:
+            df = self.iso.get_hourly_load_post_settlements("2023-03-15")
+
+        assert [c.args[0] for c in mock_download.call_args_list] == [2023]
+        assert df["Interval Start"].min() == pd.Timestamp("2023-01-01", tz="US/Central")
+        assert df["Interval End"].max() == pd.Timestamp("2024-01-01", tz="US/Central")
+        assert len(df) == 8760
+
     @pytest.mark.parametrize("date", [("2026-01-01")])
     def test_get_hourly_load_post_settlements_corrupt_zip_central_directory(
         self,
