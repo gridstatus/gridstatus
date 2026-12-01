@@ -100,6 +100,32 @@ class TestNYISO(BaseTestISO):
         assert df["Time"].dt.date.nunique() == 3  # 2 days in range + 1 day for midnight
         self._check_fuel_mix(df)
 
+    def test_get_fuel_mix_solar_from_oasis_postings(self):
+        with nyiso_vcr.use_cassette(
+            "test_get_fuel_mix_solar_from_oasis_postings_2026-11-22_2026-11-23.yaml",
+        ):
+            df = self.iso.get_fuel_mix(start="2026-11-22", end="2026-11-23")
+
+        assert list(df.columns) == [
+            "Time",
+            "Dual Fuel",
+            "Hydro",
+            "Natural Gas",
+            "Nuclear",
+            "Other Fossil Fuels",
+            "Other Renewables",
+            "Solar",
+            "Wind",
+        ]
+        day = df["Time"].dt.strftime("%Y-%m-%d")
+        # oasis-postings reports zero solar before NYISO started publishing it
+        assert df.loc[day == "2026-11-22", "Solar"].isna().all()
+        assert df.loc[day == "2026-11-23", "Solar"].max() > 0
+        # oasis-postings calls these "Other" and "Oil"
+        assert df.loc[day == "2026-11-23", "Other Renewables"].notna().all()
+        assert df.loc[day == "2026-11-23", "Other Fossil Fuels"].notna().all()
+        self._check_fuel_mix(df)
+
     @pytest.mark.parametrize(
         "date,end",
         [
@@ -1359,7 +1385,7 @@ class TestNYISO(BaseTestISO):
         ("method", "day", "path", "csv", "expected_intervals"),
         [
             (
-                "get_transmission_outage_real_time_scheduled",
+                "get_transmission_outages_real_time_scheduled",
                 "2005-02-01",
                 "RT_SCHEDULED_OUTAGES/CSV/2005/02/01/SCLineOutages-20050201.csv",
                 (
@@ -1524,12 +1550,12 @@ class TestNYISO(BaseTestISO):
         )
         with patch("gridstatus.nyiso.requests.get") as get:
             get.return_value.content = csv.encode()
-            df = self.iso.get_transmission_outage_real_time_scheduled("2026-11-01")
+            df = self.iso.get_transmission_outages_real_time_scheduled("2026-11-01")
         assert df["Publish Time"].tolist() == postings.repeat(2).tolist()
 
     def test_transmission_outage_scheduled_before_ptids(self: "TestNYISO") -> None:
         with pytest.raises(NoDataFoundException, match="2005-02-01"):
-            self.iso.get_transmission_outage_real_time_scheduled("2005-01-31")
+            self.iso.get_transmission_outages_real_time_scheduled("2005-01-31")
 
     """get_generation_outages_forecast"""
 
