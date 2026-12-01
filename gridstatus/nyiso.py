@@ -102,7 +102,18 @@ OASIS_POSTINGS = {
         "DAM_LIMITING_CONSTRAINTS",
         "2001-08-01",
     ),
+    FUEL_MIX_DATASET: OasisPosting("RT_FUEL_MIX", "2015-12-09"),
 }
+
+# oasis-postings renamed these fuel categories on 2026-11-20. They keep their
+# earlier names.
+FUEL_MIX_CATEGORY_RENAMES = {
+    "Oil": "Other Fossil Fuels",
+    "Other": "Other Renewables",
+}
+# oasis-postings reports zero solar in the files before this day, when NYISO
+# started publishing it. Each day's file runs from 00:05 to the next midnight.
+FUEL_MIX_SOLAR_FIRST_DATE = "2026-11-23"
 
 
 def _get_oasis_postings_file(url: str) -> requests.Response:
@@ -361,6 +372,10 @@ class NYISO(ISOBase):
             verbose=verbose,
         )
 
+        mix_df["Fuel Category"] = mix_df["Fuel Category"].replace(
+            FUEL_MIX_CATEGORY_RENAMES,
+        )
+
         mix_df = mix_df.pivot_table(
             index=["Time"],
             columns="Fuel Category",
@@ -369,6 +384,13 @@ class NYISO(ISOBase):
         ).reset_index()
 
         mix_df.columns.name = None
+
+        if "Solar" in mix_df.columns:
+            solar_first_date = pd.Timestamp(
+                FUEL_MIX_SOLAR_FIRST_DATE,
+                tz=self.default_timezone,
+            )
+            mix_df.loc[mix_df["Time"] <= solar_first_date, "Solar"] = np.nan
 
         return mix_df
 
