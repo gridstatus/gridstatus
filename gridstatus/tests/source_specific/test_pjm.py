@@ -2591,6 +2591,34 @@ class TestPJM(BaseTestISO):
                 past_end_date,
             )
 
+    def test_get_regulation_prices_real_time(self: "TestPJM") -> None:
+        # Keep the request inside PJM's rolling 30-day retention window.
+        start = self.local_start_of_today() - pd.Timedelta(hours=12)
+        end = start + pd.Timedelta(hours=1)
+        with pjm_vcr.use_cassette(f"test_regulation_prices_real_time_{start:%F}.yaml"):
+            df = self.iso.get_regulation_prices_real_time(start, end)
+
+        assert df.columns.tolist() == [
+            "Interval Start",
+            "Interval End",
+            "Area",
+            "Regulation Type",
+            "Total Regulation MW",
+            "Regulation Requirement",
+            "Regulation Market Clearing Price",
+            "Regulation Market Capped Clearing Price",
+            "Regulation Capability Clearing Price",
+            "Regulation Mileage Clearing Price",
+        ]
+        assert df["Interval Start"].nunique() > 1
+        assert df["Interval Start"].min() >= start
+        assert df["Interval End"].max() <= end
+        assert (df["Interval End"] - df["Interval Start"] == pd.Timedelta("5min")).all()
+        assert not df.duplicated(["Interval Start", "Area", "Regulation Type"]).any()
+        directions = df.groupby(["Interval Start", "Area"])["Regulation Type"].agg(set)
+        assert all(pair == {"Regulation Up", "Regulation Down"} for pair in directions)
+        assert df.iloc[:, 4:].apply(pd.api.types.is_numeric_dtype).all()
+
     """get_tie_flows_5_min"""
 
     expected_tie_flows_5_min_cols = [

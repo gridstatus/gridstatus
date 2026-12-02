@@ -3107,6 +3107,40 @@ class PJM(ISOBase):
         ]
 
     @support_date_range(frequency=None)
+    def get_regulation_prices_real_time(
+        self,
+        date: str | pd.Timestamp | tuple[pd.Timestamp, pd.Timestamp],
+        end: str | pd.Timestamp | None = None,
+        verbose: bool = False,
+    ) -> pd.DataFrame:
+        """Get preliminary five-minute Regulation Up and Down prices and quantities.
+
+        PJM began publishing this feed on December 1, 2026 and retains 30 days.
+        Source: https://dataminer2.pjm.com/feed/regulation_prices/definition
+        """
+        columns = {
+            "area": "Area",
+            "regulation_type": "Regulation Type",
+            "reg_totalmw": "Total Regulation MW",
+            "reg_requirement": "Regulation Requirement",
+            "reg_mcp": "Regulation Market Clearing Price",
+            "reg_mcp_capped": "Regulation Market Capped Clearing Price",
+            "reg_ccp": "Regulation Capability Clearing Price",
+            "reg_mileagecp": "Regulation Mileage Clearing Price",
+        }
+        df = self._get_pjm_json(
+            "regulation_prices",
+            start=date,
+            end=end,
+            params={"fields": ",".join(["datetime_beginning_utc", *columns])},
+            interval_duration_min=5,
+            verbose=verbose,
+        )
+        return df.rename(columns=columns)[
+            ["Interval Start", "Interval End", *columns.values()]
+        ].sort_values(["Interval Start", "Area", "Regulation Type"], ignore_index=True)
+
+    @support_date_range(frequency=None)
     def get_tie_flows_5_min(
         self,
         date: str | pd.Timestamp,
