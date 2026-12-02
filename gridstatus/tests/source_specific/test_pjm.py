@@ -2576,20 +2576,52 @@ class TestPJM(BaseTestISO):
         "Performance Clearing Price",
     ]
 
-    def test_get_regulation_prices_5_min_historical_range(self):
-        past_date = self.local_today() - pd.Timedelta(days=8)
-        past_end_date = past_date + pd.Timedelta(days=1)
-        with pjm_vcr.use_cassette(
-            f"test_get_regulation_prices_5_min_historical_range_{past_date.strftime('%Y-%m-%d')}_{past_end_date.strftime('%Y-%m-%d')}.yaml",
+    def test_get_regulation_prices_5_min_historical_range(self: "TestPJM") -> None:
+        # The last trading interval ages out of PJM's rolling retention window.
+        start = pd.Timestamp("2026-11-30 23:55", tz=self.iso.default_timezone)
+        end = start + pd.Timedelta(minutes=5)
+        last_row = {
+            "datetime_beginning_utc": "2026-12-01T04:55:00",
+            "area": "PJM_RTO",
+            "reserve_quantity": 750.0,
+            "reserve_requirement": 750.0,
+            "market_clearing_price": 25.35,
+            "market_capped_clearing_price": 25.35,
+            "capability_clearing_price": 25.24,
+            "performance_clearing_price": 0.11,
+        }
+        with mock.patch.object(
+            self.iso,
+            "_data_miner_page",
+            return_value={"items": [last_row], "totalRows": 1},
+        ) as page:
+            df = self.iso.get_regulation_prices_5_min(start, end)
+
+        assert page.call_args.args[0] == "reg_prices"
+        assert df.columns.tolist() == self.regulation_prices_5_min_columns
+        assert df["Interval Start"].tolist() == [start]
+        assert df["Interval End"].tolist() == [end]
+        assert df["Market Clearing Price"].tolist() == [25.35]
+
+    @pytest.mark.parametrize(
+        ("start", "end"),
+        [
+            ("2026-12-01", None),
+            ("2026-12-01T05:00:00Z", "2026-12-01T05:05:00Z"),
+            ("2026-11-30 23:55", "2026-12-01 00:05"),
+        ],
+    )
+    def test_get_regulation_prices_5_min_rejects_retired_intervals(
+        self: "TestPJM",
+        start: str,
+        end: str | None,
+    ) -> None:
+        with (
+            mock.patch.object(self.iso, "_get_pjm_json") as fetch,
+            pytest.raises(ValueError, match="get_regulation_prices_real_time"),
         ):
-            df = self.iso.get_regulation_prices_5_min(past_date, past_end_date)
-            assert isinstance(df, pd.DataFrame)
-            assert not df.empty
-            assert df.columns.tolist() == self.regulation_prices_5_min_columns
-            assert df["Interval Start"].min() == self.local_start_of_day(past_date)
-            assert df["Interval End"].max() == self.local_start_of_day(
-                past_end_date,
-            )
+            self.iso.get_regulation_prices_5_min(start, end)
+        fetch.assert_not_called()
 
     def test_get_regulation_prices_real_time(self: "TestPJM") -> None:
         # Keep the request inside PJM's rolling 30-day retention window.
