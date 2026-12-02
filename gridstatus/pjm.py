@@ -3063,7 +3063,7 @@ class PJM(ISOBase):
     ) -> pd.DataFrame:
         """
         Retrieve five-minute regulation prices before December 1, 2026 (PJM time).
-        For later intervals use get_regulation_prices_real_time().
+        For later intervals use get_regulation_prices_real_time_5_min().
 
         https://api.pjm.com/api/v1/reg_prices
         """
@@ -3073,7 +3073,7 @@ class PJM(ISOBase):
         ):
             raise ValueError(
                 "Legacy regulation prices end at 2026-12-01 00:00 ET (exclusive). "
-                "Use get_regulation_prices_real_time() for later intervals.",
+                "Use get_regulation_prices_real_time_5_min() for later intervals.",
             )
 
         params = {
@@ -3118,7 +3118,7 @@ class PJM(ISOBase):
         ]
 
     @support_date_range(frequency=None)
-    def get_regulation_prices_real_time(
+    def get_regulation_prices_real_time_5_min(
         self,
         date: str | pd.Timestamp | tuple[pd.Timestamp, pd.Timestamp],
         end: str | pd.Timestamp | None = None,

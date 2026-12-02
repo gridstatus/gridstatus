@@ -2618,17 +2618,17 @@ class TestPJM(BaseTestISO):
     ) -> None:
         with (
             mock.patch.object(self.iso, "_get_pjm_json") as fetch,
-            pytest.raises(ValueError, match="get_regulation_prices_real_time"),
+            pytest.raises(ValueError, match="get_regulation_prices_real_time_5_min"),
         ):
             self.iso.get_regulation_prices_5_min(start, end)
         fetch.assert_not_called()
 
-    def test_get_regulation_prices_real_time(self: "TestPJM") -> None:
+    def test_get_regulation_prices_real_time_5_min(self: "TestPJM") -> None:
         # Keep the request inside PJM's rolling 30-day retention window.
         start = self.local_start_of_today() - pd.Timedelta(hours=12)
         end = start + pd.Timedelta(hours=1)
         with pjm_vcr.use_cassette(f"test_regulation_prices_real_time_{start:%F}.yaml"):
-            df = self.iso.get_regulation_prices_real_time(start, end)
+            df = self.iso.get_regulation_prices_real_time_5_min(start, end)
 
         assert df.columns.tolist() == [
             "Interval Start",
