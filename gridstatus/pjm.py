@@ -106,6 +106,7 @@ class PJM(ISOBase):
     AS_MARKET_RESULTS_GRANULARITY_CHANGE_DATE = "2022-09-01"
     # First date AS market results data is available
     AS_MARKET_RESULTS_START_DATE = "2013-06-14"
+    REGULATION_PRICES_CUTOVER = pd.Timestamp("2026-12-01", tz=default_timezone)
 
     load_forecast_endpoint_name = "load_frcstd_7_day"
     load_forecast_historical_endpoint_name = "load_frcstd_hist"
@@ -3053,17 +3054,27 @@ class PJM(ISOBase):
             ]
         ]
 
-    @support_date_range(frequency=None)
+    @support_date_range(frequency=None, default_error="raise")
     def get_regulation_prices_5_min(
-        self,
+        self: "PJM",
         date: str | pd.Timestamp,
         end: str | pd.Timestamp | None = None,
         verbose: bool = False,
     ) -> pd.DataFrame:
         """
-        Retrieves 5-minute regulation pricing data from:
+        Retrieve five-minute regulation prices before December 1, 2026 (PJM time).
+        For later intervals use get_regulation_prices_real_time_5_min().
+
         https://api.pjm.com/api/v1/reg_prices
         """
+        if date != "latest" and (
+            date >= self.REGULATION_PRICES_CUTOVER
+            or (end is not None and end > self.REGULATION_PRICES_CUTOVER)
+        ):
+            raise ValueError(
+                "Legacy regulation prices end at 2026-12-01 00:00 ET (exclusive). "
+                "Use get_regulation_prices_real_time_5_min() for later intervals.",
+            )
 
         params = {
             "fields": (
@@ -3105,6 +3116,40 @@ class PJM(ISOBase):
                 "Performance Clearing Price",
             ]
         ]
+
+    @support_date_range(frequency=None)
+    def get_regulation_prices_real_time_5_min(
+        self,
+        date: str | pd.Timestamp | tuple[pd.Timestamp, pd.Timestamp],
+        end: str | pd.Timestamp | None = None,
+        verbose: bool = False,
+    ) -> pd.DataFrame:
+        """Get preliminary five-minute Regulation Up and Down prices and quantities.
+
+        PJM began publishing this feed on December 1, 2026 and retains 30 days.
+        Source: https://dataminer2.pjm.com/feed/regulation_prices/definition
+        """
+        columns = {
+            "area": "Area",
+            "regulation_type": "Regulation Type",
+            "reg_totalmw": "Total Regulation MW",
+            "reg_requirement": "Regulation Requirement",
+            "reg_mcp": "Regulation Market Clearing Price",
+            "reg_mcp_capped": "Regulation Market Capped Clearing Price",
+            "reg_ccp": "Regulation Capability Clearing Price",
+            "reg_mileagecp": "Regulation Mileage Clearing Price",
+        }
+        df = self._get_pjm_json(
+            "regulation_prices",
+            start=date,
+            end=end,
+            params={"fields": ",".join(["datetime_beginning_utc", *columns])},
+            interval_duration_min=5,
+            verbose=verbose,
+        )
+        return df.rename(columns=columns)[
+            ["Interval Start", "Interval End", *columns.values()]
+        ].sort_values(["Interval Start", "Area", "Regulation Type"], ignore_index=True)
 
     @support_date_range(frequency=None)
     def get_tie_flows_5_min(

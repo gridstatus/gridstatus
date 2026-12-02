@@ -2576,20 +2576,80 @@ class TestPJM(BaseTestISO):
         "Performance Clearing Price",
     ]
 
-    def test_get_regulation_prices_5_min_historical_range(self):
-        past_date = self.local_today() - pd.Timedelta(days=8)
-        past_end_date = past_date + pd.Timedelta(days=1)
-        with pjm_vcr.use_cassette(
-            f"test_get_regulation_prices_5_min_historical_range_{past_date.strftime('%Y-%m-%d')}_{past_end_date.strftime('%Y-%m-%d')}.yaml",
+    def test_get_regulation_prices_5_min_historical_range(self: "TestPJM") -> None:
+        # The last trading interval ages out of PJM's rolling retention window.
+        start = pd.Timestamp("2026-11-30 23:55", tz=self.iso.default_timezone)
+        end = start + pd.Timedelta(minutes=5)
+        last_row = {
+            "datetime_beginning_utc": "2026-12-01T04:55:00",
+            "area": "PJM_RTO",
+            "reserve_quantity": 750.0,
+            "reserve_requirement": 750.0,
+            "market_clearing_price": 25.35,
+            "market_capped_clearing_price": 25.35,
+            "capability_clearing_price": 25.24,
+            "performance_clearing_price": 0.11,
+        }
+        with mock.patch.object(
+            self.iso,
+            "_data_miner_page",
+            return_value={"items": [last_row], "totalRows": 1},
+        ) as page:
+            df = self.iso.get_regulation_prices_5_min(start, end)
+
+        assert page.call_args.args[0] == "reg_prices"
+        assert df.columns.tolist() == self.regulation_prices_5_min_columns
+        assert df["Interval Start"].tolist() == [start]
+        assert df["Interval End"].tolist() == [end]
+        assert df["Market Clearing Price"].tolist() == [25.35]
+
+    @pytest.mark.parametrize(
+        ("start", "end"),
+        [
+            ("2026-12-01", None),
+            ("2026-12-01T05:00:00Z", "2026-12-01T05:05:00Z"),
+            ("2026-11-30 23:55", "2026-12-01 00:05"),
+        ],
+    )
+    def test_get_regulation_prices_5_min_rejects_retired_intervals(
+        self: "TestPJM",
+        start: str,
+        end: str | None,
+    ) -> None:
+        with (
+            mock.patch.object(self.iso, "_get_pjm_json") as fetch,
+            pytest.raises(ValueError, match="get_regulation_prices_real_time_5_min"),
         ):
-            df = self.iso.get_regulation_prices_5_min(past_date, past_end_date)
-            assert isinstance(df, pd.DataFrame)
-            assert not df.empty
-            assert df.columns.tolist() == self.regulation_prices_5_min_columns
-            assert df["Interval Start"].min() == self.local_start_of_day(past_date)
-            assert df["Interval End"].max() == self.local_start_of_day(
-                past_end_date,
-            )
+            self.iso.get_regulation_prices_5_min(start, end)
+        fetch.assert_not_called()
+
+    def test_get_regulation_prices_real_time_5_min(self: "TestPJM") -> None:
+        # Keep the request inside PJM's rolling 30-day retention window.
+        start = self.local_start_of_today() - pd.Timedelta(hours=12)
+        end = start + pd.Timedelta(hours=1)
+        with pjm_vcr.use_cassette(f"test_regulation_prices_real_time_{start:%F}.yaml"):
+            df = self.iso.get_regulation_prices_real_time_5_min(start, end)
+
+        assert df.columns.tolist() == [
+            "Interval Start",
+            "Interval End",
+            "Area",
+            "Regulation Type",
+            "Total Regulation MW",
+            "Regulation Requirement",
+            "Regulation Market Clearing Price",
+            "Regulation Market Capped Clearing Price",
+            "Regulation Capability Clearing Price",
+            "Regulation Mileage Clearing Price",
+        ]
+        assert df["Interval Start"].nunique() > 1
+        assert df["Interval Start"].min() >= start
+        assert df["Interval End"].max() <= end
+        assert (df["Interval End"] - df["Interval Start"] == pd.Timedelta("5min")).all()
+        assert not df.duplicated(["Interval Start", "Area", "Regulation Type"]).any()
+        directions = df.groupby(["Interval Start", "Area"])["Regulation Type"].agg(set)
+        assert all(pair == {"Regulation Up", "Regulation Down"} for pair in directions)
+        assert df.iloc[:, 4:].apply(pd.api.types.is_numeric_dtype).all()
 
     """get_tie_flows_5_min"""
 
