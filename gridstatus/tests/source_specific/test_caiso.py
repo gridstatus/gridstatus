@@ -17,6 +17,7 @@ from gridstatus.caiso.caiso import (
     _read_price_corrections_csv,
 )
 from gridstatus.caiso.caiso_constants import (
+    OASIS_DATASET_CONFIG,
     REAL_TIME_DISPATCH_MARKET_RUN_ID,
     get_dataframe_config_for_renewables_report,
 )
@@ -1889,19 +1890,14 @@ class TestCAISO(BaseTestISO):
     @pytest.mark.caiso_oasis
     @pytest.mark.real_sleep
     def test_pricing_nodes_oasis_rejects_oversized_window(self: "TestCAISO") -> None:
+        dataset = OASIS_DATASET_CONFIG["pricing_nodes"]
         # Bypass automatic range splitting to exercise a real OASIS XML error.
         with (
             caiso_vcr.use_cassette("pricing_nodes_oversized_window.yaml"),
             pytest.raises(RuntimeError, match="OASIS error 1004"),
         ):
             self.iso._get_oasis(
-                config={
-                    "path": "SingleZip",
-                    "resultformat": 6,
-                    "queryname": "ATL_PNODE",
-                    "version": 1,
-                    "Pnode_type": "ALL",
-                },
+                config={**dataset["query"], **dataset["params"]},
                 start=self.local_start_of_day("2011-01-01"),
                 end=self.local_start_of_day("2011-04-01"),
                 raise_on_oasis_error=True,
