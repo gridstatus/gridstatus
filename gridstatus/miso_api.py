@@ -10,13 +10,16 @@ import requests
 
 from gridstatus import utils
 from gridstatus.base import Markets, NoDataFoundException, NotSupported
+from gridstatus.certificates import (
+    PUBLIC_CERTIFICATES_DIR,
+    ca_bundle_with_pinned_chain,
+)
 from gridstatus.decorators import support_date_range
 from gridstatus.gs_logging import setup_gs_logger
 
-CURRENT_DIR = os.path.dirname(os.path.abspath(__file__))
 CERTIFICATES_CHAIN_FILE = os.path.join(
-    CURRENT_DIR,
-    "public_certificates/miso_api/intermediate_and_root.pem",
+    PUBLIC_CERTIFICATES_DIR,
+    "miso_api/intermediate_and_root.pem",
 )
 
 
@@ -1941,7 +1944,7 @@ class MISOAPI:
                 url,
                 params=params,
                 headers=headers,
-                verify=CERTIFICATES_CHAIN_FILE,
+                verify=ca_bundle_with_pinned_chain(CERTIFICATES_CHAIN_FILE),
                 timeout=REQUEST_TIMEOUT,
             )
 
