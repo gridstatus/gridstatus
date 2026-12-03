@@ -1838,17 +1838,12 @@ class TestCAISO(BaseTestISO):
             df = method(date=start, end=end)
 
         node = "APNode" if aggregated else "PNode"
-        text_columns = [f"{node} ID", f"{node} Type"]
+        text_columns = [f"{node} ID"]
         if aggregated:
-            text_columns.append("CRR Source Sink")
-        text_columns.extend(["Description", "Comments", "CB Node Flag"])
-        date_columns = [
-            "Max CB MW Effective Start Date",
-            "Max CB MW Effective End Date",
-            "Effective Start Date",
-            "Effective End Date",
-        ]
-        assert df.columns.tolist() == [*text_columns, "Max CB MW", *date_columns]
+            text_columns.extend(["APNode Type", "Description"])
+        text_columns.append("CB Node Flag")
+        date_columns = ["Effective Start Date", "Effective End Date"]
+        assert df.columns.tolist() == [*text_columns, *date_columns]
         assert not df.empty
         assert df[f"{node} ID"].notna().all()
         assert not df.duplicated([f"{node} ID", "Effective Start Date"]).any()
@@ -1859,7 +1854,58 @@ class TestCAISO(BaseTestISO):
             assert str(df[column].dt.tz) == "UTC"
         for column in text_columns:
             assert isinstance(df[column].dtype, pd.StringDtype)
-        assert pd.api.types.is_float_dtype(df["Max CB MW"])
+
+    @pytest.mark.caiso_oasis
+    @pytest.mark.real_sleep
+    @pytest.mark.parametrize(
+        ("date", "start_utc", "end_utc"),
+        [
+            ("2026-03-08", "20260308T08:00", "20260309T07:00"),
+            ("2026-11-01", "20261101T07:00", "20261102T08:00"),
+        ],
+    )
+    def test_pricing_nodes_dst_market_day(
+        self: "TestCAISO",
+        date: str,
+        start_utc: str,
+        end_utc: str,
+    ) -> None:
+        with caiso_vcr.use_cassette(f"pricing_nodes_dst_{date}.yaml") as cassette:
+            df = self.iso.get_pricing_nodes(date)
+        assert not df.empty
+        url = cassette.requests[-1].uri
+        assert f"startdatetime={start_utc}-0000" in url
+        assert f"enddatetime={end_utc}-0000" in url
+
+    @pytest.mark.caiso_oasis
+    @pytest.mark.real_sleep
+    def test_pricing_nodes_empty_selection(self: "TestCAISO") -> None:
+        with (
+            caiso_vcr.use_cassette("aggregated_pricing_nodes_empty_2000-01-01.yaml"),
+            pytest.raises(NoDataFoundException),
+        ):
+            self.iso.get_aggregated_pricing_nodes("2000-01-01")
+
+    @pytest.mark.caiso_oasis
+    @pytest.mark.real_sleep
+    def test_pricing_nodes_oasis_rejects_oversized_window(self: "TestCAISO") -> None:
+        # Bypass automatic range splitting to exercise a real OASIS XML error.
+        with (
+            caiso_vcr.use_cassette("pricing_nodes_oversized_window.yaml"),
+            pytest.raises(RuntimeError, match="OASIS error 1004"),
+        ):
+            self.iso._get_oasis(
+                config={
+                    "path": "SingleZip",
+                    "resultformat": 6,
+                    "queryname": "ATL_PNODE",
+                    "version": 1,
+                    "Pnode_type": "ALL",
+                },
+                start=self.local_start_of_day("2011-01-01"),
+                end=self.local_start_of_day("2011-04-01"),
+                raise_on_oasis_error=True,
+            )
 
     def test_pricing_nodes_rate_limit_is_a_fetch_failure(
         self: "TestCAISO",

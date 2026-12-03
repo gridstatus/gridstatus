@@ -298,7 +298,7 @@ class CAISO(ISOBase):
 
     @support_date_range(frequency=_determine_oasis_frequency)
     def get_oasis_dataset(
-        self,
+        self: "CAISO",
         dataset: str,
         date: str | pd.Timestamp,
         end: str | pd.Timestamp | None = None,
@@ -306,6 +306,7 @@ class CAISO(ISOBase):
         raw_data: bool = True,
         sleep: int = 5,
         verbose: bool = False,
+        raise_on_oasis_error: bool = False,
     ) -> pd.DataFrame:
         """Return data from OASIS for a given dataset
 
@@ -321,6 +322,9 @@ class CAISO(ISOBase):
             sleep (int, optional): number of seconds to sleep between
                 requests. Defaults to 5.
             verbose (bool, optional): print out url being fetched. Defaults to False.
+            raise_on_oasis_error (bool): propagate HTTP and OASIS error responses.
+                OASIS code 1000 (empty selection) still yields an empty frame.
+                For date ranges, pass error="raise" to propagate chunk failures.
 
         Raises:
             ValueError: if parameter is not supported for dataset
@@ -376,6 +380,7 @@ class CAISO(ISOBase):
             raw_data=raw_data,
             verbose=verbose,
             sleep=sleep,
+            raise_on_oasis_error=raise_on_oasis_error,
         )
 
         if df is None:
@@ -396,11 +401,8 @@ class CAISO(ISOBase):
         verbose: bool = False,
         sleep: int = 5,
         max_retries: int = 3,
+        raise_on_oasis_error: bool = False,
     ) -> pd.DataFrame | None:
-        node_report = config.get("queryname") in {"ATL_PNODE", "ATL_APNODE"}
-        if node_report and end is None and start == start.normalize():
-            # A single market date spans the whole Pacific day on DST transitions.
-            end = start + pd.DateOffset(days=1)
         start, end = _caiso_handle_start_end(start, end)
         config = copy.deepcopy(config)
         config["startdatetime"] = start
@@ -429,7 +431,7 @@ class CAISO(ISOBase):
             time.sleep(sleep)
             sleep *= retry_num
 
-        if node_report:
+        if raise_on_oasis_error:
             # An unsuccessful window must not disappear from a historical range.
             r.raise_for_status()
         elif r.status_code == 429:
@@ -451,7 +453,7 @@ class CAISO(ISOBase):
         logger.debug(f"Found {len(z.namelist())} files: {z.namelist()}")
         for f in z.namelist():
             logger.debug(f"Parsing file: {f}")
-            if node_report and f.lower().endswith(".xml"):
+            if raise_on_oasis_error and f.lower().endswith(".xml"):
                 contents = z.read(f)
                 error = OASIS_ERROR.search(contents)
                 if error and error.group(1) == b"1000":
@@ -1545,43 +1547,41 @@ class CAISO(ISOBase):
     ) -> pd.DataFrame:
         if date == "latest":
             raise NotSupported("Pass an effective date or a date range.")
+        if end is None and not isinstance(date, tuple):
+            date = utils._handle_date(date, self.default_timezone)
+            if date == date.normalize():
+                end = date + pd.DateOffset(days=1)
         df = self.get_oasis_dataset(
             dataset=dataset,
             date=date,
             end=end,
             verbose=verbose,
+            raise_on_oasis_error=True,
             error="raise",
         )
         if df.empty:
             raise NoDataFoundException(f"No {dataset} data for {date}.")
 
         if dataset == "pricing_nodes":
-            columns = {"PNODE_ID": "PNode ID", "PNODE_TYPE": "PNode Type"}
+            columns = {"PNODE_ID": "PNode ID"}
         else:
             columns = {
                 "APNODE_ID": "APNode ID",
                 "APNODE_TYPE": "APNode Type",
-                "CRR_SOURCE_SINK": "CRR Source Sink",
+                "DESCRIPTION": "Description",
             }
         columns.update(
             {
-                "DESCRIPTION": "Description",
-                "COMMENTS": "Comments",
                 "CB_NODE_FLAG": "CB Node Flag",
-                "MAX_CB_MW": "Max CB MW",
-                "MAX_CB_MW_EFF_START_DT_GMT": "Max CB MW Effective Start Date",
-                "MAX_CB_MW_EFF_END_DT_GMT": "Max CB MW Effective End Date",
                 "EFF_START_DT_GMT": "Effective Start Date",
                 "EFF_END_DT_GMT": "Effective End Date",
             },
         )
         # OASIS repeats effective records across consecutive 31-day query windows.
         df = df[list(columns)].drop_duplicates(ignore_index=True)
-        # Comments and some other text fields can be empty throughout a report.
         for column in columns:
-            if not column.endswith("_GMT") and column != "MAX_CB_MW":
+            if not column.endswith("_GMT"):
                 df[column] = df[column].astype("string")
-        df["MAX_CB_MW"] = df["MAX_CB_MW"].astype("float64")
         return df.rename(columns=columns)
 
     def get_pnodes(self, verbose: bool = False) -> pd.DataFrame:
