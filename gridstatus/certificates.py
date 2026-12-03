@@ -12,14 +12,7 @@ PUBLIC_CERTIFICATES_DIR = os.path.join(
 
 @functools.cache
 def ca_bundle_with_pinned_chain(pinned_chain_file: str) -> str:
-    """Return a CA bundle of certifi's public roots plus a source's pinned chain.
-
-    Some sources have omitted their intermediate certificate, which requests
-    cannot fetch on its own, so we ship it. Verifying against the pinned file
-    alone breaks the day a source renews with a different intermediate or root
-    (MISO API on 2026-10-22). Adding certifi keeps the shipped intermediates as
-    a fallback while any chain to a public root still verifies.
-    """
+    # Pinning alone broke MISO API when it renewed under a new CA (2026-10-22).
     with open(certifi.where(), "rb") as public_roots:
         bundle = public_roots.read()
     with open(pinned_chain_file, "rb") as pinned_chain:

@@ -862,8 +862,7 @@ class IESO(ISOBase):
         retry_num = 0
         sleep = 5
 
-        # www.ieso.ca has served an incomplete certificate chain, and requests
-        # cannot fetch the missing intermediate itself, so we ship it.
+        # www.ieso.ca has omitted its intermediate, which requests can't fetch.
         if "www.ieso.ca" in url:
             tls_verify = ca_bundle_with_pinned_chain(CERTIFICATES_CHAIN_FILE)
         else:
