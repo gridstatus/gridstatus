@@ -22,6 +22,7 @@
 * `NYISO.get_fuel_mix` returns a `Solar` column, which NYISO has reported since November 23, 2026. The fuel mix is now read from oasis-postings, whose files match mis.nyiso.com's for every day and add solar, which mis.nyiso.com leaves out. `Solar` is empty before November 23, 2026, where oasis-postings reports zeros. oasis-postings calls `Other Fossil Fuels` "Oil" and `Other Renewables` "Other" from November 20, 2026, and these keep their existing names.
 
 #### PJM
+* Add `PJM.get_as_market_results_real_time_5_min` for five-minute real-time ancillary service market results from December 1, 2026, including Regulation Up and Regulation Down quantities and clearing prices. Earlier results remain available through `PJM.get_real_time_as_market_results`.
 * Add `PJM.get_regulation_prices_real_time_5_min` for the separate Regulation Up and Regulation Down quantities, requirements, and clearing prices PJM began publishing December 1, 2026. Historical requests to `PJM.get_regulation_prices_5_min` can end at midnight ET on December 1 (exclusive). [#1019](https://github.com/gridstatus/gridstatus/pull/1019)
 
 ### Fixes

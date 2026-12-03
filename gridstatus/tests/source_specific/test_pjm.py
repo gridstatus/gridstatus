@@ -1886,6 +1886,54 @@ class TestPJM(BaseTestISO):
                     error="raise",
                 )
 
+    def test_get_as_market_results_real_time_5_min(self: "TestPJM") -> None:
+        start = pd.Timestamp("2026-12-01 12:00", tz=self.iso.default_timezone)
+        end = start + pd.Timedelta(hours=1)
+        with pjm_vcr.use_cassette("test_as_market_results_real_time_5_min.yaml"):
+            df = self.iso.get_as_market_results_real_time_5_min(start, end)
+
+        assert df.columns.tolist() == [
+            "Interval Start",
+            "Interval End",
+            "Ancillary Service",
+            "Locale",
+            "Service Type",
+            "Market Clearing Price",
+            "Market Clearing Price Capped",
+            "Regulation Capability Clearing Price",
+            "Regulation Mileage Clearing Price",
+            "Ancillary Service Required",
+            "Total MW",
+            "Assigned MW",
+            "Self-Scheduled MW",
+            "Interface Reserve Capability MW",
+            "Demand Response MW Assigned",
+            "Non-Synchronized Reserve MW Assigned",
+        ]
+        expected_series = {
+            "PJM_RTO-Regulation Up",
+            "PJM_RTO-Regulation Down",
+            "PJM_RTO-Thirty Minutes Reserve",
+            "PJM_RTO-Primary Reserve",
+            "PJM_RTO-Synchronized Reserve",
+            "MAD-Primary Reserve",
+            "MAD-Synchronized Reserve",
+        }
+        by_interval = df.groupby("Interval Start")["Ancillary Service"]
+        assert by_interval.size().index.tolist() == list(
+            pd.date_range(start, end, freq="5min", inclusive="left"),
+        )
+        assert (by_interval.size() == len(expected_series)).all()
+        assert all(labels == expected_series for labels in by_interval.agg(set))
+        assert (df["Interval End"] - df["Interval Start"] == pd.Timedelta("5min")).all()
+        assert set(df["Locale"]) == {
+            "PJM RTO Reserve Zone",
+            "Mid-Atlantic/Dominion Reserve Subzone",
+        }
+        regulation = df["Service Type"].isin(["Regulation Up", "Regulation Down"])
+        assert df.loc[regulation, "Regulation Mileage Clearing Price"].notna().all()
+        assert df.loc[~regulation, "Regulation Mileage Clearing Price"].isna().all()
+
     """get_as_market_results_real_time_hourly"""
 
     def test_get_as_market_results_real_time_hourly_historical_date(self):
