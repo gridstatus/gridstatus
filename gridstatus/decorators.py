@@ -1,10 +1,14 @@
 import functools
 import pprint
+import ssl
+import urllib.error
 from collections.abc import Callable
 from typing import Any, ParamSpec, TypeVar, cast
 
 import pandas as pd
+import requests
 import tqdm
+import urllib3
 
 from gridstatus import utils
 from gridstatus.base import Markets
@@ -20,6 +24,45 @@ def _get_args_dict(
 ) -> dict[str, Any]:
     args_names = fn.__code__.co_varnames[: fn.__code__.co_argcount]
     return {**dict(zip(args_names, args)), **kwargs}
+
+
+ACCESS_DENIED_STATUS_CODES = frozenset({401, 403})
+
+
+def _http_status(exc: BaseException) -> int | None:
+    if isinstance(exc, requests.HTTPError) and exc.response is not None:
+        return exc.response.status_code
+    if isinstance(exc, urllib.error.HTTPError):
+        return exc.code
+    return None
+
+
+def is_access_failure(exc: BaseException) -> bool:
+    """Return True if ``exc`` means the source refused our credentials.
+
+    That is a TLS error (an expired or rejected client certificate, or a server
+    certificate we no longer trust) or an HTTP 401 or 403. Scrapers often wrap
+    these in their own exceptions, so the ``__cause__`` and ``__context__``
+    chain is checked too.
+    """
+    seen: set[int] = set()
+    current: BaseException | None = exc
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        if isinstance(
+            current,
+            (ssl.SSLError, requests.exceptions.SSLError, urllib3.exceptions.SSLError),
+        ):
+            return True
+        if isinstance(current, urllib.error.URLError) and isinstance(
+            current.reason,
+            ssl.SSLError,
+        ):
+            return True
+        if _http_status(current) in ACCESS_DENIED_STATUS_CODES:
+            return True
+        current = current.__cause__ or current.__context__
+    return False
 
 
 # make custom function rather than using pd.date_range
@@ -72,6 +115,9 @@ class support_date_range:
 
         - **error** (str): Error handling mode. Default is "ignore" which prints
           errors and continues. Use "raise" to raise errors immediately.
+          Access failures (TLS errors and HTTP 401 or 403, see
+          ``is_access_failure``) are always raised: skipping a chunk would hide
+          an expired certificate or a locked account behind partial results.
         - **start**: Alternative parameter name for 'date' (automatically converted).
 
     Example::
@@ -266,7 +312,7 @@ class support_date_range:
                     try:
                         df = inner_f(**args_dict)
                     except Exception as e:
-                        if error == "raise":
+                        if error == "raise" or is_access_failure(e):
                             raise
                         elif error == "ignore":
                             df = None

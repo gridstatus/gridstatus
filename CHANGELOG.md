@@ -5,6 +5,7 @@
 ### Breaking Changes
 
 * Drop support for Python 3.10, which reached end of life in October 2026. The releases of Pillow, soupsieve and tornado that fix their known vulnerabilities require Python 3.11.
+* Methods that take a date range now raise access failures even with the default `error="ignore"`: TLS errors (such as an expired or rejected client certificate, or a server certificate that no longer verifies) and HTTP 401 and 403 responses, including when a scraper wraps them in another exception. These used to be printed and skipped, so an expired certificate or a locked account returned partial or empty data instead of an error. Every other error is still skipped under `error="ignore"`. `gridstatus.decorators.is_access_failure` tells whether an exception is one of these.
 
 ### Additions (New Features/Datasets)
 
