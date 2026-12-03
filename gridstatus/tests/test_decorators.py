@@ -72,8 +72,6 @@ def _urllib_http_error(status_code):
 
 
 class FailingDailySource:
-    """Fails on 2026-01-02 with ``failure`` and returns one row for other days."""
-
     default_timezone = "US/Central"
 
     def __init__(self, failure):
@@ -131,7 +129,6 @@ def test_access_failures_raise_under_error_ignore(failure):
         source.get_days(start="2026-01-01", end="2026-01-04", error="ignore")
 
     assert exc_info.value is failure
-    # The range stops at the failing day instead of moving on
     assert len(source.calls) == 2
 
 
