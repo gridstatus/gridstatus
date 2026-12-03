@@ -22,6 +22,10 @@ from lxml import etree as lxml_etree
 
 from gridstatus import utils
 from gridstatus.base import ISOBase, NoDataFoundException, NotSupported
+from gridstatus.certificates import (
+    PUBLIC_CERTIFICATES_DIR,
+    ca_bundle_with_pinned_chain,
+)
 from gridstatus.decorators import support_date_range
 from gridstatus.gs_logging import logger
 from gridstatus.ieso_constants import (
@@ -39,10 +43,9 @@ from gridstatus.ieso_constants import (
     ZONAL_LOAD_COLUMNS,
 )
 
-CURRENT_DIR = os.path.dirname(os.path.abspath(__file__))
 CERTIFICATES_CHAIN_FILE = os.path.join(
-    CURRENT_DIR,
-    "public_certificates/ieso/intermediate_and_root.pem",
+    PUBLIC_CERTIFICATES_DIR,
+    "ieso/intermediate_and_root.pem",
 )
 
 # Longest wait to connect, and between bytes of a response. Without a limit, a
@@ -859,11 +862,10 @@ class IESO(ISOBase):
         retry_num = 0
         sleep = 5
 
-        # This URL is missing a complete certificate chain. The browser knows how
-        # to retrieve the intermediate certificates, but requests does not. Therefore,
-        # we need to provide the certificate chain manually (intermediate and root).
+        # www.ieso.ca has served an incomplete certificate chain, and requests
+        # cannot fetch the missing intermediate itself, so we ship it.
         if "www.ieso.ca" in url:
-            tls_verify = CERTIFICATES_CHAIN_FILE
+            tls_verify = ca_bundle_with_pinned_chain(CERTIFICATES_CHAIN_FILE)
         else:
             tls_verify = True
 
