@@ -2380,7 +2380,7 @@ class PJM(ISOBase):
 
         return df.sort_values("Interval Start").reset_index(drop=True)
 
-    @support_date_range(frequency=None)
+    @support_date_range(frequency=None, default_error="raise")
     def get_real_time_as_market_results(
         self: "PJM",
         date: str | pd.Timestamp,
@@ -2409,6 +2409,17 @@ class PJM(ISOBase):
             pandas.DataFrame: A DataFrame with real-time ancillary service
             market results.
         """
+
+        if (
+            date == "latest"
+            or date >= self.REGULATION_PRICES_CUTOVER
+            or (end is not None and end > self.REGULATION_PRICES_CUTOVER)
+        ):
+            raise ValueError(
+                "Legacy real-time ancillary service market results end at "
+                "2026-12-01 00:00 ET (exclusive). "
+                "Use get_as_market_results_real_time_5_min() for later intervals.",
+            )
 
         # Make sure start and end are both before or both after Sep 1, 2022
         # when data granularity changes

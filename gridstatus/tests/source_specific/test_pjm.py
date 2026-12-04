@@ -1764,8 +1764,8 @@ class TestPJM(BaseTestISO):
         "REGD MW",
     ]
 
-    def test_get_real_time_as_market_results_historical_date(self):
-        past_date = self.local_today() - pd.Timedelta(days=10)
+    def test_get_real_time_as_market_results_historical_date(self: "TestPJM") -> None:
+        past_date = pd.Timestamp("2026-11-30")
         range_start = self.local_start_of_day(past_date)
         range_end = self.local_start_of_day(past_date) + pd.Timedelta(days=1)
 
@@ -1781,8 +1781,8 @@ class TestPJM(BaseTestISO):
                 end=range_end,
             )
 
-    def test_get_real_time_as_market_results_historical_range(self):
-        past_date = self.local_today() - pd.Timedelta(days=5)
+    def test_get_real_time_as_market_results_historical_range(self: "TestPJM") -> None:
+        past_date = pd.Timestamp("2026-11-29")
         past_end_date = past_date + pd.Timedelta(days=2)
         range_start = self.local_start_of_day(past_date)
         range_end = self.local_start_of_day(past_end_date)
@@ -1799,8 +1799,8 @@ class TestPJM(BaseTestISO):
                 end=range_end,
             )
 
-    def test_get_real_time_as_market_results_parsing(self):
-        past_date = self.local_today() - pd.Timedelta(days=5)
+    def test_get_real_time_as_market_results_parsing(self: "TestPJM") -> None:
+        past_date = pd.Timestamp("2026-11-29")
         past_end_date = past_date + pd.Timedelta(days=2)
 
         with pjm_vcr.use_cassette(
@@ -1823,6 +1823,26 @@ class TestPJM(BaseTestISO):
                 prefix, suffix = row[1]["Ancillary Service"].split("-")
                 assert prefix in self.iso.locale_abbreviated_to_full
                 assert suffix in self.iso.service_type_abbreviated_to_full.values()
+
+    @pytest.mark.parametrize(
+        ("start", "end"),
+        [
+            ("2026-12-01", None),
+            ("2026-12-02", None),
+            ("2026-11-30T23:55:00-05:00", "2026-12-01T05:05:00Z"),
+        ],
+    )
+    def test_get_real_time_as_market_results_rejects_retired_intervals(
+        self: "TestPJM",
+        start: str,
+        end: str | None,
+    ) -> None:
+        with (
+            mock.patch.object(self.iso, "_get_pjm_json") as fetch,
+            pytest.raises(ValueError, match="get_as_market_results_real_time_5_min"),
+        ):
+            self.iso.get_real_time_as_market_results(start, end)
+        fetch.assert_not_called()
 
     def test_get_real_time_as_market_results_valid_dates_before_cutoff(self):
         start = pd.Timestamp(
