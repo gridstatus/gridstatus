@@ -1764,8 +1764,8 @@ class TestPJM(BaseTestISO):
         "REGD MW",
     ]
 
-    def test_get_real_time_as_market_results_historical_date(self):
-        past_date = self.local_today() - pd.Timedelta(days=10)
+    def test_get_real_time_as_market_results_historical_date(self: "TestPJM") -> None:
+        past_date = pd.Timestamp("2026-11-30")
         range_start = self.local_start_of_day(past_date)
         range_end = self.local_start_of_day(past_date) + pd.Timedelta(days=1)
 
@@ -1781,8 +1781,8 @@ class TestPJM(BaseTestISO):
                 end=range_end,
             )
 
-    def test_get_real_time_as_market_results_historical_range(self):
-        past_date = self.local_today() - pd.Timedelta(days=5)
+    def test_get_real_time_as_market_results_historical_range(self: "TestPJM") -> None:
+        past_date = pd.Timestamp("2026-11-29")
         past_end_date = past_date + pd.Timedelta(days=2)
         range_start = self.local_start_of_day(past_date)
         range_end = self.local_start_of_day(past_end_date)
@@ -1799,8 +1799,8 @@ class TestPJM(BaseTestISO):
                 end=range_end,
             )
 
-    def test_get_real_time_as_market_results_parsing(self):
-        past_date = self.local_today() - pd.Timedelta(days=5)
+    def test_get_real_time_as_market_results_parsing(self: "TestPJM") -> None:
+        past_date = pd.Timestamp("2026-11-29")
         past_end_date = past_date + pd.Timedelta(days=2)
 
         with pjm_vcr.use_cassette(
@@ -1823,6 +1823,26 @@ class TestPJM(BaseTestISO):
                 prefix, suffix = row[1]["Ancillary Service"].split("-")
                 assert prefix in self.iso.locale_abbreviated_to_full
                 assert suffix in self.iso.service_type_abbreviated_to_full.values()
+
+    @pytest.mark.parametrize(
+        ("start", "end"),
+        [
+            ("2026-12-01", None),
+            ("2026-12-02", None),
+            ("2026-11-30T23:55:00-05:00", "2026-12-01T05:05:00Z"),
+        ],
+    )
+    def test_get_real_time_as_market_results_rejects_retired_intervals(
+        self: "TestPJM",
+        start: str,
+        end: str | None,
+    ) -> None:
+        with (
+            mock.patch.object(self.iso, "_get_pjm_json") as fetch,
+            pytest.raises(ValueError, match="get_as_market_results_real_time_5_min"),
+        ):
+            self.iso.get_real_time_as_market_results(start, end)
+        fetch.assert_not_called()
 
     def test_get_real_time_as_market_results_valid_dates_before_cutoff(self):
         start = pd.Timestamp(
@@ -1885,6 +1905,54 @@ class TestPJM(BaseTestISO):
                     end=end,
                     error="raise",
                 )
+
+    def test_get_as_market_results_real_time_5_min(self: "TestPJM") -> None:
+        start = pd.Timestamp("2026-12-01 12:00", tz=self.iso.default_timezone)
+        end = start + pd.Timedelta(hours=1)
+        with pjm_vcr.use_cassette("test_as_market_results_real_time_5_min.yaml"):
+            df = self.iso.get_as_market_results_real_time_5_min(start, end)
+
+        assert df.columns.tolist() == [
+            "Interval Start",
+            "Interval End",
+            "Ancillary Service",
+            "Locale",
+            "Service Type",
+            "Market Clearing Price",
+            "Market Clearing Price Capped",
+            "Regulation Capability Clearing Price",
+            "Regulation Mileage Clearing Price",
+            "Ancillary Service Required",
+            "Total MW",
+            "Assigned MW",
+            "Self-Scheduled MW",
+            "Interface Reserve Capability MW",
+            "Demand Response MW Assigned",
+            "Non-Synchronized Reserve MW Assigned",
+        ]
+        expected_series = {
+            "PJM_RTO-Regulation Up",
+            "PJM_RTO-Regulation Down",
+            "PJM_RTO-Thirty Minutes Reserve",
+            "PJM_RTO-Primary Reserve",
+            "PJM_RTO-Synchronized Reserve",
+            "MAD-Primary Reserve",
+            "MAD-Synchronized Reserve",
+        }
+        by_interval = df.groupby("Interval Start")["Ancillary Service"]
+        assert by_interval.size().index.tolist() == list(
+            pd.date_range(start, end, freq="5min", inclusive="left"),
+        )
+        assert (by_interval.size() == len(expected_series)).all()
+        assert all(labels == expected_series for labels in by_interval.agg(set))
+        assert (df["Interval End"] - df["Interval Start"] == pd.Timedelta("5min")).all()
+        assert set(df["Locale"]) == {
+            "PJM RTO Reserve Zone",
+            "Mid-Atlantic/Dominion Reserve Subzone",
+        }
+        regulation = df["Service Type"].isin(["Regulation Up", "Regulation Down"])
+        assert df.loc[regulation, "Regulation Mileage Clearing Price"].notna().all()
+        assert df.loc[~regulation, "Regulation Mileage Clearing Price"].isna().all()
 
     """get_as_market_results_real_time_hourly"""
 
