@@ -789,7 +789,7 @@ dev = [
 requires-dist = [
     { name = "beautifulsoup4", specifier = "~=4.13" },
     { name = "certifi", specifier = ">=2025.1" },
-    { name = "cryptography", specifier = ">=50.0.0,<51" },
+    { name = "cryptography", specifier = ">=50.0.0,<52" },
     { name = "frozendict", specifier = "~=2.4" },
     { name = "idna", specifier = ">=3.15,<4" },
     { name = "lxml", specifier = ">=6.1.0,<7" },
