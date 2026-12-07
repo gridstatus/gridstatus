@@ -1,3 +1,4 @@
+import atexit
 import functools
 import os
 import tempfile
@@ -25,4 +26,5 @@ def ca_bundle_with_pinned_chain(pinned_chain_file: str) -> str:
         delete=False,
     ) as combined:
         combined.write(bundle)
+    atexit.register(os.remove, combined.name)
     return combined.name
