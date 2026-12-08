@@ -493,6 +493,11 @@ class TestErcot(BaseTestISO):
             "Railroad": 4,
         }
 
+    def test_dc_tie_flow_real_time_5_minute_empty_dashboard(self: "TestErcot") -> None:
+        with mock.patch.object(self.iso, "_get_json", return_value={"data": []}):
+            with pytest.raises(NoDataFoundException):
+                self.iso.get_dc_tie_flow_real_time_5_minute("2026-12-08")
+
     @pytest.mark.parametrize(
         "day",
         ["2024-11-03", "2025-11-02", "2026-11-01", "2027-11-07"],
