@@ -585,7 +585,7 @@ class Ercot(ISOBase):
         )
 
     @support_date_range(frequency=None, default_error="raise")
-    def get_dc_tie_flow_real_time_5_minute(
+    def get_dc_tie_flow_real_time_5_min(
         self,
         date: str | pd.Timestamp | tuple[pd.Timestamp, pd.Timestamp],
         end: str | pd.Timestamp | None = None,
@@ -594,8 +594,8 @@ class Ercot(ISOBase):
         """Return five-minute flows available on ERCOT's DC Tie Flows dashboard.
 
         Negative MW indicate imports into ERCOT. Positive MW indicate exports.
-        The chart timestamp is treated as the interval start. Only readings still
-        on the dashboard are available, even when a longer range is requested.
+        Time is the observation timestamp in US/Central. Only readings still on
+        the dashboard are available, even when a longer range is requested.
         """
         if date == "latest":
             raise NotSupported("Provide a date or date range for DC tie flows.")
@@ -605,27 +605,26 @@ class Ercot(ISOBase):
         if df.empty:
             raise NoDataFoundException("No DC tie flows on the ERCOT dashboard.")
 
-        df["Interval Start"] = pd.to_datetime(
+        df["Time"] = pd.to_datetime(
             df["updateTs"],
             unit="s",
             utc=True,
         ).dt.tz_convert(self.default_timezone)
         if end is None:
             end = date.normalize() + pd.DateOffset(days=1)
-        df = df.loc[df["Interval Start"].between(date, end, inclusive="left")].copy()
+        df = df.loc[df["Time"].between(date, end, inclusive="left")]
         if df.empty:
             raise NoDataFoundException("No DC tie flows available for this range.")
 
-        df["Interval End"] = df["Interval Start"] + pd.Timedelta(minutes=5)
         ties = {"dcE": "East", "dcL": "Laredo", "dcN": "North", "dcR": "Railroad"}
         df = df.rename(columns=ties).melt(
-            id_vars=["Interval Start", "Interval End"],
+            id_vars=["Time"],
             value_vars=list(ties.values()),
             var_name="Tie",
             value_name="MW",
         )
         df["MW"] = df["MW"].astype(float)
-        return df.sort_values(["Interval Start", "Tie"], ignore_index=True)
+        return df.sort_values(["Time", "Tie"], ignore_index=True)
 
     def get_energy_storage_resources(
         self,
