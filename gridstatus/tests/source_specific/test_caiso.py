@@ -12,6 +12,7 @@ from gridstatus import CAISO, Markets
 from gridstatus.base import NoDataFoundException, NotSupported
 from gridstatus.caiso import daily_energy_storage
 from gridstatus.caiso.caiso import (
+    _caiso_handle_start_end,
     _collapse_group_to_array,
     _oasis_error_message,
     _read_price_corrections_csv,
@@ -1358,6 +1359,29 @@ class TestCAISO(BaseTestISO):
         assert df.loc[df["SOC"] == slot, "Interval Start"].iloc[0] == second_hour_start
         assert df["Interval Start"].iloc[-1] == last_start
         assert df["SOC"].iloc[-1] == 287
+
+    @pytest.mark.parametrize(
+        "date_str, expected_start, expected_end",
+        [
+            ("2026-06-15", "20260615T07:00-0000", "20260616T07:00-0000"),
+            ("2026-11-01", "20261101T07:00-0000", "20261102T08:00-0000"),
+            ("2026-03-08", "20260308T08:00-0000", "20260309T07:00-0000"),
+        ],
+    )
+    def test_caiso_handle_start_end_covers_full_local_day_on_dst_days(
+        self,
+        date_str,
+        expected_start,
+        expected_end,
+    ):
+        day_start = pd.Timestamp(date_str, tz=self.iso.default_timezone)
+        next_day_start = day_start + pd.DateOffset(days=1)
+
+        assert _caiso_handle_start_end(day_start) == (expected_start, expected_end)
+        assert _caiso_handle_start_end(day_start, next_day_start) == (
+            expected_start,
+            expected_end,
+        )
 
     """get_gas_prices"""
 
