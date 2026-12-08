@@ -99,6 +99,8 @@ class PJM(ISOBase):
         "30MIN": "Thirty Minutes Reserve",
         "PR": "Primary Reserve",
         "REG": "Regulation",
+        "REGUP": "Regulation Up",
+        "REGDN": "Regulation Down",
         "SR": "Synchronized Reserve",
     }
 
@@ -106,6 +108,7 @@ class PJM(ISOBase):
     AS_MARKET_RESULTS_GRANULARITY_CHANGE_DATE = "2022-09-01"
     # First date AS market results data is available
     AS_MARKET_RESULTS_START_DATE = "2013-06-14"
+    REGULATION_PRICES_CUTOVER = pd.Timestamp("2026-12-01", tz=default_timezone)
 
     load_forecast_endpoint_name = "load_frcstd_7_day"
     load_forecast_historical_endpoint_name = "load_frcstd_hist"
@@ -2377,16 +2380,19 @@ class PJM(ISOBase):
 
         return df.sort_values("Interval Start").reset_index(drop=True)
 
-    @support_date_range(frequency=None)
+    @support_date_range(frequency=None, default_error="raise")
     def get_real_time_as_market_results(
-        self,
+        self: "PJM",
         date: str | pd.Timestamp,
         end: str | pd.Timestamp | None = None,
         verbose: bool = False,
-    ):
+    ) -> pd.DataFrame:
         """
         Retrieves the real-time ancillary service market results from :
         https://dataminer2.pjm.com/feed/reserve_market_results/definition
+        This feed ends November 30, 2026. Use get_as_market_results_real_time_5_min()
+        for the redesigned market from December 1, 2026.
+
         Data for the previous day is published daily on business days,
         typically between 11am and 12pm market time.
 
@@ -2403,6 +2409,17 @@ class PJM(ISOBase):
             pandas.DataFrame: A DataFrame with real-time ancillary service
             market results.
         """
+
+        if (
+            date == "latest"
+            or date >= self.REGULATION_PRICES_CUTOVER
+            or (end is not None and end > self.REGULATION_PRICES_CUTOVER)
+        ):
+            raise ValueError(
+                "Legacy real-time ancillary service market results end at "
+                "2026-12-01 00:00 ET (exclusive). "
+                "Use get_as_market_results_real_time_5_min() for later intervals.",
+            )
 
         # Make sure start and end are both before or both after Sep 1, 2022
         # when data granularity changes
@@ -2434,7 +2451,60 @@ class PJM(ISOBase):
 
         return self._parse_real_time_as_market_results(df)
 
-    def _parse_real_time_as_market_results(self, df: pd.DataFrame) -> pd.DataFrame:
+    @support_date_range(frequency=None)
+    def get_as_market_results_real_time_5_min(
+        self: "PJM",
+        date: str | pd.Timestamp,
+        end: str | pd.Timestamp | None = None,
+        verbose: bool = False,
+    ) -> pd.DataFrame:
+        """Five-minute PJM real-time ancillary service market results from Dec 1, 2026.
+
+        PJM posts results daily on business days, with separate Regulation Up
+        and Regulation Down products. For earlier results use
+        get_real_time_as_market_results().
+        """
+        columns = {
+            "locale": "Locale",
+            "service": "Service Type",
+            "mcp": "Market Clearing Price",
+            "mcp_capped": "Market Clearing Price Capped",
+            "reg_ccp": "Regulation Capability Clearing Price",
+            "reg_mileagecp": "Regulation Mileage Clearing Price",
+            "as_req_mw": "Ancillary Service Required",
+            "total_mw": "Total MW",
+            "as_mw": "Assigned MW",
+            "ss_mw": "Self-Scheduled MW",
+            "irc_mw": "Interface Reserve Capability MW",
+            "dsr_as_mw": "Demand Response MW Assigned",
+            "nsr_mw": "Non-Synchronized Reserve MW Assigned",
+        }
+        df = self._get_pjm_json(
+            "ancillary_service_market_results",
+            start=date,
+            end=end,
+            params={"fields": ",".join(["datetime_beginning_utc", *columns])},
+            interval_duration_min=5,
+            verbose=verbose,
+        ).rename(columns=columns)
+        df = self._label_as_market_results(df)
+        return df[
+            ["Interval Start", "Interval End", "Ancillary Service", *columns.values()]
+        ].sort_values(["Interval Start", "Ancillary Service"], ignore_index=True)
+
+    def _label_as_market_results(self: "PJM", df: pd.DataFrame) -> pd.DataFrame:
+        """Build series labels from the source locale code and the service name."""
+        df["Service Type"] = df["Service Type"].replace(
+            self.service_type_abbreviated_to_full,
+        )
+        df["Ancillary Service"] = df["Locale"] + "-" + df["Service Type"]
+        df["Locale"] = df["Locale"].replace(self.locale_abbreviated_to_full)
+        return df
+
+    def _parse_real_time_as_market_results(
+        self: "PJM",
+        df: pd.DataFrame,
+    ) -> pd.DataFrame:
         df = df.rename(
             columns={
                 "locale": "Locale",
@@ -2454,21 +2524,7 @@ class PJM(ISOBase):
                 "regd_mw": "REGD MW",
             },
         )
-        # Replace abbreviated locale values will full values
-        df = df.replace({"Locale": self.locale_abbreviated_to_full})
-
-        # Replace abbreviated service type values with full values
-        df = df.replace({"Service Type": self.service_type_abbreviated_to_full})
-
-        # Add new Ancillary Service column
-        locale_full_name_to_abbreviation = {
-            v: k for k, v in self.locale_abbreviated_to_full.items()
-        }
-        df["Ancillary Service"] = (
-            df["Locale"].replace(locale_full_name_to_abbreviation)
-            + "-"
-            + df["Service Type"]
-        )
+        df = self._label_as_market_results(df)
 
         df = df[
             [
@@ -3053,17 +3109,27 @@ class PJM(ISOBase):
             ]
         ]
 
-    @support_date_range(frequency=None)
+    @support_date_range(frequency=None, default_error="raise")
     def get_regulation_prices_5_min(
-        self,
+        self: "PJM",
         date: str | pd.Timestamp,
         end: str | pd.Timestamp | None = None,
         verbose: bool = False,
     ) -> pd.DataFrame:
         """
-        Retrieves 5-minute regulation pricing data from:
+        Retrieve five-minute regulation prices before December 1, 2026 (PJM time).
+        For later intervals use get_regulation_prices_real_time_5_min().
+
         https://api.pjm.com/api/v1/reg_prices
         """
+        if date != "latest" and (
+            date >= self.REGULATION_PRICES_CUTOVER
+            or (end is not None and end > self.REGULATION_PRICES_CUTOVER)
+        ):
+            raise ValueError(
+                "Legacy regulation prices end at 2026-12-01 00:00 ET (exclusive). "
+                "Use get_regulation_prices_real_time_5_min() for later intervals.",
+            )
 
         params = {
             "fields": (
@@ -3105,6 +3171,40 @@ class PJM(ISOBase):
                 "Performance Clearing Price",
             ]
         ]
+
+    @support_date_range(frequency=None)
+    def get_regulation_prices_real_time_5_min(
+        self,
+        date: str | pd.Timestamp | tuple[pd.Timestamp, pd.Timestamp],
+        end: str | pd.Timestamp | None = None,
+        verbose: bool = False,
+    ) -> pd.DataFrame:
+        """Get preliminary five-minute Regulation Up and Down prices and quantities.
+
+        PJM began publishing this feed on December 1, 2026 and retains 30 days.
+        Source: https://dataminer2.pjm.com/feed/regulation_prices/definition
+        """
+        columns = {
+            "area": "Area",
+            "regulation_type": "Regulation Type",
+            "reg_totalmw": "Total Regulation MW",
+            "reg_requirement": "Regulation Requirement",
+            "reg_mcp": "Regulation Market Clearing Price",
+            "reg_mcp_capped": "Regulation Market Capped Clearing Price",
+            "reg_ccp": "Regulation Capability Clearing Price",
+            "reg_mileagecp": "Regulation Mileage Clearing Price",
+        }
+        df = self._get_pjm_json(
+            "regulation_prices",
+            start=date,
+            end=end,
+            params={"fields": ",".join(["datetime_beginning_utc", *columns])},
+            interval_duration_min=5,
+            verbose=verbose,
+        )
+        return df.rename(columns=columns)[
+            ["Interval Start", "Interval End", *columns.values()]
+        ].sort_values(["Interval Start", "Area", "Regulation Type"], ignore_index=True)
 
     @support_date_range(frequency=None)
     def get_tie_flows_5_min(

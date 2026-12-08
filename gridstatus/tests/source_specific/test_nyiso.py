@@ -1,8 +1,12 @@
+import io
 from typing import Literal
+from unittest.mock import Mock, patch
+from zipfile import ZipFile, ZipInfo
 
 import numpy as np
 import pandas as pd
 import pytest
+from openpyxl import Workbook
 
 import gridstatus
 from gridstatus import NYISO, Markets
@@ -74,7 +78,8 @@ class TestNYISO(BaseTestISO):
     def test_range_two_days_across_month(self):
         today = gridstatus.utils._handle_date("today", self.iso.default_timezone)
         first_day_of_month = today.replace(day=1, hour=5, minute=0, second=0)
-        last_day_of_prev_month = first_day_of_month - pd.Timedelta(days=1)
+        # Calendar-day arithmetic so DST transition days (23h/25h) are handled
+        last_day_of_prev_month = first_day_of_month - pd.DateOffset(days=1)
         with nyiso_vcr.use_cassette(
             f"test_get_fuel_mix_range_two_days_across_month_{last_day_of_prev_month.strftime('%Y-%m-%d')}_{first_day_of_month.strftime('%Y-%m-%d')}.yaml",
         ):
@@ -84,13 +89,41 @@ class TestNYISO(BaseTestISO):
             )
 
         # Midnight of the end date
-        assert df["Time"].max() == first_day_of_month.normalize() + pd.Timedelta(days=1)
+        assert df["Time"].max() == (
+            first_day_of_month.normalize() + pd.DateOffset(days=1)
+        )
         # First 5 minute interval of the start date
         assert df["Time"].min() == last_day_of_prev_month.normalize() + pd.Timedelta(
             minutes=5,
         )
 
         assert df["Time"].dt.date.nunique() == 3  # 2 days in range + 1 day for midnight
+        self._check_fuel_mix(df)
+
+    def test_get_fuel_mix_solar_from_oasis_postings(self):
+        with nyiso_vcr.use_cassette(
+            "test_get_fuel_mix_solar_from_oasis_postings_2026-11-22_2026-11-23.yaml",
+        ):
+            df = self.iso.get_fuel_mix(start="2026-11-22", end="2026-11-23")
+
+        assert list(df.columns) == [
+            "Time",
+            "Dual Fuel",
+            "Hydro",
+            "Natural Gas",
+            "Nuclear",
+            "Other Fossil Fuels",
+            "Other Renewables",
+            "Solar",
+            "Wind",
+        ]
+        day = df["Time"].dt.strftime("%Y-%m-%d")
+        # oasis-postings reports zero solar before NYISO started publishing it
+        assert df.loc[day == "2026-11-22", "Solar"].isna().all()
+        assert df.loc[day == "2026-11-23", "Solar"].max() > 0
+        # oasis-postings calls these "Other" and "Oil"
+        assert df.loc[day == "2026-11-23", "Other Renewables"].notna().all()
+        assert df.loc[day == "2026-11-23", "Other Fossil Fuels"].notna().all()
         self._check_fuel_mix(df)
 
     @pytest.mark.parametrize(
@@ -645,6 +678,139 @@ class TestNYISO(BaseTestISO):
 
     """get_interconnection_queue"""
 
+    @staticmethod
+    def _interconnection_queue_workbook() -> io.BytesIO:
+        """Build a minimal NYISO interconnection queue workbook that reproduces the
+        quirks of the published file: blank padding rows on the Withdrawn sheet and a
+        title row above the header on the Cluster Projects-Withdrawn sheet."""
+        wb = Workbook()
+        wb.remove(wb.active)
+        date = pd.Timestamp("2024-08-01").to_pydatetime()
+        updated = pd.Timestamp("2025-01-31").to_pydatetime()
+
+        active_header = [
+            "Queue Pos.",
+            "Project Name",
+            "Date of IR",
+            "SP (MW)",
+            "WP (MW)",
+            "Type/ Fuel",
+            "County",
+            "State",
+            "Points of Interconnection",
+            "Utility",
+            "Proposed COD",
+        ]
+        for sheet_name, projects in [
+            # A later phase sharing a withdrawn project's queue position stays active
+            ("Interconnection Queue", [("1000", "Active"), ("0127A", "Torne Phase 2")]),
+            # A withdrawn project NYISO also left on the active sheet
+            (
+                " Cluster Projects",
+                [("C24-100", "Active"), ("C24-001", "Vineyard East")],
+            ),
+        ]:
+            ws = wb.create_sheet(sheet_name)
+            ws.append(active_header)
+            for queue_pos, name in projects:
+                ws.append(
+                    [queue_pos, name, date, 10, 10, "S", "Kings", "NY", "Active 345kV"]
+                    + ["ConEd", "06-2028"],
+                )
+
+        withdrawn_header = [
+            "Queue Pos.",
+            "Owner/Developer",
+            "Project Name",
+            "Date of IR",
+            "SP (MW)",
+            "WP (MW)",
+            "Type/ Fuel",
+            "County",
+            "State",
+            "Z",
+            "Interconnection Point",
+            "Utility ",
+            "S",
+            "Last Update",
+        ]
+        ws = wb.create_sheet("Withdrawn")
+        ws.append(withdrawn_header)
+        ws.append(
+            ["0127A", "Sithe", "Torne Phase 1", date, 860, None, "NG", "Rockland", "NY"]
+            + ["G", "Ramapo 345kV", "CONED", 0, updated],
+        )
+        # Blank padding rows where only State is filled in
+        for _ in range(3):
+            ws.append([None] * 8 + ["NY"] + [None] * 5)
+
+        ws = wb.create_sheet("Cluster Projects-Withdrawn")
+        ws.append(["Cluster Projects - Withdrawn, note all queue projects may differ"])
+        ws.append(withdrawn_header)
+        ws.append(
+            ["C24-001", "Vineyard LLC", "Vineyard East", date, 1187, 1187, "W"]
+            + ["Nassau", "NY", "K", "Ruland Rd 345kV", "NYPA", 0, updated],
+        )
+
+        ws = wb.create_sheet("In Service")
+        ws.append(
+            ["Queue", "Queue", "Queue", "Date", "SP", "WP", "Type/", "Location"]
+            + ["Location", "Z", "Interconnection", "Interconnection", "Interconnection"]
+            + ["Last Update", "Availability", "Proposed", "Proposed"],
+        )
+        ws.append(
+            ["Pos.", "Owner/Developer", "Project Name", "of IR", "(MW)", "(MW)", "Fuel"]
+            + ["County", "State", None, "Point", "Utility ", "S", None, "of Studies"]
+            + [" In-Service", "COD"],
+        )
+        ws.append(
+            ["0001", "Con Edison", "Middletown", date, 100, 100, "AC", "Orange", "NY"]
+            + ["G", "Coop Corn 345kV", "NYPA", 14, updated, "SRIS", "I/S", None],
+        )
+
+        buffer = io.BytesIO()
+        wb.save(buffer)
+        buffer.seek(0)
+        return buffer
+
+    def test_get_interconnection_queue_withdrawn_sheet_quirks(self, monkeypatch):
+        monkeypatch.setattr(
+            self.iso,
+            "get_raw_interconnection_queue",
+            self._interconnection_queue_workbook,
+        )
+        df = self.iso.get_interconnection_queue()
+
+        assert df["Status"].value_counts().to_dict() == {
+            "Active": 3,
+            "Withdrawn": 2,
+            "Completed": 1,
+        }
+        # Blank padding rows are dropped
+        assert df["Queue ID"].notna().all()
+        assert df["Interconnection Location"].notna().all()
+
+        # The cluster withdrawn sheet's header sits below a title row
+        cluster = df.loc[df["Queue ID"] == "C24-001"].iloc[0]
+        assert cluster["Status"] == "Withdrawn"
+        assert cluster["Project Name"] == "Vineyard East"
+        assert cluster["Interconnecting Entity"] == "Vineyard LLC"
+        assert cluster["Interconnection Location"] == "Ruland Rd 345kV"
+        assert cluster["Transmission Owner"] == "NYPA"
+        assert cluster["Generation Type"] == "Wind"
+        assert cluster["Capacity (MW)"] == 1187
+        assert cluster["Withdrawn Date"] == pd.Timestamp("2025-01-31")
+        assert cluster["Last Updated Date"] == pd.Timestamp("2025-01-31")
+
+        # The withdrawn project left on the active sheet is only returned once
+        assert (df["Queue ID"] == "C24-001").sum() == 1
+        # Phases sharing a queue position are separate projects
+        phases = df.loc[df["Queue ID"] == "0127A"].set_index("Project Name")["Status"]
+        assert phases.to_dict() == {
+            "Torne Phase 1": "Withdrawn",
+            "Torne Phase 2": "Active",
+        }
+
     # This test is in addition to the base_test_iso test
     def test_get_interconnection_queue_handles_new_file(self):
         with nyiso_vcr.use_cassette(
@@ -1170,6 +1336,226 @@ class TestNYISO(BaseTestISO):
             assert (
                 (df["Interval End"] - df["Interval Start"]) == pd.Timedelta(minutes=60)
             ).all()
+
+    def test_get_transmission_outage_schedules(self: "TestNYISO") -> None:
+        csv = (
+            b"PTID,Outage ID,Equipment Name,Equipment Type,Date Out,Time Out,"
+            b"Date In,Time In,Called In,Status,Status Date,Message,ARR\n"
+            b"123,26-00001-1,Unit A,LINE,03/08/2026,02:30,11/01/2026,01:30,"
+            b"Owner,EXTENDED,06-25-2026 13:42,,09\n"
+            b"456,26-00001-2,Unit B,LINE,01/02/2026,00:01,01/02/2026,23:59,"
+            b"Owner,,,,\n"
+        )
+        with patch("gridstatus.nyiso.requests.get") as get:
+            get.return_value.content = csv
+            get.return_value.headers = {
+                "Last-Modified": "Mon, 30 Nov 2026 05:15:36 GMT",
+            }
+            df = self.iso.get_transmission_outage_schedules()
+        get.assert_called_once_with(
+            "https://mis.nyiso.com/public/csv/os/outage-schedule.csv",
+            timeout=30,
+        )
+
+        assert df.columns.tolist() == [
+            "Publish Time",
+            "Interval Start",
+            "Interval End",
+            "PTID",
+            "Outage ID",
+            "Equipment Name",
+            "Equipment Type",
+            "Called In",
+            "Status",
+            "Status Date",
+            "Message",
+            "ARR",
+        ]
+        assert df["Publish Time"].eq(pd.Timestamp("2026-11-30 05:15:36Z")).all()
+        assert df["PTID"].tolist() == [123, 456]
+        row = df.iloc[0]
+        assert row["Interval Start"] == pd.Timestamp("2026-03-08 03:00-04:00")
+        assert row["Interval End"] == pd.Timestamp("2026-11-01 01:30-04:00")
+        assert row["Status Date"] == pd.Timestamp("2026-06-25 13:42-04:00")
+        assert row["ARR"] == "09"
+        assert df.iloc[1]["Interval Start"] == pd.Timestamp("2026-01-02 00:01-05:00")
+        assert df.iloc[1][["Status", "Status Date", "Message", "ARR"]].isna().all()
+
+    @pytest.mark.parametrize(
+        ("method", "day", "path", "csv", "expected_intervals"),
+        [
+            (
+                "get_transmission_outages_real_time_scheduled",
+                "2005-02-01",
+                "RT_SCHEDULED_OUTAGES/CSV/2005/02/01/SCLineOutages-20050201.csv",
+                (
+                    b"Timestamp,PTID,Equipment Name,Scheduled Out Date/Time,Scheduled In Date/Time\n"
+                    b"02/01/2005 00:00:00,101,Line A,01/31/2005 21:00:00,02/01/2005 09:00:00\n"
+                ),
+                ["Interval Start", "Interval End"],
+            ),
+            (
+                "get_transmission_outages_real_time_actual",
+                "2008-11-01",
+                "RT_ACTUAL_OUTAGE/CSV/2008/11/01/RTLineOutages-20081101.csv",
+                (
+                    b"Timestamp,PTID,Equipment Name, Outage Date/Time \n"
+                    b"11/01/2008 00:00:00,101,Line A,10/31/2008 21:00:00\n"
+                ),
+                ["Interval Start"],
+            ),
+        ],
+    )
+    def test_real_time_transmission_outage_archive(
+        self: "TestNYISO",
+        method: str,
+        day: str,
+        path: str,
+        csv: bytes,
+        expected_intervals: list[str],
+    ) -> None:
+        start = pd.Timestamp(day, tz=self.iso.default_timezone)
+        with patch("gridstatus.nyiso.requests.get") as get:
+            get.return_value.content = csv
+            df = getattr(self.iso, method)(
+                date=(start, start + pd.DateOffset(days=1)),
+                error="raise",
+            )
+        get.assert_called_once_with(
+            f"https://oasis-postings.prod.nysdi.com/{path}",
+            timeout=30,
+        )
+        assert df.columns.tolist() == [
+            "Publish Time",
+            *expected_intervals,
+            "PTID",
+            "Equipment Name",
+        ]
+        assert df["Publish Time"].tolist() == [start]
+        assert df["Interval Start"].tolist() == [start - pd.Timedelta(hours=3)]
+        if "Interval End" in expected_intervals:
+            assert df["Interval End"].tolist() == [start + pd.Timedelta(hours=9)]
+        assert df["PTID"].tolist() == [101]
+
+    @pytest.mark.parametrize(
+        ("day", "extension", "contents"),
+        [
+            (
+                "2001-12-23",
+                "txt",
+                (
+                    "2001-DEC-22 09:00  2001-DEC-23 00:00  2001-DEC-23 23:00\n"
+                    "0\n101  Line A  2001-DEC-23 08:00  2001-DEC-23 09:00  LINE\n0\n"
+                ),
+            ),
+            (
+                "2024-10-01",
+                "csv",
+                (
+                    "Timestamp,PTID,Equipment Name,Scheduled Out Date/Time,Scheduled In Date/Time\n"
+                    "10/01/2024 00:00:00,101,Line A,10/1/2024 8:00,10/01/2024 09:00:00\n"
+                ),
+            ),
+        ],
+    )
+    def test_day_ahead_transmission_outage_archive(
+        self: "TestNYISO",
+        day: str,
+        extension: str,
+        contents: str,
+    ) -> None:
+        market_day = pd.Timestamp(day, tz=self.iso.default_timezone)
+        published = market_day - pd.Timedelta(hours=15)
+        member = ZipInfo(
+            f"{market_day:%Y%m%d}outSched.{extension}",
+            published.timetuple()[:6],
+        )
+        buffer = io.BytesIO()
+        with ZipFile(buffer, "w") as archive:
+            archive.writestr(member, contents)
+
+        with patch("gridstatus.nyiso.requests.get") as get:
+            get.return_value.content = buffer.getvalue()
+            df = self.iso.get_transmission_outages_day_ahead_scheduled(day)
+        get.assert_called_once_with(
+            f"https://mis.nyiso.com/public/{extension}/outSched/{market_day:%Y%m}01outSched_{extension}.zip",
+            timeout=30,
+        )
+        assert df.to_dict("records") == [
+            {
+                "Market Date": market_day.date(),
+                "Publish Time": published,
+                "PTID": 101,
+                "Equipment Name": "Line A",
+                "Interval Start": market_day + pd.Timedelta(hours=8),
+                "Interval End": market_day + pd.Timedelta(hours=9),
+            },
+        ]
+
+    @pytest.mark.parametrize(
+        "modified",
+        ["Thu, 24 Sep 2026 13:38:36 GMT", "Sat, 26 Sep 2026 13:38:36 GMT"],
+    )
+    def test_transmission_outage_day_ahead_missing_zip_member(
+        self: "TestNYISO",
+        modified: str,
+    ) -> None:
+        buffer = io.BytesIO()
+        with ZipFile(buffer, "w") as archive:
+            archive.writestr("20260901outSched.csv", "")
+        monthly = Mock(status_code=200, content=buffer.getvalue())
+        daily = Mock(
+            status_code=200,
+            content=(
+                b"Timestamp,PTID,Equipment Name,Scheduled Out Date/Time,Scheduled In Date/Time\n"
+                b"09/25/2026 00:00:00,101,Line A,09/25/2026 08:00:00,09/25/2026 09:00:00\n"
+            ),
+            headers={"Last-Modified": modified},
+        )
+        with patch(
+            "gridstatus.nyiso.requests.get",
+            side_effect=[monthly, daily],
+        ) as get:
+            df = self.iso.get_transmission_outages_day_ahead_scheduled(
+                "2026-09-25",
+                archive=True,
+            )
+        assert get.call_args.args == (
+            "https://oasis-postings.prod.nysdi.com/DAM_SCHEDULED_OUTAGES/CSV/2026/09/25/outSched-20260925.csv",
+        )
+        assert df["Publish Time"].tolist() == [pd.Timestamp(modified)]
+
+    @pytest.mark.parametrize("jitter_seconds", [0, 1])
+    def test_transmission_outage_scheduled_repeated_hour(
+        self: "TestNYISO",
+        jitter_seconds: int,
+    ) -> None:
+        postings = pd.date_range(
+            "2026-11-01 00:30",
+            periods=5,
+            freq="30min",
+            tz=self.iso.default_timezone,
+        )
+        # The clock can fall back between postings without repeating an exact wall timestamp.
+        postings = postings[:3].append(
+            postings[3:] + pd.Timedelta(seconds=jitter_seconds),
+        )
+        csv = (
+            "Timestamp,PTID,Equipment Name,Scheduled Out Date/Time,Scheduled In Date/Time\n"
+            + "".join(
+                f"{stamp:%m/%d/%Y %H:%M:%S},{ptid},Line A,10/31/2026 20:00:00,11/02/2026 09:00:00\n"
+                for stamp in postings
+                for ptid in (101, 102)
+            )
+        )
+        with patch("gridstatus.nyiso.requests.get") as get:
+            get.return_value.content = csv.encode()
+            df = self.iso.get_transmission_outages_real_time_scheduled("2026-11-01")
+        assert df["Publish Time"].tolist() == postings.repeat(2).tolist()
+
+    def test_transmission_outage_scheduled_before_ptids(self: "TestNYISO") -> None:
+        with pytest.raises(NoDataFoundException, match="2005-02-01"):
+            self.iso.get_transmission_outages_real_time_scheduled("2005-01-31")
 
     """get_generation_outages_forecast"""
 

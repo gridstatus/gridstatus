@@ -15,7 +15,7 @@
     </a>
 </p>
 
-`gridstatus` is an open source Python library, maintained by [Grid Status](https://www.gridstatus.io/), that fetches electricity market data directly from North American independent system operators (ISOs), regional transmission organizations (RTOs), and the U.S. EIA.
+`gridstatus` is an open source Python library, maintained by [Grid Status](https://www.gridstatus.io/), that fetches electricity market data directly from North American independent system operators (ISOs), regional transmission organizations (RTOs), and the U.S. EIA and EPA.
 
 <table>
   <tr>
@@ -32,6 +32,7 @@
 - [Installation](#installation)
 - [Getting started](#getting-started)
 - [What's available](#whats-available)
+- [MCP server for AI assistants](#mcp-server-for-ai-assistants)
 - [Resources and help](#resources--help)
 
 ## Open source `gridstatus` vs. the hosted Grid Status API
@@ -40,7 +41,7 @@ Choose between the open source library and the hosted Grid Status API based on h
 
 | Open source `gridstatus` | Hosted [Grid Status API](https://www.gridstatus.io/api) and [`gridstatusio`](https://github.com/gridstatus/gridstatusio) |
 |--------------------------|-----------------------------------------------------------------------------------------------------------------------|
-| Minimally processed data fetched directly from ISO and EIA sources | Hosted data with consistent column names, timestamp formats, and DST handling |
+| Minimally processed data fetched directly from ISO, EIA, and EPA sources | Hosted data with consistent column names, timestamp formats, and DST handling |
 | Python library with source-specific integrations and fields | Single REST API with a Python client |
 | No Grid Status account; most datasets require no API key | Grid Status API key with free and paid plans |
 | Historical availability depends on each source's retention policy | Historical data queryable immediately |
@@ -48,7 +49,7 @@ Choose between the open source library and the hosted Grid Status API based on h
 
 ## Installation
 
-`gridstatus` supports Python 3.10+. Install with uv or pip:
+`gridstatus` supports Python 3.11+. Install with uv or pip:
 
 ```bash
 uv pip install gridstatus
@@ -85,10 +86,26 @@ Most dataset methods return pandas DataFrames, with timezone-aware columns for t
 
 Available data includes load, fuel mix, forecasts, locational marginal prices (LMPs), storage, ancillary services, interconnection queues, and more. Coverage and historical availability vary by source.
 
-- **ISOs / RTOs / grids:** CAISO, ERCOT, PJM, MISO, SPP, NYISO, ISO-NE, IESO, and AESO, plus the U.S. EIA.
+- **ISOs / RTOs / grids:** CAISO, ERCOT, PJM, MISO, SPP, NYISO, ISO-NE, IESO, and AESO, plus the U.S. EIA and EPA.
 - **Datasets (vary by ISO):** fuel mix, load (demand), load forecasts, locational marginal prices (LMP, day-ahead & real-time), storage, ancillary-service prices, interconnection queues, and more.
 
 The exact dataset coverage per ISO is documented in the [API reference](https://opensource.gridstatus.io/).
+
+## MCP server for AI assistants
+
+Grid Status hosts an [MCP](https://modelcontextprotocol.io) server that gives AI assistants and coding agents, such as Claude, Codex, Cursor, and VS Code, access to the hosted Grid Status data. It serves the [hosted API](https://www.gridstatus.io/api) data, not this library. There's nothing to install and no API key: your client signs in with a Grid Status account, free or paid.
+
+```text
+https://api.gridstatus.io/mcp
+```
+
+In Claude Code, for example, add it and then run `/mcp` to sign in:
+
+```bash
+claude mcp add --transport http --scope user gridstatus https://api.gridstatus.io/mcp
+```
+
+Setup steps for each client are in the [MCP server docs](https://docs.gridstatus.io/developers/ai-agents/mcp-server).
 
 ## Resources & help
 

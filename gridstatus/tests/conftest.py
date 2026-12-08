@@ -4,7 +4,7 @@ import pytest
 
 
 @pytest.fixture(autouse=True)
-def disable_exponential_backoff_sleep(request):
+def disable_exponential_backoff_sleep(request: pytest.FixtureRequest):
     """Disable time.sleep in all modules that use exponential backoff.
 
     This prevents tests from waiting during retry logic, making them run faster.
@@ -36,5 +36,6 @@ def disable_exponential_backoff_sleep(request):
 
     yield
 
-    for patcher in patchers:
+    # The modules share the same time.sleep. Unwind nested patches in reverse.
+    for patcher in reversed(patchers):
         patcher.stop()

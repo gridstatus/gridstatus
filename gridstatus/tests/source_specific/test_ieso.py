@@ -1,14 +1,20 @@
 import datetime
+import functools
+import http.server
 import logging
+import socket
+import threading
 from unittest.mock import Mock
+from urllib.error import HTTPError
 from xml.etree import ElementTree
 
 import numpy as np
 import pandas as pd
 import pytest
+import requests
 from pandas.core.dtypes.common import is_numeric_dtype
 
-from gridstatus import IESO, utils
+from gridstatus import IESO, ieso, utils
 from gridstatus.base import NoDataFoundException, NotSupported
 from gridstatus.ieso import _safe_find_float, _safe_find_int, _safe_find_text
 from gridstatus.ieso_constants import (
@@ -17,6 +23,7 @@ from gridstatus.ieso_constants import (
     INTERTIE_LIMITS_COLUMNS,
     MAXIMUM_DAYS_IN_PAST_FOR_COMPLETE_GENERATOR_REPORT,
     ONTARIO_LOCATION,
+    RESOURCE_ADEQUACY_REPORT_BASE_URL,
     RESOURCE_ADEQUACY_REPORT_DATA_STRUCTURE_MAP,
     ZONAL_LOAD_COLUMNS,
 )
@@ -711,6 +718,44 @@ class TestIESO(BaseTestISO):
         for col in self.REQUIRED_RESOURCE_ADEQUACY_COLUMNS:
             assert col in df.columns
         assert (df["Last Modified"] > last_modified).all()
+
+    @pytest.mark.parametrize("persistent_failure", [False, True])
+    def test_incremental_adequacy_retries_transport_failures(
+        self,
+        persistent_failure: bool,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        directory = f"{RESOURCE_ADEQUACY_REPORT_BASE_URL}/"
+        files = ["PUB_Adequacy3_20261125_v92.xml", "PUB_Adequacy3_20261125_v93.xml"]
+        listing = "\n".join(
+            f'<a href="{name}">{name}</a> 25-Nov-2026 09:53' for name in files
+        )
+        report = Mock(ok=True, text="<Document>available</Document>")
+        get = Mock(
+            side_effect=[
+                requests.ConnectionError("listing reset"),
+                Mock(ok=True, text=listing),
+                report,
+                requests.ReadTimeout("file stalled"),
+                requests.ReadTimeout("file stalled"),
+                requests.ReadTimeout("file stalled") if persistent_failure else report,
+            ],
+        )
+        monkeypatch.setattr("gridstatus.ieso.requests.get", get)
+        monkeypatch.setattr("gridstatus.ieso.time.sleep", Mock())
+        since = pd.Timestamp("2026-11-25 09:52", tz=self.default_timezone)
+        if persistent_failure:
+            with pytest.raises(requests.ReadTimeout):
+                self.iso._get_all_resource_adequacy_jsons_by_last_modified(since)
+        else:
+            reports = self.iso._get_all_resource_adequacy_jsons_by_last_modified(since)
+            assert len(reports) == 2
+        assert [call.args[0] for call in get.call_args_list] == [
+            directory,
+            directory,
+            directory + files[0],
+            *[directory + files[1]] * 3,
+        ]
 
     @pytest.mark.parametrize("by_last_modified", [False, True])
     def test_adequacy_missing_file_warns_and_keeps_available_reports(
@@ -2555,3 +2600,59 @@ class TestIESOSafeXMLParsing:
 
         assert _safe_find_text(root, "ns:item", namespaces=ns) == "test_value"
         assert _safe_find_int(root, "ns:number", namespaces=ns) == 42
+
+
+class TestIESORequestTimeouts:
+    iso = IESO()
+
+    def test_request_gives_up_on_a_server_that_never_answers(
+        self,
+        monkeypatch,
+        silent_server_url,
+    ):
+        monkeypatch.setattr(ieso, "REQUEST_TIMEOUT_SECONDS", 1)
+
+        with pytest.raises(requests.exceptions.Timeout):
+            self.iso._request(silent_server_url)
+
+    def test_read_csv_gives_up_on_a_server_that_never_answers(
+        self,
+        monkeypatch,
+        silent_server_url,
+    ):
+        monkeypatch.setattr(ieso, "REQUEST_TIMEOUT_SECONDS", 1)
+
+        with pytest.raises(TimeoutError):
+            self.iso._read_csv(silent_server_url)
+
+    def test_read_csv_reads_a_served_file_and_raises_for_a_missing_one(
+        self,
+        tmp_path,
+    ):
+        (tmp_path / "report.csv").write_text(
+            "CREATED AT 2026/11/25\nHour,Price\n1,2.5\n",
+        )
+        handler = functools.partial(
+            http.server.SimpleHTTPRequestHandler,
+            directory=str(tmp_path),
+        )
+        with http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            base_url = f"http://127.0.0.1:{server.server_address[1]}"
+
+            data = self.iso._read_csv(f"{base_url}/report.csv", skiprows=1)
+            with pytest.raises(HTTPError) as error:
+                self.iso._read_csv(f"{base_url}/missing.csv", skiprows=1)
+            server.shutdown()
+
+        assert data.to_dict("records") == [{"Hour": 1, "Price": 2.5}]
+        assert error.value.code == 404
+
+
+@pytest.fixture
+def silent_server_url():
+    """A server that accepts connections and never sends a byte."""
+    with socket.socket() as server:
+        server.bind(("127.0.0.1", 0))
+        server.listen()
+        yield f"http://127.0.0.1:{server.getsockname()[1]}/report.csv"

@@ -56,11 +56,29 @@ PRICE_CORRECTION_INTERVAL_LENGTHS = {
 # the second 01:00-02:00, after hour ending 2 and before hour ending 3.
 REPEATED_HOUR_ENDING = 25
 
+PRICE_CORRECTION_ATTEMPTS = 4
+
+# OASIS answers a request it can't serve with an XML document holding an error code
+# and description, such as 1000 (no data) or 1015 (the group file is still being
+# built).
+OASIS_ERROR = re.compile(
+    rb"<m:ERR_CODE>(.*?)</m:ERR_CODE>\s*<m:ERR_DESC>(.*?)</m:ERR_DESC>",
+    re.DOTALL,
+)
+
 
 def _read_price_corrections_csv(contents: bytes) -> pd.DataFrame:
     return pd.read_csv(
         io.BytesIO(PRICE_CORRECTION_REASON_BREAK.sub(b"; ", contents)),
     )
+
+
+def _oasis_error_message(contents: bytes) -> str:
+    match = OASIS_ERROR.search(contents)
+    if match is None:
+        return f"unrecognized OASIS response: {contents[:300]!r}"
+    code, description = (group.decode() for group in match.groups())
+    return f"OASIS error {code}: {description}"
 
 
 def _determine_lmp_frequency(args: dict) -> str:
@@ -280,7 +298,7 @@ class CAISO(ISOBase):
 
     @support_date_range(frequency=_determine_oasis_frequency)
     def get_oasis_dataset(
-        self,
+        self: "CAISO",
         dataset: str,
         date: str | pd.Timestamp,
         end: str | pd.Timestamp | None = None,
@@ -288,6 +306,7 @@ class CAISO(ISOBase):
         raw_data: bool = True,
         sleep: int = 5,
         verbose: bool = False,
+        raise_on_oasis_error: bool = False,
     ) -> pd.DataFrame:
         """Return data from OASIS for a given dataset
 
@@ -303,6 +322,9 @@ class CAISO(ISOBase):
             sleep (int, optional): number of seconds to sleep between
                 requests. Defaults to 5.
             verbose (bool, optional): print out url being fetched. Defaults to False.
+            raise_on_oasis_error (bool): propagate HTTP and OASIS error responses.
+                OASIS code 1000 (empty selection) still yields an empty frame.
+                For date ranges, pass error="raise" to propagate chunk failures.
 
         Raises:
             ValueError: if parameter is not supported for dataset
@@ -358,6 +380,7 @@ class CAISO(ISOBase):
             raw_data=raw_data,
             verbose=verbose,
             sleep=sleep,
+            raise_on_oasis_error=raise_on_oasis_error,
         )
 
         if df is None:
@@ -370,7 +393,7 @@ class CAISO(ISOBase):
         return df
 
     def _get_oasis(
-        self,
+        self: "CAISO",
         config: dict,
         start: str | pd.Timestamp,
         end: str | pd.Timestamp | None = None,
@@ -378,6 +401,7 @@ class CAISO(ISOBase):
         verbose: bool = False,
         sleep: int = 5,
         max_retries: int = 3,
+        raise_on_oasis_error: bool = False,
     ) -> pd.DataFrame | None:
         start, end = _caiso_handle_start_end(start, end)
         config = copy.deepcopy(config)
@@ -407,12 +431,13 @@ class CAISO(ISOBase):
             time.sleep(sleep)
             sleep *= retry_num
 
-        if r.status_code == 429:
+        if raise_on_oasis_error:
+            # An unsuccessful window must not disappear from a historical range.
+            r.raise_for_status()
+        elif r.status_code == 429:
             logger.warning(f"CAISO rate limit exceeded. Tried {retry_num} times.")
             return None
-
-        # this is when no data is available
-        if (
+        elif (
             "Content-Disposition" not in r.headers
             or ".xml.zip;" in r.headers["Content-Disposition"]
             or b".xml" in r.content
@@ -428,6 +453,13 @@ class CAISO(ISOBase):
         logger.debug(f"Found {len(z.namelist())} files: {z.namelist()}")
         for f in z.namelist():
             logger.debug(f"Parsing file: {f}")
+            if raise_on_oasis_error and f.lower().endswith(".xml"):
+                contents = z.read(f)
+                error = OASIS_ERROR.search(contents)
+                if error and error.group(1) == b"1000":
+                    time.sleep(sleep)
+                    return None
+                raise RuntimeError(_oasis_error_message(contents))
             df = pd.read_csv(z.open(f))
             dfs.append(df)
 
@@ -1477,6 +1509,81 @@ class CAISO(ISOBase):
 
         return rows
 
+    def get_aggregated_pricing_nodes(
+        self: "CAISO",
+        date: str | pd.Timestamp | tuple[pd.Timestamp, pd.Timestamp],
+        end: str | pd.Timestamp | None = None,
+        verbose: bool = False,
+    ) -> pd.DataFrame:
+        """Aggregated pricing nodes effective during the requested OASIS window.
+
+        Effective dates are UTC. OASIS does not report when it published a row.
+        """
+        return self._get_pricing_node_report(
+            "aggregated_pricing_nodes",
+            date,
+            end,
+            verbose,
+        )
+
+    def get_pricing_nodes(
+        self: "CAISO",
+        date: str | pd.Timestamp | tuple[pd.Timestamp, pd.Timestamp],
+        end: str | pd.Timestamp | None = None,
+        verbose: bool = False,
+    ) -> pd.DataFrame:
+        """Pricing nodes effective during the requested OASIS window.
+
+        Effective dates are UTC. OASIS does not report when it published a row.
+        """
+        return self._get_pricing_node_report("pricing_nodes", date, end, verbose)
+
+    def _get_pricing_node_report(
+        self: "CAISO",
+        dataset: str,
+        date: str | pd.Timestamp | tuple[pd.Timestamp, pd.Timestamp],
+        end: str | pd.Timestamp | None,
+        verbose: bool,
+    ) -> pd.DataFrame:
+        if date == "latest":
+            raise NotSupported("Pass an effective date or a date range.")
+        if end is None and not isinstance(date, tuple):
+            date = utils._handle_date(date, self.default_timezone)
+            if date == date.normalize():
+                end = date + pd.DateOffset(days=1)
+        df = self.get_oasis_dataset(
+            dataset=dataset,
+            date=date,
+            end=end,
+            verbose=verbose,
+            raise_on_oasis_error=True,
+            error="raise",
+        )
+        if df.empty:
+            raise NoDataFoundException(f"No {dataset} data for {date}.")
+
+        if dataset == "pricing_nodes":
+            columns = {"PNODE_ID": "PNode ID"}
+        else:
+            columns = {
+                "APNODE_ID": "APNode ID",
+                "APNODE_TYPE": "APNode Type",
+                "DESCRIPTION": "Description",
+            }
+        columns.update(
+            {
+                "CB_NODE_FLAG": "CB Node Flag",
+                "EFF_START_DT_GMT": "Effective Start Date",
+                "EFF_END_DT_GMT": "Effective End Date",
+            },
+        )
+        # OASIS repeats effective records across consecutive 31-day query windows.
+        df = df[list(columns)].drop_duplicates(ignore_index=True)
+        for column in columns:
+            if not column.endswith("_GMT"):
+                df[column] = df[column].astype("string")
+        return df.rename(columns=columns)
+
     def get_pnodes(self, verbose: bool = False) -> pd.DataFrame:
         start = utils._handle_date("today")
 
@@ -1830,14 +1937,21 @@ class CAISO(ISOBase):
             print(f"Fetching URL: {url}")
         logger.info(f"Fetching URL: {url}")
 
-        for _ in range(4):
+        for attempt in range(1, PRICE_CORRECTION_ATTEMPTS + 1):
             response = requests.get(url, verify=True)
-            if response.status_code == 200:
+            if response.status_code != 200:
+                failure = f"HTTP {response.status_code}"
+            else:
                 archive = ZipFile(io.BytesIO(response.content))
                 contents = archive.read(archive.namelist()[0])
                 # A data response is a CSV; "no data" is an XML error document.
                 if b"ERR_CODE" not in contents[:600]:
                     return _read_price_corrections_csv(contents)
+                failure = _oasis_error_message(contents)
+            logger.info(
+                f"PRC_CORR_GRP for {start} failed on attempt {attempt} of "
+                f"{PRICE_CORRECTION_ATTEMPTS}: {failure}",
+            )
             time.sleep(sleep)
 
         return pd.DataFrame()
@@ -3850,7 +3964,13 @@ class CAISO(ISOBase):
                     )
                 data[col_name] = values
 
-            dataframes[df_name] = pd.DataFrame(data)
+            # The 2 AM hour of a DST start day has slots in the report but does
+            # not exist
+            dataframes[df_name] = (
+                pd.DataFrame(data)
+                .dropna(subset=["Interval Start"])
+                .reset_index(drop=True)
+            )
 
         return dataframes
 

@@ -1,13 +1,13 @@
 import datetime
 import http.client
-import os
 import re
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from enum import Enum
-from io import StringIO
+from io import BytesIO, StringIO
 from typing import Literal
 from urllib.error import HTTPError
+from urllib.request import urlopen
 from warnings import warn
 from xml.etree import ElementTree
 from xml.etree.ElementTree import Element
@@ -37,12 +37,11 @@ from gridstatus.ieso_constants import (
     RESOURCE_ADEQUACY_REPORT_DATA_STRUCTURE_MAP,
     ZONAL_LOAD_COLUMNS,
 )
+from gridstatus.public_certificates import ca_bundle
 
-CURRENT_DIR = os.path.dirname(os.path.abspath(__file__))
-CERTIFICATES_CHAIN_FILE = os.path.join(
-    CURRENT_DIR,
-    "public_certificates/ieso/intermediate_and_root.pem",
-)
+# Longest wait to connect, and between bytes of a response. Without a limit, a
+# connection the server stops answering holds its thread forever.
+REQUEST_TIMEOUT_SECONDS = 30
 
 # Date when IESO switched to new market and retired several datasets
 RETIRED_DATE = datetime.date(2025, 5, 1)
@@ -705,7 +704,7 @@ class IESO(ISOBase):
     ):
         url = f"https://reports-public.ieso.ca/public/RealtimeMktPriceYear/PUB_RealtimeMktPriceYear_{date.year}.csv"
 
-        raw_data = pd.read_csv(url, skiprows=3, header=[0, 1])
+        raw_data = self._read_csv(url, skiprows=3, header=[0, 1])
 
         # Columns are multi-level
         data = raw_data.melt(
@@ -788,7 +787,7 @@ class IESO(ISOBase):
 
         # Data is only available for a limited number of days through this method
         try:
-            data = pd.read_csv(
+            data = self._read_csv(
                 url,
                 skiprows=4,
                 usecols=[0, 1],
@@ -823,7 +822,7 @@ class IESO(ISOBase):
 
         url = f"https://reports-public.ieso.ca/public/PriceHOEPPredispOR/PUB_PriceHOEPPredispOR_{date.year}.csv"
 
-        data = pd.read_csv(url, skiprows=1, header=2)
+        data = self._read_csv(url, skiprows=1, header=2)
 
         data["Interval End"] = (
             pd.to_datetime(data["Date"]) + pd.to_timedelta(data["Hour"], unit="h")
@@ -854,16 +853,19 @@ class IESO(ISOBase):
         retry_num = 0
         sleep = 5
 
-        # This URL is missing a complete certificate chain. The browser knows how
-        # to retrieve the intermediate certificates, but requests does not. Therefore,
-        # we need to provide the certificate chain manually (intermediate and root).
+        # www.ieso.ca has served its certificate without the intermediate, which
+        # browsers fetch for themselves and requests does not.
         if "www.ieso.ca" in url:
-            tls_verify = CERTIFICATES_CHAIN_FILE
+            tls_verify = ca_bundle("ieso")
         else:
             tls_verify = True
 
         while retry_num < max_retries:
-            r = requests.get(url, verify=tls_verify)
+            r = requests.get(
+                url,
+                verify=tls_verify,
+                timeout=REQUEST_TIMEOUT_SECONDS,
+            )
 
             if r.ok:
                 break
@@ -887,6 +889,16 @@ class IESO(ISOBase):
             )
 
         return r
+
+    def _read_csv(self, url: str, **read_csv_kwargs) -> pd.DataFrame:
+        """Read a CSV report, giving up when the server stops responding.
+
+        ``pd.read_csv(url)`` opens the URL with no timeout. This raises the same
+        ``urllib.error.HTTPError`` for a missing file.
+        """
+        with urlopen(url, timeout=REQUEST_TIMEOUT_SECONDS) as response:
+            content = response.read()
+        return pd.read_csv(BytesIO(content), **read_csv_kwargs)
 
     @support_date_range(frequency="DAY_START")
     def get_resource_adequacy_report(
@@ -1207,7 +1219,15 @@ class IESO(ISOBase):
         """
         base_url = RESOURCE_ADEQUACY_REPORT_BASE_URL
 
-        r = self._request(base_url)
+        # Fetch the directory itself, avoiding a redirect on every poll. A reset
+        # here would otherwise discard the entire poll before discovering any files.
+        listing_url = f"{base_url}/"
+        try:
+            r = self._request(listing_url)
+        except (requests.ConnectionError, requests.Timeout) as error:
+            logger.warning("Retrying adequacy listing after %s", error)
+            time.sleep(1)
+            r = self._request(listing_url)
 
         # Match all PUB_Adequacy3 files (not just for a specific date)
         pattern = r'<a href="(PUB_Adequacy3_.*?\.xml)">.*?</a>\s+(\d{2}-\w{3}-\d{4} \d{2}:\d{2})'
@@ -1270,6 +1290,7 @@ class IESO(ISOBase):
                 except (
                     http.client.RemoteDisconnected,
                     requests.exceptions.ConnectionError,
+                    requests.exceptions.Timeout,
                 ) as e:
                     retries += 1
                     if retries < max_retries:
@@ -1281,9 +1302,12 @@ class IESO(ISOBase):
                         )
                         time.sleep(wait_time)
                     else:
-                        logger.error(
-                            f"Failed to fetch file {file} after {max_retries} retries: {e!s}",
+                        # Returning later publications could advance the ETL
+                        # cursor past this file before it has been ingested.
+                        e.add_note(
+                            f"Failed to fetch {file} after {max_retries} attempts",
                         )
+                        raise
                 except Exception as e:
                     logger.error(f"Unexpected error processing file {file}: {e!s}")
                     break  # Don't retry for unexpected errors
@@ -1850,7 +1874,7 @@ class IESO(ISOBase):
         Returns:
             DataFrame containing the parsed data
         """
-        df = pd.read_csv(
+        df = self._read_csv(
             url,
             skiprows=3,
             header=[0, 1],
@@ -2490,7 +2514,7 @@ class IESO(ISOBase):
         if verbose:
             logger.info(f"Fetching LMP data from {url}")
 
-        data = pd.read_csv(url, skiprows=1)
+        data = self._read_csv(url, skiprows=1)
 
         if minutes_per_interval == 5:
             data["Interval Start"] = pd.to_datetime(
@@ -3737,7 +3761,7 @@ class IESO(ISOBase):
         date: str | pd.Timestamp | tuple[pd.Timestamp, pd.Timestamp],
         end: pd.Timestamp | None = None,
     ) -> pd.DataFrame:
-        df = pd.read_csv(url, skiprows=3, parse_dates=["Date"])
+        df = self._read_csv(url, skiprows=3, parse_dates=["Date"])
 
         if "Interval" in df.columns:
             interval_start = (
@@ -4162,7 +4186,7 @@ class IESO(ISOBase):
 
             url = f"{PUBLIC_REPORTS_URL_PREFIX}/{file_directory}/PUB_{file_directory}_{date.strftime('%Y%m%d')}{file_hour}.csv"
 
-        data = pd.read_csv(url, skiprows=1)
+        data = self._read_csv(url, skiprows=1)
 
         base_datetime = pd.to_datetime(date).normalize()
         data["Interval Start"] = (
@@ -4246,7 +4270,7 @@ class IESO(ISOBase):
         else:
             url = f"{PUBLIC_REPORTS_URL_PREFIX}/{file_directory}/PUB_{file_directory}_{date.strftime('%Y%m%d')}.csv"
 
-            data = pd.read_csv(url, skiprows=1)
+            data = self._read_csv(url, skiprows=1)
             base_datetime = date.normalize()
 
         data["Interval Start"] = base_datetime + pd.to_timedelta(
