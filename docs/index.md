@@ -138,5 +138,5 @@ Examples/misc/index.md
 api-reference
 changelog
 contributing
-pr-1000
+Community milestone: PR #1000 <pr-1000>
 ```
