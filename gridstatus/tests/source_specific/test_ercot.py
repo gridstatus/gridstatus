@@ -439,6 +439,60 @@ class TestErcot(BaseTestISO):
         assert df["Time"].is_monotonic_increasing
         assert df.duplicated(subset=["Time", "Notice"]).sum() == 0
 
+    @pytest.mark.integration
+    def test_dc_tie_flow_real_time_5_minute_dashboard(self: "TestErcot") -> None:
+        with api_vcr.use_cassette("test_dc_tie_flow_real_time_5_minute.yaml"):
+            # Anchor the range to the recorded dashboard day so a cassette also
+            # works after ERCOT rolls the dashboard over to a new day.
+            snapshot = self.iso._get_json(self.iso.BASE + "/dc-tie-flows.json")
+            day = pd.Timestamp(snapshot["lastUpdated"]).normalize()
+            df = self.iso.get_dc_tie_flow_real_time_5_minute(
+                date=day,
+                end=day + pd.DateOffset(days=2),
+            )
+
+        assert df.columns.tolist() == ["Interval Start", "Interval End", "Tie", "MW"]
+        assert set(df["Tie"]) == {"East", "Laredo", "North", "Railroad"}
+        assert not df.duplicated(["Interval Start", "Tie"]).any()
+        assert df.groupby("Interval Start").size().eq(4).all()
+        assert df["Interval Start"].is_monotonic_increasing
+        assert (
+            (df["Interval End"] - df["Interval Start"]).eq(pd.Timedelta("5min")).all()
+        )
+        assert pd.api.types.is_numeric_dtype(df["MW"])
+
+    def test_dc_tie_flow_real_time_5_minute_range(self: "TestErcot") -> None:
+        # The second 01:00 on the fall-back day starts five minutes after 01:55.
+        start = pd.Timestamp("2026-11-01T01:55:00-05:00")
+        step = pd.Timedelta(minutes=5)
+        records = [
+            {
+                "updateTs": int((start + i * step).timestamp()),
+                "dcE": -12,
+                "dcL": 0,
+                "dcN": 32,
+                "dcR": 4,
+            }
+            for i in range(3)
+        ]
+        with mock.patch.object(self.iso, "_get_json", return_value={"data": records}):
+            df = self.iso.get_dc_tie_flow_real_time_5_minute((start, start + 2 * step))
+            day = self.iso.get_dc_tie_flow_real_time_5_minute("2026-11-01")
+            with pytest.raises(NoDataFoundException):
+                self.iso.get_dc_tie_flow_real_time_5_minute("2026-11-02")
+
+        assert len(day) == 12
+        assert len(df) == 8
+        assert str(df["Interval Start"].dt.tz) == self.iso.default_timezone
+        assert df["Interval Start"].unique().tolist() == [start, start + step]
+        assert df["Interval End"].unique().tolist() == [start + step, start + 2 * step]
+        assert df.iloc[:4].set_index("Tie")["MW"].to_dict() == {
+            "East": -12,
+            "Laredo": 0,
+            "North": 32,
+            "Railroad": 4,
+        }
+
     @pytest.mark.parametrize(
         "day",
         ["2024-11-03", "2025-11-02", "2026-11-01", "2027-11-07"],
