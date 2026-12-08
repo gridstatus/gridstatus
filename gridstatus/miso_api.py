@@ -12,13 +12,7 @@ from gridstatus import utils
 from gridstatus.base import Markets, NoDataFoundException, NotSupported
 from gridstatus.decorators import support_date_range
 from gridstatus.gs_logging import setup_gs_logger
-
-CURRENT_DIR = os.path.dirname(os.path.abspath(__file__))
-CERTIFICATES_CHAIN_FILE = os.path.join(
-    CURRENT_DIR,
-    "public_certificates/miso_api/intermediate_and_root.pem",
-)
-
+from gridstatus.public_certificates import ca_bundle
 
 PRICING_PRODUCT = "pricing"
 BASE_PRICING_URL = "https://apim.misoenergy.org/pricing/v1"
@@ -1941,7 +1935,7 @@ class MISOAPI:
                 url,
                 params=params,
                 headers=headers,
-                verify=CERTIFICATES_CHAIN_FILE,
+                verify=ca_bundle("miso_api"),
                 timeout=REQUEST_TIMEOUT,
             )
 
