@@ -1,6 +1,5 @@
 import datetime
 import http.client
-import os
 import re
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -38,12 +37,7 @@ from gridstatus.ieso_constants import (
     RESOURCE_ADEQUACY_REPORT_DATA_STRUCTURE_MAP,
     ZONAL_LOAD_COLUMNS,
 )
-
-CURRENT_DIR = os.path.dirname(os.path.abspath(__file__))
-CERTIFICATES_CHAIN_FILE = os.path.join(
-    CURRENT_DIR,
-    "public_certificates/ieso/intermediate_and_root.pem",
-)
+from gridstatus.public_certificates import ca_bundle
 
 # Longest wait to connect, and between bytes of a response. Without a limit, a
 # connection the server stops answering holds its thread forever.
@@ -859,11 +853,10 @@ class IESO(ISOBase):
         retry_num = 0
         sleep = 5
 
-        # This URL is missing a complete certificate chain. The browser knows how
-        # to retrieve the intermediate certificates, but requests does not. Therefore,
-        # we need to provide the certificate chain manually (intermediate and root).
+        # www.ieso.ca has served its certificate without the intermediate, which
+        # browsers fetch for themselves and requests does not.
         if "www.ieso.ca" in url:
-            tls_verify = CERTIFICATES_CHAIN_FILE
+            tls_verify = ca_bundle("ieso")
         else:
             tls_verify = True
 

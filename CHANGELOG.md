@@ -12,13 +12,19 @@
 * Hourly CAMPD emissions and generation via `EPA.get_clean_air_markets_program_data` in [#917](https://github.com/gridstatus/gridstatus/pull/917)
 
 #### CAISO
+* Add `CAISO.get_pricing_nodes` and `CAISO.get_aggregated_pricing_nodes` for pricing nodes effective during a requested date range.
 * `get_price_corrections` returns `Interval Start` and `Interval End` for each corrected interval, from `Trade Date`, `Hour Ending`, `Interval` and the market's interval length (DAM and RUC 60 minutes, HASP and RTPD 15 minutes, RTD 5 minutes). Hour endings follow OASIS wall-clock numbering: when DST ends, the repeated 1am hour is hour ending 25, and when DST starts, hour ending 3 is skipped.
 
 #### MISO
 * Add `MISO.get_lmp_day_ahead_hourly_ex_ante` and `MISO.get_lmp_day_ahead_hourly_ex_post`, which read day-ahead LMPs from MISO's public daily market report files (`YYYYMMDD_da_exante_lmp.csv` and `YYYYMMDD_da_expost_lmp.csv`) and need no API key. They return the same columns, types, `Market` and `Location Type` values, and row order as the `MISOAPI` methods of the same name, with `Energy` computed as `LMP` minus `Congestion` minus `Loss`. A single date returns the whole market day, a date range returns the hours from `date` up to `end`, and a market day whose file MISO does not serve raises `NoDataFoundException`.
 
 #### NYISO
+* Add the current transmission outage schedule (`get_transmission_outage_schedules`) and dated day-ahead scheduled, real-time scheduled, and real-time actual outage reports (`get_transmission_outages_day_ahead_scheduled`, `get_transmission_outages_real_time_scheduled`, and `get_transmission_outages_real_time_actual`).
 * `NYISO.get_fuel_mix` returns a `Solar` column, which NYISO has reported since November 23, 2026. The fuel mix is now read from oasis-postings, whose files match mis.nyiso.com's for every day and add solar, which mis.nyiso.com leaves out. `Solar` is empty before November 23, 2026, where oasis-postings reports zeros. oasis-postings calls `Other Fossil Fuels` "Oil" and `Other Renewables` "Other" from November 20, 2026, and these keep their existing names.
+
+#### PJM
+* Add `PJM.get_as_market_results_real_time_5_min` for five-minute real-time ancillary service market results from December 1, 2026, including Regulation Up and Regulation Down quantities and clearing prices. Earlier results remain available through `PJM.get_real_time_as_market_results`. [#1020](https://github.com/gridstatus/gridstatus/pull/1020)
+* Add `PJM.get_regulation_prices_real_time_5_min` for the separate Regulation Up and Regulation Down quantities, requirements, and clearing prices PJM began publishing December 1, 2026. Historical requests to `PJM.get_regulation_prices_5_min` can end at midnight ET on December 1 (exclusive). [#1019](https://github.com/gridstatus/gridstatus/pull/1019)
 
 ### Fixes
 
@@ -39,12 +45,15 @@
 * `ErcotAPI.get_shadow_prices_sced`, `get_lmp_by_settlement_point` and `get_lmp_by_bus` place SCED runs from the first 1am hour on DST end days in daylight time. The public API returns `RepeatedHourFlag` as a boolean rather than `Y`/`N`, so every run from 1:00 to 1:59 was localized to standard time, an hour late, and runs from both hours could share a timestamp.
 * `get_indicative_lmp_by_settlement_point`, `ErcotAPI.get_indicative_lmp_by_settlement_point` and `get_indicative_mcpc_rtd` place the interval that ends at the change from daylight to standard time on DST end days. ERCOT labels both boundaries of the repeated hour `02:00` and tells them apart with the interval's repeated-hour flag, which was ignored because pandas reads 02:00 as unambiguous. On November 1, 2026 the 1:55 CDT run returned two intervals starting at 1:55 CST, with different prices, and none at 1:55 CDT. `get_indicative_mcpc_rtd` also drops rows that appear unchanged in more than one file.
 
+#### IESO
+* Requests to `www.ieso.ca` (`get_forecast_surplus_baseload_generation`) verify against certifi's roots plus the bundled DigiCert Global G2 TLS RSA SHA256 2020 CA1 intermediate, instead of a bundled chain that replaced certifi. The intermediate still covers the server leaving it out of its chain, and a move to another root that certifi trusts no longer breaks these requests.
+
 #### ISONE
 * `ISONEAPI.get_lmp_real_time_5_min_prelim` and `get_lmp_real_time_5_min_final` return both 1 AM hours on the DST end day. The API serves the daylight-time 1 AM hour under `starthour/00` and the standard-time one under `starthour/01`, so a request for the daylight-time hour returned the standard-time hour instead, and a range covering both hours returned the standard-time hour twice. On November 1, 2026, real-time runs that started after 1:00 EDT never received 1:05 to 1:55 EDT. Each request now returns only its own hour.
 
 #### MISO
 * `MISOAPI` requests now time out (10 seconds to connect, 120 seconds without a response) and raise `requests.Timeout`. They previously had no timeout, so a connection the API stopped answering could block a call indefinitely.
-* `MISOAPI` requests verify again. On October 22, 2026, MISO moved `apim.misoenergy.org` to a certificate issued by GlobalSign GCC R46 OV TLS CA 2025 (GlobalSign Root R46), which the bundled certificate chain didn't include, so every request failed with `SSLCertVerificationError`. The bundle now has both the new and the previous GlobalSign chains.
+* `MISOAPI` requests verify again. On October 22, 2026, MISO moved `apim.misoenergy.org` to a certificate issued by GlobalSign GCC R46 OV TLS CA 2025 (GlobalSign Root R46). `MISOAPI` verified against a bundled certificate chain instead of certifi, and that chain didn't include the new root, so every request failed with `SSLCertVerificationError`. Requests now verify against certifi's roots plus the bundled GlobalSign GCC R46 OV TLS CA 2025 intermediate, so a later move to another root that certifi trusts doesn't break them.
 * `get_solar_forecast` and `get_wind_forecast` raise the real HTTP error when MISO's daily `_mom.xlsx` report fails with a status other than 404, such as 503. Those errors were swallowed, so the call raised `UnboundLocalError` instead. The report is now downloaded with `requests`, like NYISO's downloads, so machines whose certificate store lacks MISO's root no longer fail with `SSLCertVerificationError`. A 404 still raises `NoDataFoundException`.
 
 #### NYISO

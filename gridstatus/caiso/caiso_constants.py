@@ -240,6 +240,24 @@ OASIS_DATASET_CONFIG = {
             "max_query_frequency": "1d",
         },
     },
+    "aggregated_pricing_nodes": {
+        "query": {
+            "path": "SingleZip",
+            "resultformat": 6,
+            "queryname": "ATL_APNODE",
+            "version": 1,
+        },
+        "params": {"APnode_type": "ALL"},
+    },
+    "pricing_nodes": {
+        "query": {
+            "path": "SingleZip",
+            "resultformat": 6,
+            "queryname": "ATL_PNODE",
+            "version": 1,
+        },
+        "params": {"Pnode_type": "ALL"},
+    },
     "pnode_map": {
         "query": {
             "path": "SingleZip",
