@@ -11,6 +11,9 @@
 #### EPA
 * Hourly CAMPD emissions and generation via `EPA.get_clean_air_markets_program_data` in [#917](https://github.com/gridstatus/gridstatus/pull/917)
 
+#### ERCOT
+* Add `Ercot.get_dc_tie_flow_real_time_5_min` for East, Laredo, North, and Railroad DC tie flows on ERCOT's live dashboard. Negative MW indicate imports into ERCOT. Each row reports an observation at the dashboard timestamp in Central time. [#1025](https://github.com/gridstatus/gridstatus/pull/1025)
+
 #### CAISO
 * Add `CAISO.get_pricing_nodes` and `CAISO.get_aggregated_pricing_nodes` for pricing nodes effective during a requested date range.
 * `get_price_corrections` returns `Interval Start` and `Interval End` for each corrected interval, from `Trade Date`, `Hour Ending`, `Interval` and the market's interval length (DAM and RUC 60 minutes, HASP and RTPD 15 minutes, RTD 5 minutes). Hour endings follow OASIS wall-clock numbering: when DST ends, the repeated 1am hour is hour ending 25, and when DST starts, hour ending 3 is skipped.
