@@ -12,6 +12,7 @@
 * Hourly CAMPD emissions and generation via `EPA.get_clean_air_markets_program_data` in [#917](https://github.com/gridstatus/gridstatus/pull/917)
 
 #### ERCOT
+* `get_60_day_dam_disclosure` and `get_60_day_sced_disclosure` process a disclosure much faster, with the same output: the DAM AS offer curves (about 220 s to 1 s per day) and the curve strings with `output_format=CurveOutputFormat.PG_ARRAY_AS_STRING` are built from whole-frame operations instead of row by row.
 * Add `Ercot.get_dc_tie_flow_real_time_5_min` for East, Laredo, North, and Railroad DC tie flows on ERCOT's live dashboard. Negative MW indicate imports into ERCOT. Each row reports an observation at the dashboard timestamp in Central time. [#1025](https://github.com/gridstatus/gridstatus/pull/1025)
 
 #### CAISO
