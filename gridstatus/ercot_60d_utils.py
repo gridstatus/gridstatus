@@ -873,7 +873,9 @@ def process_as_offer_curves(
     them, among the block columns any row of the group fills. A service's curve
     comes from the group's row with a price for it (the lowest QUANTITY MW1 when
     several rows have one), as [price, MW] pairs for as many blocks as that row has
-    block indicators, with missing values as 0. The groups are found with whole-frame
+    block indicators. A block's MW quantity is shared by every service offered in the
+    row, and a blank price means the service was not offered at that block, so blocks
+    without a price or quantity are left out. The groups are found with whole-frame
     operations rather than a pandas call per group.
     """
     block_columns = [col for col in df.columns if col.startswith("BLOCK INDICATOR")]
@@ -1007,22 +1009,22 @@ def process_as_offer_curves(
                 offer_row = offer_rows[0]
                 # Only keep the number of block indicators that are non-null
                 kept_blocks = int(block_present_counts[offer_row])
-                if kept_blocks > 0:
-                    row_values = np.nan_to_num(
-                        values[offer_row, : 2 * kept_blocks],
-                        nan=0.0,
-                    ).astype(prefix_dtypes[kept_blocks])
+                row_pairs = values[offer_row, : 2 * kept_blocks].reshape(-1, 2)
+                offered_pairs = row_pairs[~np.isnan(row_pairs).any(axis=1)].astype(
+                    prefix_dtypes[kept_blocks],
+                )
+                if len(offered_pairs) > 0:
                     if use_pg:
-                        pairs = [
-                            f"{{{row_values[i]},{row_values[i + 1]}}}"
-                            for i in range(0, len(row_values), 2)
-                        ]
-                        curve = "{" + ",".join(pairs) + "}"
+                        curve = (
+                            "{"
+                            + ",".join(
+                                f"{{{price},{quantity}}}"
+                                for price, quantity in offered_pairs
+                            )
+                            + "}"
+                        )
                     else:
-                        curve = [
-                            row_values[i : i + 2].tolist()
-                            for i in range(0, len(row_values), 2)
-                        ]
+                        curve = offered_pairs.tolist()
 
             curve_name = f"{service} Offer Curve"
             group_data[curve_name] = curve
