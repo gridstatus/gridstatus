@@ -160,22 +160,24 @@ def reference_process_as_offer_curves(
                 column_list[: keep_block_count * 2],
             ]
 
-            if subset.empty:
-                curve = None
-            else:
-                subset_values = subset.replace({np.nan: 0}).values[0]
+            # Blocks without a price or quantity were not offered for this service
+            pairs = []
+            if not subset.empty:
+                subset_values = subset.values[0]
+                for i in range(0, len(subset_values), 2):
+                    if not (
+                        pd.isnull(subset_values[i]) or pd.isnull(subset_values[i + 1])
+                    ):
+                        pairs.append(subset_values[i : i + 2])
 
-                if output_format == CurveOutputFormat.PG_ARRAY_AS_STRING:
-                    pairs = []
-                    for i in range(0, len(subset_values), 2):
-                        pairs.append(
-                            f"{{{subset_values[i]},{subset_values[i + 1]}}}",
-                        )
-                    curve = "{" + ",".join(pairs) + "}"
-                else:
-                    curve = []
-                    for i in range(0, len(subset_values), 2):
-                        curve.append(subset_values[i : i + 2].tolist())
+            if not pairs:
+                curve = None
+            elif output_format == CurveOutputFormat.PG_ARRAY_AS_STRING:
+                curve = (
+                    "{" + ",".join(f"{{{pair[0]},{pair[1]}}}" for pair in pairs) + "}"
+                )
+            else:
+                curve = [pair.tolist() for pair in pairs]
 
             curve_name = f"{present_ancillary_services[index]} Offer Curve"
             group_data[curve_name] = curve

@@ -6010,6 +6010,85 @@ class TestExtractCurveFormats:
         assert "pg_array_as_string" == CurveOutputFormat.PG_ARRAY_AS_STRING
 
 
+# Actual rows for B_DAVIS_CC1_1 on OD 2026-10-01 HE16 from
+# 60d_DAM_Generation_Resource_ASOffers. Block 3 (60 MW) has prices only for ECRS
+# and ONLINE NONSPIN, so REGUP was not offered at that block.
+_B_DAVIS_CC1_1_DAM_AS_OFFERS_CSV = (
+    '"Delivery Date","Hour Ending","QSE","DME","Generation Resource Name",'
+    '"Multi-Hour Block Flag",'
+    + ",".join(
+        f'"BLOCK INDICATOR{block}",'
+        + ",".join(
+            f'"PRICE{block} {service}"'
+            for service in [
+                "RRSPFR",
+                "RRSFFR",
+                "RRSUFR",
+                "ECRS",
+                "OFFEC",
+                "ONLINE NONSPIN",
+                "REGUP",
+                "REGDOWN",
+                "OFFLINE NONSPIN",
+            ]
+        )
+        + f',"QUANTITY MW{block}"'
+        for block in range(1, 6)
+    )
+    + "\n"
+    '"10/01/2026","16","QCPSE","YCPS","B_DAVIS_CC1_1","N","V","","","",".1","",'
+    '".5","52","","","30","V","","","",".51","","2","57","","","30","V","","","",'
+    '"61","","60","","","","60","","","","","","","","","","","","","","","","",'
+    '"","","","","",""\n'
+    '"10/01/2026","16","QCPSE","YCPS","B_DAVIS_CC1_1","N","V","","","","","","",'
+    '"","20","","20","V","","","","","","","","25","","20","","","","","","","",'
+    '"","","","","","","","","","","","","","","","","","","","","",""\n'
+)
+
+
+def _make_b_davis_dam_as_offers_df():
+    df = pd.read_csv(StringIO(_B_DAVIS_CC1_1_DAM_AS_OFFERS_CSV))
+    df.insert(0, "Interval Start", pd.Timestamp("2026-10-01 15:00", tz="US/Central"))
+    df.insert(1, "Interval End", pd.Timestamp("2026-10-01 16:00", tz="US/Central"))
+    return df.drop(columns=["Delivery Date", "Hour Ending"]).rename(
+        columns={"Generation Resource Name": "Resource Name"},
+    )
+
+
+class TestProcessAsOfferCurvesBlankPrices:
+    """A DAM AS offer block's MW quantity is shared by every service in the row. A
+    blank price means the service was not offered at that block, so the block must
+    not appear in that service's curve."""
+
+    def test_blank_price_blocks_are_left_out(self):
+        result = process_as_offer_curves(_make_b_davis_dam_as_offers_df())
+        row = result.iloc[0]
+
+        assert row["REGUP Offer Curve"] == [[52.0, 30.0], [57.0, 30.0]]
+        assert row["ECRS Offer Curve"] == [[0.1, 30.0], [0.51, 30.0], [61.0, 60.0]]
+        assert row["ONLINE NONSPIN Offer Curve"] == [
+            [0.5, 30.0],
+            [2.0, 30.0],
+            [60.0, 60.0],
+        ]
+        assert row["REGDOWN Offer Curve"] == [[20.0, 20.0], [25.0, 20.0]]
+        assert row["RRSPFR Offer Curve"] is pd.NA
+        assert row["OFFLINE NONSPIN Offer Curve"] is pd.NA
+
+    def test_blank_price_blocks_are_left_out_pg_array(self):
+        result = process_as_offer_curves(
+            _make_b_davis_dam_as_offers_df(),
+            output_format=CurveOutputFormat.PG_ARRAY_AS_STRING,
+        )
+        assert result["REGUP Offer Curve"].iloc[0] == "{{52.0,30.0},{57.0,30.0}}"
+
+    def test_zero_price_is_kept(self):
+        df = _make_b_davis_dam_as_offers_df()
+        df.loc[1, "PRICE1 REGDOWN"] = 0.0
+        result = process_as_offer_curves(df)
+        assert result["REGDOWN Offer Curve"].iloc[0] == [[0.0, 20.0], [25.0, 20.0]]
+
+
 class TestCategorizeStrings:
     """Tests for _categorize_strings() helper."""
 
