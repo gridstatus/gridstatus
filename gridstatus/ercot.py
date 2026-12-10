@@ -10,7 +10,6 @@ from zipfile import ZipFile
 
 import numpy as np
 import pandas as pd
-import pytz
 import requests
 import tqdm
 from bs4 import BeautifulSoup
@@ -3645,9 +3644,8 @@ class Ercot(ISOBase):
 
         for key, file in files.items():
             doc = pd.read_csv(z.open(file))
-            # weird that these files dont have this column like all other ERCOT files
-            # add so we can parse
-            doc["DSTFlag"] = "N"
+            # These files have no repeated hour flag. They number the fall-back
+            # day's hours 1 to 25, which parse_doc handles.
             data[key] = self.parse_doc(doc, verbose=verbose)
 
         if process:
@@ -7727,16 +7725,23 @@ class Ercot(ISOBase):
 
         else:
             interval_length = pd.Timedelta(hours=1)
-            doc["HourBeginning"] = (
-                doc[ending_time_col_name]
-                .astype(str)
-                .str.split(
-                    ":",
-                )
-                .str[0]
-                .astype(int)
-                - 1
+            hour_ending = (
+                doc[ending_time_col_name].astype(str).str.split(":").str[0].astype(int)
             )
+            doc["HourBeginning"] = hour_ending - 1
+            if "DSTFlag" not in doc.columns:
+                # Without a repeated hour flag, ERCOT numbers the fall-back day's
+                # hours 1 to 25: hour ending 2 is the first 1 AM hour and hour
+                # ending 3 the second, so hours ending 3 to 25 start an hour
+                # earlier on the clock than their number says.
+                fall_back_dates = doc.loc[hour_ending == 25, "DeliveryDate"].unique()
+                after_first_one_am = (hour_ending >= 3) & doc["DeliveryDate"].isin(
+                    fall_back_dates,
+                )
+                if after_first_one_am.any():
+                    doc["HourBeginning"] -= after_first_one_am.astype(int)
+                    # Pandas wants True for the 1 AM hour in daylight time.
+                    ambiguous = ~after_first_one_am.to_numpy()
             doc["Interval Start"] = pd.to_datetime(doc["DeliveryDate"]) + doc[
                 "HourBeginning"
             ].astype(int) * pd.Timedelta(hours=1)
@@ -7757,35 +7762,6 @@ class Ercot(ISOBase):
                     self.default_timezone,
                     ambiguous=ambiguous,
                 ) - pd.Timedelta(hours=1)
-            except pytz.AmbiguousTimeError as e:
-                # Handle datasets where HourEnding is like 01:00
-                if doc["HourEnding"].min() == "01:00":
-                    doc["HourEnding"] = (
-                        doc["HourEnding"]
-                        .astype(str)
-                        .str.split(
-                            ":",
-                        )
-                        .str[0]
-                        .astype(int)
-                    )
-                # Sometimes ERCOT handles DST end by putting 25 hours in HourEnding
-                # which makes IntervalStart where HourEnding >= 3 an hour later than
-                # they should be. We correct this by subtracting an hour.
-                assert doc["HourEnding"].max() == 25, (
-                    f"Time parsing error. Did not find HourEnding = 25. {e}"
-                )
-                doc.loc[doc["HourEnding"] >= 3, "Interval Start"] = doc.loc[
-                    doc["HourEnding"] >= 3,
-                    "Interval Start",
-                ] - pd.Timedelta(hours=1)
-
-                # Now there will be a repeated hour and Pandas can infer
-                # the ambiguous value
-                doc["Interval Start"] = doc["Interval Start"].dt.tz_localize(
-                    self.default_timezone,
-                    ambiguous="infer",
-                )
 
             doc["Interval End"] = doc["Interval Start"] + interval_length
 
