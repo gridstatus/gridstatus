@@ -12,6 +12,10 @@ from gridstatus.ercot_60d_utils import (
     DAM_ESR_AS_OFFERS_KEY,
     DAM_ESR_COLUMNS,
     DAM_ESR_KEY,
+    DAM_GEN_RESOURCE_AS_OFFERS_KEY,
+    DAM_GEN_RESOURCE_KEY,
+    DAM_LOAD_RESOURCE_AS_OFFERS_KEY,
+    DAM_LOAD_RESOURCE_KEY,
     DAM_RESOURCE_AS_OFFERS_COLUMNS,
 )
 from gridstatus.ercot_api.api_parser import VALID_VALUE_TYPES
@@ -1658,6 +1662,24 @@ class TestErcotAPI(TestHelperMixin):
         for df in df_dict.values():
             assert df["Interval Start"].min() == date
             assert df["Interval End"].max() == date + pd.DateOffset(days=1)
+
+    @pytest.mark.integration
+    def test_get_60_day_dam_disclosure_before_rrs_split(self):
+        """Before ERCOT split RRS into RRSPFR, RRSFFR and RRSUFR, the files have one
+        RRS offer price and one RRS award per resource."""
+        date = pd.Timestamp("2022-06-01", tz="US/Central")
+
+        df_dict = ErcotAPI().get_60_day_dam_disclosure(date)
+
+        check_60_day_dam_disclosure(df_dict)
+        for key in [DAM_GEN_RESOURCE_AS_OFFERS_KEY, DAM_LOAD_RESOURCE_AS_OFFERS_KEY]:
+            offers = df_dict[key]
+            assert offers["RRS Offer Curve"].notna().any()
+            assert offers["RRSPFR Offer Curve"].isna().all()
+        for key in [DAM_GEN_RESOURCE_KEY, DAM_LOAD_RESOURCE_KEY]:
+            resources = df_dict[key]
+            assert (resources["RRS Awarded"] > 0).any()
+            assert resources["RRSPFR Awarded"].isna().all()
 
     @pytest.mark.integration
     def test_get_60_day_dam_disclosure_repeated_offers(self):

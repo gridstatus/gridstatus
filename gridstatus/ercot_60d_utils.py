@@ -54,6 +54,7 @@ DAM_RESOURCE_AS_OFFERS_COLUMNS = [
     "Resource Name",
     "Multi-Hour Block Flag",
     "Block Indicators",
+    "RRS Offer Curve",
     "RRSPFR Offer Curve",
     "RRSFFR Offer Curve",
     "RRSUFR Offer Curve",
@@ -86,6 +87,7 @@ DAM_GEN_RESOURCE_COLUMNS = [
     "RegUp MCPC",
     "RegDown Awarded",
     "RegDown MCPC",
+    "RRS Awarded",
     "RRSPFR Awarded",
     "RRSFFR Awarded",
     "RRSUFR Awarded",
@@ -108,6 +110,7 @@ DAM_LOAD_RESOURCE_COLUMNS = [
     "RegUp MCPC",
     "RegDown Awarded",
     "RegDown MCPC",
+    "RRS Awarded",
     "RRSPFR Awarded",
     "RRSFFR Awarded",
     "RRSUFR Awarded",
@@ -692,6 +695,7 @@ def process_dam_gen(
         "RegUp MCPC",
         "RegDown Awarded",
         "RegDown MCPC",
+        "RRS Awarded",
         "RRSPFR Awarded",
         "RRSFFR Awarded",
         "RRSUFR Awarded",
@@ -737,6 +741,7 @@ def process_dam_load(df):
         "RegUp MCPC",
         "RegDown Awarded",
         "RegDown MCPC",
+        "RRS Awarded",
         "RRSPFR Awarded",
         "RRSFFR Awarded",
         "RRSUFR Awarded",
@@ -883,6 +888,7 @@ def process_as_offer_curves(
 
     # Older files will not have all of these ancillary services
     all_ancillary_services = [
+        "RRS",
         "RRSPFR",
         "RRSFFR",
         "RRSUFR",
