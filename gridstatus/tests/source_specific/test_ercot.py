@@ -3505,6 +3505,77 @@ class TestErcot(BaseTestISO):
             tz="US/Central",
         )
 
+    @pytest.mark.parametrize("hour_ending_format", ["{}", "{:02d}:00"])
+    def test_parse_doc_fall_back_day_numbered_to_25(self, hour_ending_format):
+        """The 60-day DAM disclosures number the fall-back day's hours 1 to 25 with
+        no repeated hour flag. Each hour gets its own interval, and the next day
+        is not shifted."""
+        rows = [
+            ("11/01/2025", hour_ending, resource)
+            for hour_ending in range(1, 25)
+            for resource in ["A", "B"]
+        ]
+        rows += [
+            ("11/02/2025", hour_ending, resource)
+            for hour_ending in range(1, 26)
+            for resource in ["A", "B"]
+        ]
+        rows += [("11/03/2025", 1, resource) for resource in ["A", "B"]]
+        df = pd.DataFrame(
+            [
+                (date, hour_ending_format.format(hour_ending), resource)
+                for date, hour_ending, resource in rows
+            ],
+            columns=["Delivery Date", "Hour Ending", "Resource Name"],
+        )
+
+        df = self.iso.parse_doc(df)
+
+        interval_starts = df["Interval Start"].dt.tz_convert("UTC")
+        assert interval_starts.value_counts().eq(2).all()
+        assert interval_starts.drop_duplicates().tolist() == list(
+            pd.date_range(
+                "2025-11-01 05:00",
+                "2025-11-03 06:00",
+                freq="h",
+                tz="UTC",
+            ),
+        )
+        fall_back_day = df[
+            df["Interval Start"].dt.date == pd.Timestamp("2025-11-02").date()
+        ]
+        assert fall_back_day["Interval Start"].drop_duplicates().iloc[
+            [1, 2, -1]
+        ].tolist() == [
+            pd.Timestamp("2025-11-02 01:00:00-0500", tz="US/Central"),
+            pd.Timestamp("2025-11-02 01:00:00-0600", tz="US/Central"),
+            pd.Timestamp("2025-11-02 23:00:00-0600", tz="US/Central"),
+        ]
+        assert (
+            (df["Interval End"] - df["Interval Start"]).eq(pd.Timedelta(hours=1)).all()
+        )
+
+    def test_60_day_dam_disclosure_fall_back_day(self):
+        """The disclosure files have no repeated hour flag, and their fall-back day
+        hours are numbered 1 to 25."""
+        csv = "Delivery Date,Hour Ending,Resource Name\n" + "".join(
+            f"11/02/2025,{hour_ending},A\n" for hour_ending in range(1, 26)
+        )
+        buffer = BytesIO()
+        with ZipFile(buffer, "w") as archive:
+            archive.writestr("60d_DAM_Gen_Resource_Data-01-JAN-26.csv", csv)
+
+        data = self.iso._handle_60_day_dam_disclosure(
+            ZipFile(buffer),
+            files_prefix={DAM_GEN_RESOURCE_KEY: "60d_DAM_Gen_Resource_Data-"},
+        )
+
+        assert data[DAM_GEN_RESOURCE_KEY]["Interval Start"].dt.tz_convert(
+            "UTC",
+        ).tolist() == list(
+            pd.date_range("2025-11-02 05:00", "2025-11-03 05:00", freq="h", tz="UTC"),
+        )
+
     def test_parse_doc_delivery_interval_timedelta(self):
         """Regression test for #227: parse_doc must handle DeliveryInterval
         data without using timedelta64[h] (unsupported in pandas >=2.0)."""
