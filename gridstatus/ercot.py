@@ -301,6 +301,20 @@ ACTUAL_SYSTEM_LOAD_BY_FORECAST_ZONE = 14836
 # 60-Day DAM Disclosure Reports
 # https://www.ercot.com/mp/data-products/data-product-details?id=NP3-966-ER
 SIXTY_DAY_DAM_DISCLOSURE_REPORTS_RTID = 13051
+SIXTY_DAY_DAM_DISCLOSURE_FILE_PREFIXES = {
+    DAM_GEN_RESOURCE_KEY: "60d_DAM_Gen_Resource_Data-",
+    DAM_GEN_RESOURCE_AS_OFFERS_KEY: "60d_DAM_Generation_Resource_ASOffers-",
+    DAM_LOAD_RESOURCE_KEY: "60d_DAM_Load_Resource_Data-",
+    DAM_LOAD_RESOURCE_AS_OFFERS_KEY: "60d_DAM_Load_Resource_ASOffers-",
+    DAM_ENERGY_ONLY_OFFER_AWARDS_KEY: "60d_DAM_EnergyOnlyOfferAwards-",
+    DAM_ENERGY_ONLY_OFFERS_KEY: "60d_DAM_EnergyOnlyOffers-",
+    DAM_PTP_OBLIGATION_BID_AWARDS_KEY: "60d_DAM_PTPObligationBidAwards-",
+    DAM_PTP_OBLIGATION_BIDS_KEY: "60d_DAM_PTPObligationBids-",
+    DAM_ENERGY_BID_AWARDS_KEY: "60d_DAM_EnergyBidAwards-",
+    DAM_ENERGY_BIDS_KEY: "60d_DAM_EnergyBids-",
+    DAM_PTP_OBLIGATION_OPTION_KEY: "60d_DAM_PTP_Obligation_Option-",
+    DAM_PTP_OBLIGATION_OPTION_AWARDS_KEY: "60d_DAM_PTP_Obligation_OptionAwards-",
+}
 
 # 60-Day SCED Disclosure Reports
 # https://www.ercot.com/mp/data-products/data-product-details?id=NP3-965-ER
@@ -3600,20 +3614,7 @@ class Ercot(ISOBase):
             output_format: Curve output format passed to process functions.
         """
         if not files_prefix:
-            files_prefix = {
-                DAM_GEN_RESOURCE_KEY: "60d_DAM_Gen_Resource_Data-",
-                DAM_GEN_RESOURCE_AS_OFFERS_KEY: "60d_DAM_Generation_Resource_ASOffers-",
-                DAM_LOAD_RESOURCE_KEY: "60d_DAM_Load_Resource_Data-",
-                DAM_LOAD_RESOURCE_AS_OFFERS_KEY: "60d_DAM_Load_Resource_ASOffers-",
-                DAM_ENERGY_ONLY_OFFER_AWARDS_KEY: "60d_DAM_EnergyOnlyOfferAwards-",
-                DAM_ENERGY_ONLY_OFFERS_KEY: "60d_DAM_EnergyOnlyOffers-",
-                DAM_PTP_OBLIGATION_BID_AWARDS_KEY: "60d_DAM_PTPObligationBidAwards-",
-                DAM_PTP_OBLIGATION_BIDS_KEY: "60d_DAM_PTPObligationBids-",
-                DAM_ENERGY_BID_AWARDS_KEY: "60d_DAM_EnergyBidAwards-",
-                DAM_ENERGY_BIDS_KEY: "60d_DAM_EnergyBids-",
-                DAM_PTP_OBLIGATION_OPTION_KEY: "60d_DAM_PTP_Obligation_Option-",
-                DAM_PTP_OBLIGATION_OPTION_AWARDS_KEY: "60d_DAM_PTP_Obligation_OptionAwards-",
-            }
+            files_prefix = SIXTY_DAY_DAM_DISCLOSURE_FILE_PREFIXES
 
         # Optional files added to the disclosure bundle starting operating day
         # 2025-12-06 (posted 2026-02-04).

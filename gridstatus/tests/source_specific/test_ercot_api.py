@@ -1646,6 +1646,20 @@ class TestErcotAPI(TestHelperMixin):
             assert df["Interval End"].max() == end_date
 
     @pytest.mark.integration
+    @pytest.mark.parametrize("date", ["2015-01-02", "2017-03-24"])
+    def test_get_60_day_dam_disclosure_skips_supplemental_documents(self, date):
+        """ERCOT posted a supplemental document on the same day as these operating
+        days' disclosures, 2015-03-03 and 2017-05-23."""
+        date = pd.Timestamp(date, tz="US/Central")
+
+        df_dict = ErcotAPI().get_60_day_dam_disclosure(date)
+
+        check_60_day_dam_disclosure(df_dict)
+        for df in df_dict.values():
+            assert df["Interval Start"].min() == date
+            assert df["Interval End"].max() == date + pd.DateOffset(days=1)
+
+    @pytest.mark.integration
     def test_get_60_day_dam_disclosure_repeated_offers(self):
         """Tests a problematic date where one resource has repeated offers for a
         single service on a single interval"""
