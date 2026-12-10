@@ -18,6 +18,7 @@ from gridstatus.decorators import support_date_range
 from gridstatus.ercot import (
     CAPPED_TO_LEGACY_COLUMNS,
     ELECTRICAL_BUS_LOCATION_TYPE,
+    SIXTY_DAY_DAM_DISCLOSURE_FILE_PREFIXES,
     Ercot,
 )
 from gridstatus.ercot_60d_utils import CurveOutputFormat
@@ -182,6 +183,15 @@ DAM_ASDC_AGGREGATED_EMIL_ID = "np4-19-cd"
 DAM_ASDC_AGGREGATED_ENDPOINT = f"/{DAM_ASDC_AGGREGATED_EMIL_ID}"
 
 ESR_ENDPOINT = "/rptesr-m/4_sec_esr_charging_mw"
+
+
+def is_60_day_dam_disclosure(zip_file: ZipFile) -> bool:
+    """Whether the archive document holds every 60-day DAM disclosure file."""
+    names = zip_file.namelist()
+    return all(
+        any(prefix in name for name in names)
+        for prefix in SIXTY_DAY_DAM_DISCLOSURE_FILE_PREFIXES.values()
+    )
 
 
 class ErcotAPI:
@@ -1920,6 +1930,15 @@ class ErcotAPI:
         for bytes in data_bytes:
             zip_file = ZipFile(bytes)
 
+            # The archive also has supplemental documents that repost only some
+            # files, such as the ones posted 2015-03-03 and 2017-05-23.
+            if not is_60_day_dam_disclosure(zip_file):
+                logger.info(
+                    "Skipping a document without every 60-day DAM disclosure file: "
+                    f"{sorted(zip_file.namelist())}",
+                )
+                continue
+
             # Process load resources
             processed_files = Ercot()._handle_60_day_dam_disclosure(
                 z=zip_file,
@@ -1928,6 +1947,11 @@ class ErcotAPI:
                 output_format=output_format,
             )
             df_list.append(processed_files)
+
+        if not df_list:
+            raise NoDataFoundException(
+                f"No 60-day DAM disclosure found for {date} to {end}",
+            )
 
         # Take the list of dictionaries and concat the dataframes for each key
         return {key: pd.concat([d[key] for d in df_list]) for key in df_list[0]}
