@@ -3364,6 +3364,57 @@ class TestSPP(BaseTestISO):
                     error="raise",
                 )
 
+    @staticmethod
+    def _fake_tie_flow_csv(time_column="GMTTIME"):
+        return pd.DataFrame(
+            {
+                time_column: ["2026-03-31T05:00:00Z", "2026-03-31T05:01:00Z"],
+                "SPP_NSI": [100.0, 101.0],
+                "SPP_NAI": [110.0, 111.0],
+            },
+        )
+
+    @pytest.mark.parametrize(
+        "date, expected_filename",
+        [
+            # Before the Mar2026 rename: tz-naive date compared to the cutoff
+            (pd.Timestamp("2025-01-01"), "TieFlows_Jan2025.csv"),
+            ("2026-02-15", "TieFlows_Feb2026.csv"),
+            # On and after the cutoff
+            (pd.Timestamp("2026-03-01"), "TieFlows_SPP_Mar2026.csv"),
+            (
+                pd.Timestamp("2026-04-01", tz="US/Central"),
+                "TieFlows_SPP_Apr2026.csv",
+            ),
+            # Tuple ranges, as passed by support_date_range, naive or aware
+            (
+                (pd.Timestamp("2026-04-01"), pd.Timestamp("2026-05-01")),
+                "TieFlows_SPP_Apr2026.csv",
+            ),
+            (
+                (
+                    pd.Timestamp("2026-02-01", tz="US/Central"),
+                    pd.Timestamp("2026-03-01", tz="US/Central"),
+                ),
+                "TieFlows_Feb2026.csv",
+            ),
+        ],
+    )
+    def test_get_interchange_real_time_historical_filename(
+        self,
+        date,
+        expected_filename,
+    ):
+        with patch(
+            "gridstatus.spp.pd.read_csv",
+            return_value=self._fake_tie_flow_csv(),
+        ) as mock_read_csv:
+            df = self.iso.get_interchange_real_time(date)
+
+        url = mock_read_csv.call_args[0][0]
+        assert url.endswith(f"/historical-tie-flow?path=/{expected_filename}")
+        self._check_interchange_real_time(df)
+
     """get_west_interchange_real_time"""
 
     west_interchange_real_time_cols = [
@@ -3436,6 +3487,22 @@ class TestSPP(BaseTestISO):
                     pd.Timestamp("2025-02-01"),
                     error="raise",
                 )
+
+    @pytest.mark.parametrize("time_column", ["GMTTIME", "#GMTTIME"])
+    def test_get_west_interchange_real_time_historical_time_column(
+        self,
+        time_column,
+    ):
+        # Since Apr2026, SWPW historical files name the time column "#GMTTIME"
+        with patch(
+            "gridstatus.spp.pd.read_csv",
+            return_value=self._fake_tie_flow_csv(time_column),
+        ) as mock_read_csv:
+            df = self.iso.get_west_interchange_real_time(pd.Timestamp("2026-04-01"))
+
+        url = mock_read_csv.call_args[0][0]
+        assert url.endswith("/historical-tie-flow?path=/TieFlows_SWPW_Apr2026.csv")
+        self._check_west_interchange_real_time(df)
 
 
 class TestFillBaaColumn:
