@@ -1378,6 +1378,22 @@ class TestCAISO(BaseTestISO):
             expected_end,
         )
 
+    @pytest.mark.parametrize(
+        "date_str, expected_start, expected_end",
+        [
+            ("2026-03-07 02:30", "20260307T10:30-0000", "20260308T10:30-0000"),
+            ("2026-10-31 01:30", "20261031T08:30-0000", "20261101T08:30-0000"),
+        ],
+    )
+    def test_caiso_handle_start_end_keeps_24_hours_for_non_midnight(
+        self,
+        date_str,
+        expected_start,
+        expected_end,
+    ):
+        start = pd.Timestamp(date_str, tz=self.iso.default_timezone)
+        assert _caiso_handle_start_end(start) == (expected_start, expected_end)
+
     """get_gas_prices"""
 
     @pytest.mark.parametrize("date", ["2022-10-15"])

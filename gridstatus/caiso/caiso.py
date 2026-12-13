@@ -198,8 +198,10 @@ def _caiso_handle_start_end(
 
     if end:
         end = end.tz_convert("UTC")
-    else:
+    elif date == date.normalize():
         end = (date + pd.DateOffset(days=1)).tz_convert("UTC")
+    else:
+        end = start + pd.Timedelta(days=1)
 
     start = start.strftime("%Y%m%dT%H:%M-0000")
     end = end.strftime("%Y%m%dT%H:%M-0000")
