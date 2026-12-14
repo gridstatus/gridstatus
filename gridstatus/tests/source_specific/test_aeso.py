@@ -28,6 +28,34 @@ def test_default_timezone_stays_on_utc_minus_six_after_november_2026():
         assert local.utcoffset() == pd.Timedelta(hours=-6)
 
 
+def test_wind_solar_forecast_is_sorted_by_interval_start(monkeypatch):
+    report = pd.DataFrame(
+        {
+            "Forecast Transaction Date": [
+                "2026-12-01 02:00",
+                "2026-12-01 00:00",
+                "2026-12-01 01:00",
+            ],
+            "Actual": [None, 10.0, None],
+            "Min": [3, 1, 2],
+            "Most Likely": [3, 1, 2],
+            "Max": [3, 1, 2],
+            "MCR": [100, 100, 100],
+            "Pct Min": [3, 1, 2],
+            "Pct Most Likely": [3, 1, 2],
+            "Pct Max": [3, 1, 2],
+        },
+    )
+    iso = AESO(api_key="test")
+    monkeypatch.setattr(iso, "_read_csv", lambda url: report)
+
+    df = iso.get_wind_forecast_7_day(date="latest")
+
+    assert df["Interval Start"].is_monotonic_increasing
+    assert df.index.tolist() == [0, 1, 2]
+    assert df["Most Likely Generation Forecast"].tolist() == [1, 2, 3]
+
+
 class TestAESO(TestHelperMixin):
     @classmethod
     def setup_class(cls):
