@@ -58,6 +58,7 @@ def reference_process_as_offer_curves(
 
     # Older files will not have all of these ancillary services
     all_ancillary_services = [
+        "RRS",
         "RRSPFR",
         "RRSFFR",
         "RRSUFR",
@@ -160,24 +161,35 @@ def reference_process_as_offer_curves(
                 column_list[: keep_block_count * 2],
             ]
 
-            # Blocks without a price or quantity were not offered for this service
+            # Every block keeps its position, with null where the value is blank
             pairs = []
             if not subset.empty:
-                subset_values = subset.values[0]
+                subset_values = subset.values[0].tolist()
                 for i in range(0, len(subset_values), 2):
-                    if not (
-                        pd.isnull(subset_values[i]) or pd.isnull(subset_values[i + 1])
-                    ):
-                        pairs.append(subset_values[i : i + 2])
+                    pairs.append(
+                        [
+                            None if pd.isnull(value) else value
+                            for value in subset_values[i : i + 2]
+                        ],
+                    )
 
-            if not pairs:
+            if all(pair[0] is None for pair in pairs):
                 curve = None
             elif output_format == CurveOutputFormat.PG_ARRAY_AS_STRING:
                 curve = (
-                    "{" + ",".join(f"{{{pair[0]},{pair[1]}}}" for pair in pairs) + "}"
+                    "{"
+                    + ",".join(
+                        "{"
+                        + ",".join(
+                            "NULL" if value is None else str(value) for value in pair
+                        )
+                        + "}"
+                        for pair in pairs
+                    )
+                    + "}"
                 )
             else:
-                curve = [pair.tolist() for pair in pairs]
+                curve = pairs
 
             curve_name = f"{present_ancillary_services[index]} Offer Curve"
             group_data[curve_name] = curve
