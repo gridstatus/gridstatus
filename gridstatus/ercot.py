@@ -1072,14 +1072,14 @@ class Ercot(ISOBase):
         Downloads zip files from https://www.ercot.com/gridinfo/load/load_hist
         and parses the historical load data by weather zones.
 
-        ERCOT publishes one file per year. Each year in the requested range is
-        downloaded, and the result is filtered to the requested window.
+        ERCOT publishes one file per year. A range spanning several years is
+        split by year, and each year's file is filtered to the requested window.
 
         Arguments:
             date (str, datetime): Start date. Intervals starting at or after
                 this time are included.
             end (str, datetime, optional): End date, exclusive. Intervals
-                ending at or before this time are included. If None, returns
+                starting before this time are included. If None, returns
                 every hour of the year ``date`` falls in.
             verbose (bool, optional): print verbose output. Defaults to False.
 
@@ -1088,21 +1088,13 @@ class Ercot(ISOBase):
         """
         date = utils._handle_date(date, self.default_timezone)
 
+        logger.info(f"Fetching historical load data for year {date.year}")
+        df = self._download_post_settlements_load_file(date.year)
+
         if end is None:
-            logger.info(f"Fetching historical load data for year {date.year}")
-            return self._download_post_settlements_load_file(date.year)
+            return df
 
         end = utils._handle_date(end, self.default_timezone)
-
-        # support_date_range splits on year boundaries, but an end of Jan 1
-        # still falls in the next year, so download every year in the window
-        last_year = (end - pd.Timedelta(microseconds=1)).year
-        dfs = []
-        for year in range(date.year, last_year + 1):
-            logger.info(f"Fetching historical load data for year {year}")
-            dfs.append(self._download_post_settlements_load_file(year))
-
-        df = pd.concat(dfs, ignore_index=True)
 
         df = df[(df["Interval Start"] >= date) & (df["Interval Start"] < end)]
 
