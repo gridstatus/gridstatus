@@ -867,6 +867,34 @@ def process_dam_or_gen_load_as_offers(
     return process_as_offer_curves(df, output_format=output_format)
 
 
+def _curve_with_null_prices(
+    pairs: np.ndarray,
+    dtype: np.dtype,
+    use_pg: bool,
+) -> str | list:
+    """A curve of [price, MW] pairs with null in place of each blank value."""
+    if np.issubdtype(dtype, np.integer):
+        # Integer columns have no blanks
+        rows = pairs.astype(dtype).tolist()
+    else:
+        rows = [
+            [None if np.isnan(value) else value for value in pair]
+            for pair in pairs.tolist()
+        ]
+    if not use_pg:
+        return rows
+    return (
+        "{"
+        + ",".join(
+            "{"
+            + ",".join("NULL" if value is None else str(value) for value in pair)
+            + "}"
+            for pair in rows
+        )
+        + "}"
+    )
+
+
 def process_as_offer_curves(
     df,
     output_format: CurveOutputFormat | str = CurveOutputFormat.LIST,
@@ -877,11 +905,13 @@ def process_as_offer_curves(
     Block Indicators are the block indicators of the group's row with the most of
     them, among the block columns any row of the group fills. A service's curve
     comes from the group's row with a price for it (the lowest QUANTITY MW1 when
-    several rows have one), as [price, MW] pairs for as many blocks as that row has
-    block indicators. A block's MW quantity is shared by every service offered in the
-    row, and a blank price means the service was not offered at that block, so blocks
-    without a price or quantity are left out. The groups are found with whole-frame
-    operations rather than a pandas call per group.
+    several rows have one), as one [price, MW] pair per block for as many blocks as
+    that row has block indicators. A block's MW quantity is shared by every service
+    offered in the row, and a blank price means the service was not offered at that
+    block, so the block keeps its position with a null price: the pair at position i
+    is block i in every service's curve from that row. A service with no price at any
+    block has no curve. The groups are found with whole-frame operations rather than a
+    pandas call per group.
     """
     block_columns = [col for col in df.columns if col.startswith("BLOCK INDICATOR")]
     block_count = len(block_columns)
@@ -1016,21 +1046,12 @@ def process_as_offer_curves(
                 # Only keep the number of block indicators that are non-null
                 kept_blocks = int(block_present_counts[offer_row])
                 row_pairs = values[offer_row, : 2 * kept_blocks].reshape(-1, 2)
-                offered_pairs = row_pairs[~np.isnan(row_pairs).any(axis=1)].astype(
-                    prefix_dtypes[kept_blocks],
-                )
-                if len(offered_pairs) > 0:
-                    if use_pg:
-                        curve = (
-                            "{"
-                            + ",".join(
-                                f"{{{price},{quantity}}}"
-                                for price, quantity in offered_pairs
-                            )
-                            + "}"
-                        )
-                    else:
-                        curve = offered_pairs.tolist()
+                if (~np.isnan(row_pairs[:, 0])).any():
+                    curve = _curve_with_null_prices(
+                        row_pairs,
+                        prefix_dtypes[kept_blocks],
+                        use_pg,
+                    )
 
             curve_name = f"{service} Offer Curve"
             group_data[curve_name] = curve

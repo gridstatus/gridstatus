@@ -6127,15 +6127,16 @@ def _make_b_davis_dam_as_offers_df():
 
 
 class TestProcessAsOfferCurvesBlankPrices:
-    """A DAM AS offer block's MW quantity is shared by every service in the row. A
-    blank price means the service was not offered at that block, so the block must
-    not appear in that service's curve."""
+    """A DAM AS offer block's MW quantity is shared by every service in the row, and
+    a blank price means the service was not offered at that block. The block keeps
+    its position with a null price, so position i is block i in every service's
+    curve from the row."""
 
-    def test_blank_price_blocks_are_left_out(self):
+    def test_blank_price_blocks_keep_their_position_with_a_null_price(self):
         result = process_as_offer_curves(_make_b_davis_dam_as_offers_df())
         row = result.iloc[0]
 
-        assert row["REGUP Offer Curve"] == [[52.0, 30.0], [57.0, 30.0]]
+        assert row["REGUP Offer Curve"] == [[52.0, 30.0], [57.0, 30.0], [None, 60.0]]
         assert row["ECRS Offer Curve"] == [[0.1, 30.0], [0.51, 30.0], [61.0, 60.0]]
         assert row["ONLINE NONSPIN Offer Curve"] == [
             [0.5, 30.0],
@@ -6146,12 +6147,15 @@ class TestProcessAsOfferCurvesBlankPrices:
         assert row["RRSPFR Offer Curve"] is pd.NA
         assert row["OFFLINE NONSPIN Offer Curve"] is pd.NA
 
-    def test_blank_price_blocks_are_left_out_pg_array(self):
+    def test_blank_price_blocks_keep_their_position_with_a_null_price_pg_array(self):
         result = process_as_offer_curves(
             _make_b_davis_dam_as_offers_df(),
             output_format=CurveOutputFormat.PG_ARRAY_AS_STRING,
         )
-        assert result["REGUP Offer Curve"].iloc[0] == "{{52.0,30.0},{57.0,30.0}}"
+        assert (
+            result["REGUP Offer Curve"].iloc[0]
+            == "{{52.0,30.0},{57.0,30.0},{NULL,60.0}}"
+        )
 
     def test_zero_price_is_kept(self):
         df = _make_b_davis_dam_as_offers_df()
