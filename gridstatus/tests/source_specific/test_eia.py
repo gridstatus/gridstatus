@@ -6,7 +6,12 @@ import pytest
 
 import gridstatus
 from gridstatus.base import NoDataFoundException
-from gridstatus.eia import EIA, HENRY_HUB_TIMEZONE
+from gridstatus.eia import (
+    EIA,
+    HENRY_HUB_TIMEZONE,
+    _handle_region_sub_ba_data,
+    _handle_rto_interchange,
+)
 from gridstatus.eia_constants import (
     CANCELED_OR_POSTPONED_GENERATOR_COLUMNS,
     EIA_FUEL_MIX_COLUMNS,
@@ -644,3 +649,47 @@ def test_handle_generator_data_drops_rows_with_blank_plant_id():
     assert df["Plant ID"].tolist() == [3, 7]
     assert df["Plant Name"].tolist() == ["Barry", "Gadsden"]
     assert df["Plant ID"].notna().all()
+
+
+def test_handle_rto_interchange_casts_mw_to_float():
+    raw = pd.DataFrame(
+        {
+            "period": ["2024-01-01T01", "2024-01-01T01"],
+            "fromba": ["AVA", "AVA"],
+            "fromba-name": ["Avista Corporation", "Avista Corporation"],
+            "toba": ["BPAT", "CHPD"],
+            "toba-name": [
+                "Bonneville Power Administration",
+                "Public Utility District No. 1 of Chelan County",
+            ],
+            "value": ["-433", "-96"],
+            "value-units": ["megawatthours", "megawatthours"],
+        },
+    )
+
+    df = _handle_rto_interchange(raw)
+
+    assert pd.api.types.is_float_dtype(df["MW"])
+    assert df["MW"].sum() == -529.0
+
+
+def test_handle_region_sub_ba_data_casts_mw_to_float():
+    raw = pd.DataFrame(
+        {
+            "period": ["2024-01-01T01", "2024-01-01T01"],
+            "subba": ["PGAE", "SCE"],
+            "subba-name": ["Pacific Gas and Electric", "Southern California Edison"],
+            "parent": ["CISO", "CISO"],
+            "parent-name": [
+                "California Independent System Operator",
+                "California Independent System Operator",
+            ],
+            "value": ["10292", "10714"],
+            "value-units": ["megawatthours", "megawatthours"],
+        },
+    )
+
+    df = _handle_region_sub_ba_data(raw)
+
+    assert pd.api.types.is_float_dtype(df["MW"])
+    assert df["MW"].sum() == 21006.0

@@ -1035,6 +1035,8 @@ def _handle_region_sub_ba_data(df):
         axis=1,
     )
 
+    df["MW"] = df["MW"].astype(float)
+
     df = df[
         [
             "Interval Start",
@@ -1065,6 +1067,8 @@ def _handle_rto_interchange(df):
         },
         axis=1,
     )
+
+    df["MW"] = df["MW"].astype(float)
     df = df[
         [
             "Interval Start",
