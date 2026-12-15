@@ -1072,21 +1072,33 @@ class Ercot(ISOBase):
         Downloads zip files from https://www.ercot.com/gridinfo/load/load_hist
         and parses the historical load data by weather zones.
 
+        ERCOT publishes one file per year. A range spanning several years is
+        split by year, and each year's file is filtered to the requested window.
+
         Arguments:
-            date (str, datetime): Year to download data for
-            end (str, datetime): End date for range, or None for single date
+            date (str, datetime): Start date. Intervals starting at or after
+                this time are included.
+            end (str, datetime, optional): End date, exclusive. Intervals
+                starting before this time are included. If None, returns
+                every hour of the year ``date`` falls in.
             verbose (bool, optional): print verbose output. Defaults to False.
 
         Returns:
             pandas.DataFrame
         """
         date = utils._handle_date(date, self.default_timezone)
+
+        logger.info(f"Fetching historical load data for year {date.year}")
+        df = self._download_post_settlements_load_file(date.year)
+
+        if end is None:
+            return df
+
         end = utils._handle_date(end, self.default_timezone)
 
-        logger.info(
-            f"Fetching historical load data for year {date.year}",
-        )
-        return self._download_post_settlements_load_file(date.year)
+        df = df[(df["Interval Start"] >= date) & (df["Interval Start"] < end)]
+
+        return df.reset_index(drop=True)
 
     def _download_post_settlements_load_file(
         self,
