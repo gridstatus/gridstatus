@@ -28,6 +28,7 @@ Follow the steps below and only output the final Report Out section.
      - **Timezone handling**: every ISO has its own local tz; confirm tz-aware timestamps
      - **Network retries and rate limits**
      - **Public API surface**: renamed/removed methods are breaking changes for library users
+     - **Expiring credentials and trust**: a new or changed pinned intermediate (`gridstatus/public_certificates/`), hard-coded subscription key, or required login is a production dependency for Grid Status; note it in the PR so its gs-infra `renewals/inventory.yaml` entry can be added or updated
 
 4. **Review the Diff**
    - Before flagging a concern, weigh it against the PR's stated context — description, commit messages, inline comments. If the author's reasoning already addresses the concern, drop it.
