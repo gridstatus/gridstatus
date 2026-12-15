@@ -39,6 +39,9 @@
 * `get_price_corrections` handles a correction with several reasons. OASIS separates them with an unquoted newline, so the second reason was read as a new row whose `Trade Date` failed to parse. Since October 23, 2026, every range that included trade date October 13, 2026 raised `ValueError`. The reasons are now joined with `; ` in `Correction Reason`.
 * `get_price_corrections` logs why each failed attempt failed: the HTTP status, or the OASIS error code and description, such as `1015` while OASIS is still building the summary. Failed attempts were retried without a log, so a trade date that returned nothing gave no reason.
 
+#### EIA
+* `get_dataset` returns `MW` as floats for `electricity/rto/interchange-data` and `electricity/rto/region-sub-ba-data`. The EIA API sends values as strings, and these two datasets passed them through, so `df["MW"].sum()` joined the strings (`'-433-96'`) instead of adding them.
+
 #### ERCOT
 * 60-day DAM disclosures from before ERCOT split RRS into RRSPFR, RRSFFR and RRSUFR return the single RRS product as `RRS Offer Curve` in the generation resource, load resource and ESR AS offers and `RRS Awarded` in the generation and load resource data. Their `PRICE RRS` and `RRS Awarded` columns were dropped.
 * `ErcotAPI.get_60_day_dam_disclosure` skips archive documents that repost only some of the disclosure files, such as the supplementals posted 2015-03-03 and 2017-05-23, instead of failing with "Missing files" for operating days 2015-01-02 and 2017-03-24.
