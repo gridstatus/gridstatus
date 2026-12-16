@@ -876,9 +876,12 @@ class ErcotAPI:
             ambiguous=~posted_in_standard_time,
         )
 
-        return self.ercot._handle_load_forecast_by_weather_zone_5_min(
-            data,
-        ).sort_values(["Interval Start", "Publish Time", "Model"], ignore_index=True)
+        # The archive holds some posts twice, as identical files with different ids
+        return (
+            self.ercot._handle_load_forecast_by_weather_zone_5_min(data)
+            .drop_duplicates()
+            .sort_values(["Interval Start", "Publish Time", "Model"], ignore_index=True)
+        )
 
     @support_date_range(frequency=None)
     def get_load_by_weather_zone(

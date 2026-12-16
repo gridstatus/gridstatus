@@ -462,6 +462,20 @@ class TestErcotAPI(TestHelperMixin):
         assert df["Publish Time"].max() == end - pd.Timedelta(minutes=3)
         assert df.groupby("Publish Time").size().eq(48).all()
 
+    def test_get_load_forecast_by_weather_zone_5_min_duplicate_archive_posts(self):
+        # The archive holds the posts at 17:12 and 17:17 twice
+        date = pd.Timestamp("2026-05-07 17:10", tz=self.iso.default_timezone)
+        end = pd.Timestamp("2026-05-07 17:19", tz=self.iso.default_timezone)
+
+        with api_vcr.use_cassette(
+            "test_get_load_forecast_by_weather_zone_5_min_duplicate_archive_posts.yaml",
+        ):
+            df = self.iso.get_load_forecast_by_weather_zone_5_min(date, end)
+
+        check_load_forecast_by_weather_zone_5_min(df)
+        assert df.groupby("Publish Time").size().eq(48).all()
+        assert df["Publish Time"].nunique() == 2
+
     def test_get_load_forecast_by_weather_zone_5_min_fall_back(self):
         # ERCOT posts two files at each wall-clock time of the repeated hour
         date = pd.Timestamp("2026-11-01 00:55", tz=self.iso.default_timezone)
