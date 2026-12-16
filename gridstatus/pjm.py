@@ -746,10 +746,10 @@ class PJM(ISOBase):
         )
 
     def _add_pnode_info_to_lmp_data(self, data: pd.DataFrame) -> pd.DataFrame:
-        # the pnode_name in the lmp data isn't always full name
-        # so, let drop it for now
-        # will get full name by merge with pnode data later
-        data = data.drop(columns=["pnode_name"])
+        # The pnode_name in the LMP feeds isn't always the full name, so the
+        # directory's name wins. The feed's name is kept only for nodes the
+        # directory doesn't list.
+        feed_names = data.pop("pnode_name") if "pnode_name" in data else None
 
         # Terminated pnodes are included because historical LMPs contain nodes
         # PJM has since retired. An inner merge against the active-only list
@@ -760,8 +760,14 @@ class PJM(ISOBase):
         ]
 
         # Left so an id missing from the directory keeps its prices rather
-        # than vanishing; the name columns are simply null for it.
+        # than vanishing. Its name falls back to the feed's (PJM's feed listed
+        # nodes 2156122635 and 2156122372 on 2026-12-16 while its directory
+        # didn't); its voltage and short name stay null.
         data = data.merge(p_nodes, on="pnode_id", how="left")
+        if feed_names is not None:
+            data["pnode_name"] = data["pnode_name"].fillna(
+                pd.Series(feed_names.to_numpy(), index=data.index),
+            )
 
         return data
 

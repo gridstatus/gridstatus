@@ -248,6 +248,32 @@ class TestPJM(BaseTestISO):
         assert first_hour["Location Name"].notna().all()
         assert first_hour["Location Id"].is_unique
 
+    def test_add_pnode_info_names_nodes_missing_from_directory(self):
+        """A node the feed prices but the directory doesn't list keeps the
+        feed's name, so it isn't stored without a location."""
+        feed = pd.DataFrame(
+            {
+                "pnode_id": [1, 2156122635],
+                "pnode_name": ["SHORT", "SUSQUEHA230 KV  L2"],
+                "total_lmp_rt": [30.0, 28.35],
+            },
+            index=[10, 11],
+        )
+        directory = pd.DataFrame(
+            {
+                "pnode_id": [1],
+                "pnode_name": ["FULL NAME"],
+                "voltage_level": ["500 KV"],
+                "pnode_short_name": ["SHORT"],
+            },
+        )
+        with mock.patch.object(self.iso, "get_pnode_ids", return_value=directory):
+            named = self.iso._add_pnode_info_to_lmp_data(feed)
+
+        assert named["pnode_name"].tolist() == ["FULL NAME", "SUSQUEHA230 KV  L2"]
+        assert pd.isna(named["voltage_level"].iloc[1])
+        assert named["total_lmp_rt"].tolist() == [30.0, 28.35]
+
     """get_it_sced_lmp_5_min"""
 
     def _check_it_sced_lmp_5_min(self, df):
