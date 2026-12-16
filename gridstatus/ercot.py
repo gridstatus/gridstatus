@@ -286,8 +286,10 @@ class ERCOTSevenDayLoadForecastReport(Enum):
     # https://www.ercot.com/mp/data-products/data-product-details?id=NP3-566-CD
     BY_MODEL_AND_STUDY_AREA = 15953
 
-    # intrahour https://www.ercot.com/mp/data-products/data-product-details?id=NP3-562-CD
-    # there are a few days of historical data for the forecast
+
+# Intra-Hour Load Forecast by Weather Zone
+# https://www.ercot.com/mp/data-products/data-product-details?id=NP3-562-CD
+INTRA_HOUR_LOAD_FORECAST_BY_WEATHER_ZONE_RTID = 16553
 
 
 # Actual System Load by Weather Zone
@@ -1497,6 +1499,69 @@ class Ercot(ISOBase):
         df["In Use Flag"] = df["In Use Flag"] == "Y"
 
         return df
+
+    @support_date_range(frequency=None)
+    def get_load_forecast_by_weather_zone_5_min(
+        self,
+        date: str | pd.Timestamp | tuple[pd.Timestamp, pd.Timestamp],
+        end: str | pd.Timestamp | tuple[pd.Timestamp, pd.Timestamp] | None = None,
+        verbose: bool = False,
+    ) -> pd.DataFrame:
+        """Get the Intra-Hour Load Forecast by Weather Zone.
+
+        Five-minute load forecast by weather zone for the next two hours from two
+        models, E and A6. ERCOT publishes a forecast every five minutes, and
+        In Use Flag marks the model ERCOT is using.
+
+        Returns every forecast published after `date` and at or before `end`, or
+        through the end of the day when `end` is not given. ERCOT's MIS keeps the
+        last 7 days. Use `ErcotAPI.get_load_forecast_by_weather_zone_5_min` for
+        earlier forecasts.
+
+        Arguments:
+            date (str, datetime): start of the publish time range.
+            end (str, datetime, optional): end of the publish time range.
+                Defaults to None.
+            verbose (bool, optional): print verbose output. Defaults to False.
+
+        Returns:
+            pandas.DataFrame: A DataFrame with five-minute load forecasts by
+                weather zone and model.
+
+        Source:
+            https://www.ercot.com/mp/data-products/data-product-details?id=NP3-562-CD
+        """
+
+        def handle_doc(doc: Document, verbose: bool = False) -> pd.DataFrame:
+            df = self.read_doc(doc, parse=False, verbose=verbose)
+            df["Publish Time"] = doc.publish_date
+            return self._handle_load_forecast_by_weather_zone_5_min(df)
+
+        return self._get_hourly_report(
+            start=date,
+            end=end,
+            report_type_id=INTRA_HOUR_LOAD_FORECAST_BY_WEATHER_ZONE_RTID,
+            extension="csv",
+            handle_doc=handle_doc,
+            verbose=verbose,
+        ).sort_values(["Interval Start", "Publish Time", "Model"], ignore_index=True)
+
+    def _handle_load_forecast_by_weather_zone_5_min(
+        self,
+        df: pd.DataFrame,
+    ) -> pd.DataFrame:
+        """Parse an Intra-Hour Load Forecast file that has a Publish Time column.
+
+        IntervalEnding is a Central wall-clock time, and DSTFlag is Y for
+        intervals in the repeated hour after clocks fall back.
+        """
+        df["Interval Start"] = self._localize_indicative_interval_start(
+            df["IntervalEnding"],
+            ambiguous=df["DSTFlag"] == "N",
+        )
+        df["Interval End"] = df["Interval Start"] + pd.Timedelta(minutes=5)
+        df = self._handle_load_forecast_by_model(df)
+        return df[LOAD_FORECAST_BY_MODEL_COLUMNS]
 
     def get_capacity_committed(
         self,

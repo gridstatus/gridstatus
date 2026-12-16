@@ -977,6 +977,32 @@ class TestErcot(BaseTestISO):
         # One day of data
         assert df["Publish Time"].nunique() == 24
 
+    """get_load_forecast_by_weather_zone_5_min"""
+
+    def test_get_load_forecast_by_weather_zone_5_min_date_range(self):
+        start = self.local_start_of_day(
+            self.local_today() - pd.Timedelta(days=2),
+        ) + pd.Timedelta(hours=12)
+        end = start + pd.Timedelta(minutes=30)
+
+        with api_vcr.use_cassette(
+            f"test_get_load_forecast_by_weather_zone_5_min_date_range_{start.date()}.yaml",
+        ):
+            df = self.iso.get_load_forecast_by_weather_zone_5_min(
+                start,
+                end,
+                verbose=True,
+            )
+
+        check_load_forecast_by_weather_zone_5_min(df)
+
+        # Forecasts post every five minutes, each 24 intervals from two models
+        publish_times = df["Publish Time"].drop_duplicates()
+        assert len(publish_times) == 6
+        assert (publish_times > start).all()
+        assert (publish_times <= end).all()
+        assert df.groupby("Publish Time").size().eq(48).all()
+
     """get_capacity_committed"""
 
     @pytest.mark.integration
@@ -5391,6 +5417,28 @@ def check_load_forecast_by_model(df: pd.DataFrame) -> None:
     assert df["West"].dtype == float
     assert df["System Total"].dtype == float
     assert df["In Use Flag"].dtype == bool
+
+
+def check_load_forecast_by_weather_zone_5_min(df: pd.DataFrame) -> None:
+    """Check the intra-hour load forecast by weather zone DataFrame."""
+    assert df.columns.tolist() == LOAD_FORECAST_BY_MODEL_COLUMNS
+    assert (df["Interval End"] - df["Interval Start"]).eq(pd.Timedelta(minutes=5)).all()
+    assert set(df["Model"]) == {"A6", "E"}
+    assert not df.duplicated(["Publish Time", "Interval Start", "Model"]).any()
+    # ERCOT uses one model's forecast for each interval
+    assert (
+        df.groupby(["Publish Time", "Interval Start"])["In Use Flag"].sum().eq(1).all()
+    )
+    # Each forecast starts with the interval it posts in and covers two hours
+    minutes_ahead = (df["Interval Start"] - df["Publish Time"]).dt.total_seconds() / 60
+    assert minutes_ahead.between(-5, 120).all()
+    assert df["Interval Start"].is_monotonic_increasing
+
+    assert pd.api.types.is_datetime64_any_dtype(df["Interval Start"])
+    assert pd.api.types.is_datetime64_any_dtype(df["Publish Time"])
+    assert df["In Use Flag"].dtype == bool
+    for column in LOAD_FORECAST_BY_MODEL_COLUMNS[4:-1]:
+        assert df[column].dtype == float
 
 
 def check_60_day_sced_disclosure(df_dict: dict[str, pd.DataFrame]) -> None:

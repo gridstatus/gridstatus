@@ -137,6 +137,12 @@ LOAD_DISTRIBUTION_FACTORS_ENDPOINT = "/np4-159-cd/load_distribution_factors"
 # https://data.ercot.com/data-product-archive/NP3-565-CD
 LOAD_FORECAST_BY_MODEL_ENDPOINT = "/np3-565-cd/lf_by_model_weather_zone"
 
+# Intra-Hour Load Forecast by Weather Zone
+# https://data.ercot.com/data-product-archive/NP3-562-CD
+INTRA_HOUR_LOAD_FORECAST_BY_WEATHER_ZONE_ENDPOINT = "/np3-562-cd/ih_load_fcast_by_wzn"
+# The archive serves at most this many documents per bulk download request.
+INTRA_HOUR_LOAD_FORECAST_BY_WEATHER_ZONE_DOWNLOAD_LIMIT = 50
+
 # Actual System Load by Weather Zone
 # https://data.ercot.com/data-product-archive/NP6-345-CD
 ACTUAL_SYSTEM_LOAD_BY_WEATHER_ZONE_ENDPOINT = "/np6-345-cd/act_sys_load_by_wzn"
@@ -820,6 +826,62 @@ class ErcotAPI:
             .sort_values(["Interval Start", "Publish Time", "Model"])
             .reset_index(drop=True)
         )[LOAD_FORECAST_BY_MODEL_COLUMNS]
+
+    @support_date_range(frequency=None)
+    def get_load_forecast_by_weather_zone_5_min(
+        self,
+        date: str | pd.Timestamp,
+        end: str | pd.Timestamp | None = None,
+        verbose: bool = False,
+    ) -> pd.DataFrame:
+        """Get the Intra-Hour Load Forecast by Weather Zone from the archive.
+
+        Five-minute load forecast by weather zone for the next two hours from two
+        models, E and A6. Returns every forecast published from `date` up to `end`,
+        or through the end of the day when `end` is not given. The archive starts
+        on March 26, 2026.
+
+        Arguments:
+            date: start of the publish time range.
+            end: end of the publish time range. Defaults to None.
+            verbose: print verbose output. Defaults to False.
+
+        Returns:
+            A DataFrame with five-minute load forecasts by weather zone and model.
+
+        Source:
+            https://www.ercot.com/mp/data-products/data-product-details?id=NP3-562-CD
+        """
+        end = self._handle_end_date(date, end, days_to_add_if_no_end=1)
+
+        data = self.get_historical_data(
+            endpoint=INTRA_HOUR_LOAD_FORECAST_BY_WEATHER_ZONE_ENDPOINT,
+            start_date=date,
+            end_date=end,
+            verbose=verbose,
+            add_post_datetime=True,
+            include_source_filename=True,
+            bulk_download_limit=INTRA_HOUR_LOAD_FORECAST_BY_WEATHER_ZONE_DOWNLOAD_LIMIT,
+        )
+
+        # In the repeated hour after clocks fall back, ERCOT posts a second file
+        # with "xhr" in its name at each wall-clock time. Those are in standard time.
+        posted_in_standard_time = (
+            data["_source_filename"]
+            .astype(str)
+            .str.contains("xhr", case=False, regex=False)
+        )
+        data["Publish Time"] = pd.to_datetime(data["postDatetime"]).dt.tz_localize(
+            self.default_timezone,
+            ambiguous=~posted_in_standard_time,
+        )
+
+        # The archive holds some posts twice, as identical files with different ids
+        return (
+            self.ercot._handle_load_forecast_by_weather_zone_5_min(data)
+            .drop_duplicates()
+            .sort_values(["Interval Start", "Publish Time", "Model"], ignore_index=True)
+        )
 
     @support_date_range(frequency=None)
     def get_load_by_weather_zone(
@@ -2125,6 +2187,7 @@ class ErcotAPI:
         include_source_filename: bool = False,
         api: APITypeEnum = APITypeEnum.PUBLIC_API,
         read_csv_kwargs: dict | None = None,
+        bulk_download_limit: int | None = None,
     ) -> pd.DataFrame | bytes:
         """Retrieves historical data from the given emil_id from start to end date.
         The historical data endpoint only allows filtering by the postDatetimeTo and
@@ -2155,6 +2218,9 @@ class ErcotAPI:
                 False.
             read_csv_kwargs [dict]: extra keyword arguments passed to pd.read_csv
                 for each file. Defaults to None.
+            bulk_download_limit [int]: the most documents the report's archive
+                serves per bulk download request, when lower than the batch size.
+                Defaults to None.
 
         Returns:
             [pandas.DataFrame]: a dataframe of historical data when read_as_csv is
@@ -2187,6 +2253,7 @@ class ErcotAPI:
                 doc_ids=doc_ids,
                 emil_id=emil_id,
                 api=api,
+                bulk_download_limit=bulk_download_limit,
             )
         else:
             logger.debug("Individually downloading historical data")
@@ -2267,11 +2334,12 @@ class ErcotAPI:
         doc_ids: list[str],
         emil_id: str,
         api: APITypeEnum = APITypeEnum.PUBLIC_API,
+        bulk_download_limit: int | None = None,
     ) -> list[tuple[pd.io.common.BytesIO, str]]:
         documents = []
+        batch_size = min(self.batch_size, bulk_download_limit or self.batch_size)
         doc_id_batches = [
-            doc_ids[i : i + self.batch_size]
-            for i in range(0, len(doc_ids), self.batch_size)
+            doc_ids[i : i + batch_size] for i in range(0, len(doc_ids), batch_size)
         ]
         # empty list that is the length of the doc_ids
         # we will fill this list with the documents in the correct order
