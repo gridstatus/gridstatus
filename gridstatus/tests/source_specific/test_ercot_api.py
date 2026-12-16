@@ -493,6 +493,22 @@ class TestErcotAPI(TestHelperMixin):
             tz=self.iso.default_timezone,
         )
 
+    def test_get_load_forecast_by_weather_zone_5_min_unavailable_document(self):
+        # The archive can't serve the post at 15:12, and asking for it in a bulk
+        # download fails the whole request
+        date = pd.Timestamp("2026-05-19 15:00", tz=self.iso.default_timezone)
+        end = pd.Timestamp("2026-05-19 15:30", tz=self.iso.default_timezone)
+
+        with api_vcr.use_cassette(
+            "test_get_load_forecast_by_weather_zone_5_min_unavailable_document.yaml",
+        ):
+            df = self.iso.get_load_forecast_by_weather_zone_5_min(date, end)
+
+        check_load_forecast_by_weather_zone_5_min(df)
+        publish_times = df["Publish Time"].dt.strftime("%H:%M").unique().tolist()
+        assert "15:12" not in publish_times
+        assert len(publish_times) == 5
+
     def test_get_load_forecast_by_weather_zone_5_min_fall_back(self):
         # ERCOT posts two files at each wall-clock time of the repeated hour
         date = pd.Timestamp("2026-11-01 00:55", tz=self.iso.default_timezone)
