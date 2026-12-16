@@ -1560,8 +1560,23 @@ class Ercot(ISOBase):
             ambiguous=df["DSTFlag"] == "N",
         )
         df["Interval End"] = df["Interval Start"] + pd.Timedelta(minutes=5)
-        df = self._handle_load_forecast_by_model(df)
-        return df[LOAD_FORECAST_BY_MODEL_COLUMNS]
+        df = self._handle_load_forecast_by_model(df)[LOAD_FORECAST_BY_MODEL_COLUMNS]
+
+        # ERCOT's archive holds some posts twice as identical files. A few files
+        # also split an interval's row in two, with the zones divided between the
+        # rows and conflicting In Use Flags, so those intervals are dropped.
+        df = df.drop_duplicates()
+        repeated = df.duplicated(
+            ["Publish Time", "Interval Start", "Model"],
+            keep=False,
+        )
+        if repeated.any():
+            logger.warning(
+                "Dropping intervals listed more than once in a forecast: "
+                f"{df.loc[repeated, ['Publish Time', 'Interval Start']].drop_duplicates().to_dict('records')}",
+            )
+            df = df[~repeated]
+        return df
 
     def get_capacity_committed(
         self,

@@ -54,6 +54,8 @@ REQUEST_TIMEOUT = (CONNECT_TIMEOUT_SECONDS, READ_TIMEOUT_SECONDS)
 
 # Number of historical links to fetch at once. The max is 1_000
 DEFAULT_HISTORICAL_SIZE = 1_000
+# The longest wait for a rate limit's Retry-After header to allow
+MAX_RATE_LIMIT_WAIT_SECONDS = 60
 
 # Number of results to fetch per page. It's not clear what the max is (1_000_000 works)
 DEFAULT_PAGE_SIZE = 100_000
@@ -345,6 +347,8 @@ class ErcotAPI:
         delay = self.initial_delay
         reason = ""
         while retries <= self.max_retries:
+            # ERCOT says how long a rate limit lasts in the Retry-After header
+            wait = None
             try:
                 if method == "POST":
                     response = requests.post(
@@ -368,6 +372,9 @@ class ErcotAPI:
                         return response.content
                 elif response.status_code == status_codes.codes.TOO_MANY_REQUESTS:
                     reason = "Rate-limited"
+                    retry_after = response.headers.get("Retry-After", "")
+                    if retry_after.isdigit():
+                        wait = min(int(retry_after), MAX_RATE_LIMIT_WAIT_SECONDS)
                 else:
                     response.raise_for_status()
 
@@ -381,12 +388,14 @@ class ErcotAPI:
                     f" {url} with params {api_params}",
                 )
 
+            if wait is None:
+                wait = delay
             logger.warning(
-                f"Warn: {reason}: waiting {delay} seconds before retry"
+                f"Warn: {reason}: waiting {wait} seconds before retry"
                 f" {retries}/{self.max_retries}"
                 f" requesting url: {url} with params: {api_params}",
             )
-            time.sleep(delay + random.uniform(0, delay * 0.1))
+            time.sleep(wait + random.uniform(0, wait * 0.1))
             delay *= 2
 
     def get_public_reports(self):
@@ -876,12 +885,9 @@ class ErcotAPI:
             ambiguous=~posted_in_standard_time,
         )
 
-        # The archive holds some posts twice, as identical files with different ids
-        return (
-            self.ercot._handle_load_forecast_by_weather_zone_5_min(data)
-            .drop_duplicates()
-            .sort_values(["Interval Start", "Publish Time", "Model"], ignore_index=True)
-        )
+        return self.ercot._handle_load_forecast_by_weather_zone_5_min(
+            data,
+        ).sort_values(["Interval Start", "Publish Time", "Model"], ignore_index=True)
 
     @support_date_range(frequency=None)
     def get_load_by_weather_zone(
@@ -2261,10 +2267,13 @@ class ErcotAPI:
 
         if not read_as_csv:
             # Only return the bytes (not the filenames)
-            return [f[0] for f in files]
+            return [f[0] for f in files if f is not None]
 
         dfs = []
         for file_data, posted_datetime, link in zip(files, posted_datetimes, links):
+            # A document the archive can't serve
+            if file_data is None:
+                continue
             # Handle both tuple (bytes, filename) and plain bytes for backward compatibility
             if isinstance(file_data, tuple):
                 bytes_data, filename = file_data
@@ -2335,7 +2344,7 @@ class ErcotAPI:
         emil_id: str,
         api: APITypeEnum = APITypeEnum.PUBLIC_API,
         bulk_download_limit: int | None = None,
-    ) -> list[tuple[pd.io.common.BytesIO, str]]:
+    ) -> list[tuple[pd.io.common.BytesIO, str] | None]:
         documents = []
         batch_size = min(self.batch_size, bulk_download_limit or self.batch_size)
         doc_id_batches = [
@@ -2344,14 +2353,32 @@ class ErcotAPI:
         # empty list that is the length of the doc_ids
         # we will fill this list with the documents in the correct order
         documents = [None] * len(doc_ids)
-        for batch in doc_id_batches:
+        unavailable_doc_ids = []
+        while doc_id_batches:
+            batch = doc_id_batches.pop(0)
             payload = {"docIds": batch}
-            response = self.make_api_call(
-                f"{PUBLIC_BASE_URL if api == APITypeEnum.PUBLIC_API else ESR_BASE_URL}/archive/{emil_id}/download",
-                api_params=payload,
-                parse_json=False,
-                method="POST",
-            )
+            try:
+                response = self.make_api_call(
+                    f"{PUBLIC_BASE_URL if api == APITypeEnum.PUBLIC_API else ESR_BASE_URL}/archive/{emil_id}/download",
+                    api_params=payload,
+                    parse_json=False,
+                    method="POST",
+                )
+            except requests.exceptions.HTTPError as error:
+                if error.response.status_code != status_codes.codes.BAD_REQUEST:
+                    raise
+                # The archive answers 400 for a whole request when it can't serve
+                # one of its documents, so split the request to skip that document.
+                if len(batch) == 1:
+                    logger.warning(
+                        f"Skipping document {batch[0]}, which the {emil_id} "
+                        "archive can't serve",
+                    )
+                    unavailable_doc_ids.append(batch[0])
+                else:
+                    middle = len(batch) // 2
+                    doc_id_batches[:0] = [batch[:middle], batch[middle:]]
+                continue
 
             with ZipFile(pd.io.common.BytesIO(response)) as outer_zip:
                 file_list = outer_zip.namelist()
@@ -2371,9 +2398,13 @@ class ErcotAPI:
                             inner_zip_name,  # Store filename for xhr detection
                         )
 
-        # assert there are no None values in the documents list
-        # because this would indicate we missed a document
-        assert None not in documents, "Missing documents in bulk download"
+        # Only documents the archive can't serve may be missing
+        missing = [
+            doc_id
+            for doc_id, document in zip(doc_ids, documents)
+            if document is None and doc_id not in unavailable_doc_ids
+        ]
+        assert not missing, f"Missing documents in bulk download: {missing}"
         return documents
 
     def _get_historical_data_links(

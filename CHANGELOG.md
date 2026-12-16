@@ -16,6 +16,9 @@
 * Add `Ercot.get_dc_tie_flow_real_time_5_min` for East, Laredo, North, and Railroad DC tie flows on ERCOT's live dashboard. Negative MW indicate imports into ERCOT. Each row reports an observation at the dashboard timestamp in Central time. [#1025](https://github.com/gridstatus/gridstatus/pull/1025)
 * Add `Ercot.get_load_forecast_by_weather_zone_5_min` and `ErcotAPI.get_load_forecast_by_weather_zone_5_min` for the Intra-Hour Load Forecast by Weather Zone (NP3-562-CD): five-minute forecasts for the next two hours from the E and A6 models, published every five minutes. `Ercot` reads the last 7 days from MIS, and `ErcotAPI` reads the archive, which starts on March 26, 2026. [#1036](https://github.com/gridstatus/gridstatus/pull/1036)
 * `ErcotAPI.get_historical_data` takes `bulk_download_limit` for archives that serve fewer documents per bulk download request than the batch size. [#1036](https://github.com/gridstatus/gridstatus/pull/1036)
+* `get_load_forecast_by_weather_zone_5_min` drops an interval that a forecast lists more than once with different values instead of returning duplicate rows. ERCOT split the last interval's row in two in the forecast posted at 00:27 on May 1, 2026.
+* `ErcotAPI` waits as long as a rate limit's `Retry-After` header asks, up to 60 seconds, instead of retrying after 0.2, 0.4 and 0.8 seconds and failing.
+* `ErcotAPI.get_historical_data` skips an archive document that ERCOT can't serve instead of failing the whole bulk download, which ERCOT rejects with a 400 when it contains one.
 
 #### CAISO
 * Add `CAISO.get_pricing_nodes` and `CAISO.get_aggregated_pricing_nodes` for pricing nodes effective during a requested date range.
