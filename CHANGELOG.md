@@ -14,6 +14,8 @@
 #### ERCOT
 * `get_60_day_dam_disclosure` and `get_60_day_sced_disclosure` process a disclosure much faster, with the same output: the DAM AS offer curves (about 220 s to 1 s per day) and the curve strings with `output_format=CurveOutputFormat.PG_ARRAY_AS_STRING` are built from whole-frame operations instead of row by row.
 * Add `Ercot.get_dc_tie_flow_real_time_5_min` for East, Laredo, North, and Railroad DC tie flows on ERCOT's live dashboard. Negative MW indicate imports into ERCOT. Each row reports an observation at the dashboard timestamp in Central time. [#1025](https://github.com/gridstatus/gridstatus/pull/1025)
+* Add `Ercot.get_load_forecast_by_weather_zone_5_min` and `ErcotAPI.get_load_forecast_by_weather_zone_5_min` for the Intra-Hour Load Forecast by Weather Zone (NP3-562-CD): five-minute forecasts for the next two hours from the E and A6 models, published every five minutes. `Ercot` reads the last 7 days from MIS, and `ErcotAPI` reads the archive, which starts on March 26, 2026.
+* `ErcotAPI.get_historical_data` takes `bulk_download_limit` for archives that serve fewer documents per bulk download request than the batch size.
 
 #### CAISO
 * Add `CAISO.get_pricing_nodes` and `CAISO.get_aggregated_pricing_nodes` for pricing nodes effective during a requested date range.

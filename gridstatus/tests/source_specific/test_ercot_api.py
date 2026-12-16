@@ -39,6 +39,7 @@ from gridstatus.tests.source_specific.test_ercot import (
     check_60_day_dam_disclosure,
     check_60_day_sced_disclosure,
     check_load_forecast_by_model,
+    check_load_forecast_by_weather_zone_5_min,
 )
 from gridstatus.tests.vcr_utils import RECORD_MODE, setup_vcr
 
@@ -437,6 +438,61 @@ class TestErcotAPI(TestHelperMixin):
         assert df["Interval End"].max() >= self.local_start_of_day(
             date.date(),
         ) + pd.DateOffset(days=7)
+
+    """get_load_forecast_by_weather_zone_5_min"""
+
+    def test_get_load_forecast_by_weather_zone_5_min_date_range(self):
+        # Five hours is 60 files, more than one bulk download request holds
+        date = pd.Timestamp("2026-03-27 00:00", tz=self.iso.default_timezone)
+        end = date + pd.Timedelta(hours=5)
+
+        with api_vcr.use_cassette(
+            "test_get_load_forecast_by_weather_zone_5_min_date_range.yaml",
+        ):
+            df = self.iso.get_load_forecast_by_weather_zone_5_min(
+                date,
+                end,
+                verbose=True,
+            )
+
+        check_load_forecast_by_weather_zone_5_min(df)
+
+        assert df["Publish Time"].nunique() == 60
+        assert df["Publish Time"].min() == date + pd.Timedelta(minutes=2)
+        assert df["Publish Time"].max() == end - pd.Timedelta(minutes=3)
+        assert df.groupby("Publish Time").size().eq(48).all()
+
+    def test_get_load_forecast_by_weather_zone_5_min_fall_back(self):
+        # ERCOT posts two files at each wall-clock time of the repeated hour
+        date = pd.Timestamp("2026-11-01 00:55", tz=self.iso.default_timezone)
+        end = pd.Timestamp("2026-11-01 02:05", tz=self.iso.default_timezone)
+
+        with api_vcr.use_cassette(
+            "test_get_load_forecast_by_weather_zone_5_min_fall_back.yaml",
+        ):
+            df = self.iso.get_load_forecast_by_weather_zone_5_min(
+                date,
+                end,
+                verbose=True,
+            )
+
+        check_load_forecast_by_weather_zone_5_min(df)
+
+        publish_times = df["Publish Time"].drop_duplicates().sort_values()
+        assert publish_times.diff().dropna().eq(pd.Timedelta(minutes=5)).all()
+        assert publish_times.min() == pd.Timestamp("2026-11-01 05:57", tz="UTC")
+        assert publish_times.max() == pd.Timestamp("2026-11-01 08:02", tz="UTC")
+
+        # Each forecast starts with the interval it posts in. ERCOT leaves the
+        # 02:00 interval out of the forecast posted at 02:02.
+        in_repeated_hour = df["Publish Time"] < pd.Timestamp(
+            "2026-11-01 08:00",
+            tz="UTC",
+        )
+        first_interval = (
+            df[in_repeated_hour].groupby("Publish Time")["Interval Start"].min()
+        )
+        assert (first_interval.index - first_interval).eq(pd.Timedelta(minutes=2)).all()
 
     """get_load_by_weather_zone"""
 
