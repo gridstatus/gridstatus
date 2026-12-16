@@ -476,6 +476,23 @@ class TestErcotAPI(TestHelperMixin):
         assert df.groupby("Publish Time").size().eq(48).all()
         assert df["Publish Time"].nunique() == 2
 
+    def test_get_load_forecast_by_weather_zone_5_min_split_rows(self):
+        # The post at 00:27 splits each model's 02:20 interval into two rows
+        date = pd.Timestamp("2026-05-01 00:25", tz=self.iso.default_timezone)
+        end = pd.Timestamp("2026-05-01 00:29", tz=self.iso.default_timezone)
+
+        with api_vcr.use_cassette(
+            "test_get_load_forecast_by_weather_zone_5_min_split_rows.yaml",
+        ):
+            df = self.iso.get_load_forecast_by_weather_zone_5_min(date, end)
+
+        check_load_forecast_by_weather_zone_5_min(df)
+        assert len(df) == 46
+        assert df["Interval Start"].max() == pd.Timestamp(
+            "2026-05-01 02:15",
+            tz=self.iso.default_timezone,
+        )
+
     def test_get_load_forecast_by_weather_zone_5_min_fall_back(self):
         # ERCOT posts two files at each wall-clock time of the repeated hour
         date = pd.Timestamp("2026-11-01 00:55", tz=self.iso.default_timezone)
