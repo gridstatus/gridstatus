@@ -248,31 +248,61 @@ class TestPJM(BaseTestISO):
         assert first_hour["Location Name"].notna().all()
         assert first_hour["Location Id"].is_unique
 
-    def test_add_pnode_info_names_nodes_missing_from_directory(self):
-        """A node the feed prices but the directory doesn't list keeps the
-        feed's name, so it isn't stored without a location."""
+    def test_add_pnode_info_builds_full_names_from_short_name_voltage_and_equipment(
+        self,
+    ):
+        """The day-ahead and verified feeds send the short name, voltage and
+        equipment. Nodes without equipment, such as hubs and EHV buses, are
+        named by the short name alone, as PJM's directory names them."""
         feed = pd.DataFrame(
             {
-                "pnode_id": [1, 2156122635],
-                "pnode_name": ["SHORT", "SUSQUEHA230 KV  L2"],
-                "total_lmp_rt": [30.0, 28.35],
-            },
-            index=[10, 11],
-        )
-        directory = pd.DataFrame(
-            {
-                "pnode_id": [1],
-                "pnode_name": ["FULL NAME"],
-                "voltage_level": ["500 KV"],
-                "pnode_short_name": ["SHORT"],
+                "pnode_id": [2156122635, 51288, 52443, 2156122415],
+                "pnode_name": ["SUSQUEHA", "WESTERN HUB", "ALBURTIS", "CENTERBU"],
+                "voltage": ["230 KV", None, "500 KV", "34.5 KV"],
+                "equipment": ["L2", None, None, "HARV1BSP"],
             },
         )
-        with mock.patch.object(self.iso, "get_pnode_ids", return_value=directory):
-            named = self.iso._add_pnode_info_to_lmp_data(feed)
 
-        assert named["pnode_name"].tolist() == ["FULL NAME", "SUSQUEHA230 KV  L2"]
-        assert pd.isna(named["voltage_level"].iloc[1])
-        assert named["total_lmp_rt"].tolist() == [30.0, 28.35]
+        named = self.iso._add_pnode_info_to_lmp_data(feed)
+
+        assert named["pnode_name"].tolist() == [
+            "SUSQUEHA230 KV  L2",
+            "WESTERN HUB",
+            "ALBURTIS",
+            "CENTERBU34.5 KV HARV1BSP",
+        ]
+        assert named["pnode_short_name"].tolist() == [
+            "SUSQUEHA",
+            "WESTERN HUB",
+            "ALBURTIS",
+            "CENTERBU",
+        ]
+
+    def test_add_pnode_info_reads_short_names_from_full_names(self):
+        """The unverified and IT SCED feeds send the full name. Its short name
+        is the first 8 characters when a voltage and equipment follow, and the
+        whole name otherwise."""
+        feed = pd.DataFrame(
+            {
+                "pnode_id": [2156122635, 51288, 51281, 2156122437],
+                "pnode_name": [
+                    "SUSQUEHA230 KV  L2",
+                    "WESTERN HUB",
+                    "WALLENPAUPACK",
+                    "BUNKER  34.5 KV LD1",
+                ],
+            },
+        )
+
+        named = self.iso._add_pnode_info_to_lmp_data(feed)
+
+        assert named["pnode_name"].tolist() == feed["pnode_name"].tolist()
+        assert named["pnode_short_name"].tolist() == [
+            "SUSQUEHA",
+            "WESTERN HUB",
+            "WALLENPAUPACK",
+            "BUNKER",
+        ]
 
     """get_it_sced_lmp_5_min"""
 
