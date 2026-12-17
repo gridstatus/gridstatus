@@ -9,6 +9,8 @@ from gridstatus.base import NoDataFoundException
 from gridstatus.eia import (
     EIA,
     HENRY_HUB_TIMEZONE,
+    _handle_fuel_type_data,
+    _handle_region_data,
     _handle_region_sub_ba_data,
     _handle_rto_interchange,
 )
@@ -693,3 +695,64 @@ def test_handle_region_sub_ba_data_casts_mw_to_float():
 
     assert pd.api.types.is_float_dtype(df["MW"])
     assert df["MW"].sum() == 21006.0
+
+
+def test_handle_region_data_pivots_types_to_float_columns():
+    raw = pd.DataFrame(
+        {
+            "period": ["2024-01-01T01"] * 4 + ["2024-01-01T02"] * 4,
+            "respondent": ["CISO"] * 8,
+            "respondent-name": ["California Independent System Operator"] * 8,
+            "type": ["D", "DF", "NG", "TI"] * 2,
+            "type-name": [
+                "Demand",
+                "Day-ahead demand forecast",
+                "Net generation",
+                "Total interchange",
+            ]
+            * 2,
+            "value": ["24510", "24800", "20311", "-4199"]
+            + ["23987", None, "19842", "-4145"],
+            "value-units": ["megawatthours"] * 8,
+        },
+    )
+
+    df = _handle_region_data(raw)
+
+    _check_region_data(df)
+    for col in ["Load", "Load Forecast", "Net Generation", "Total Interchange"]:
+        assert pd.api.types.is_float_dtype(df[col])
+    assert df["Load"].tolist() == [24510.0, 23987.0]
+    assert df["Total Interchange"].tolist() == [-4199.0, -4145.0]
+    assert df["Load Forecast"].isna().tolist() == [False, True]
+
+
+def test_handle_fuel_type_data_sums_case_duplicates():
+    raw = pd.DataFrame(
+        {
+            "period": ["2024-01-01T01"] * 4 + ["2024-01-01T02"] * 2,
+            "respondent": ["CISO"] * 6,
+            "respondent-name": ["California Independent System Operator"] * 6,
+            "fueltype": ["SUN", "WND", "PS", "PS", "SUN", "PS"],
+            "type-name": [
+                "Solar",
+                "Wind",
+                "Pumped Storage",
+                "Pumped storage",
+                "Solar",
+                "Pumped Storage",
+            ],
+            "value": ["5120", "812", "-150", "-50", "4987", "-120"],
+            "value-units": ["megawatthours"] * 6,
+        },
+    )
+
+    df = _handle_fuel_type_data(raw)
+
+    _check_fuel_type(df)
+    for col in EIA_FUEL_MIX_COLUMNS[4:]:
+        assert pd.api.types.is_float_dtype(df[col])
+    assert df["Solar"].tolist() == [5120.0, 4987.0]
+    assert df["Pumped Storage"].tolist() == [-200.0, -120.0]
+    assert df["Wind"].isna().tolist() == [False, True]
+    assert df["Coal"].isna().all()
