@@ -51,10 +51,11 @@ GRID_MONITOR_HOURLY_SHEET = "Published Hourly Data"
 # Columns the grid monitor files store as Excel dates.
 GRID_MONITOR_DATE_COLUMNS = ["UTC time", "Local date", "Local time"]
 # How much of the end of the hourly sheet's XML to read when reading from a start
-# time, tried in order until the rows read reach back to it. A full row is about
-# 2.5 KB, so these hold about 35 and 270 days.
-GRID_MONITOR_TAIL_BYTES = [2 * 1024 * 1024, 16 * 1024 * 1024]
+# time, tried in order until the rows read reach back to it. These hold at least
+# 9 and 270 days.
+GRID_MONITOR_TAIL_BYTES = [512 * 1024, 16 * 1024 * 1024]
 GRID_MONITOR_READ_CHUNK_BYTES = 16 * 1024 * 1024
+GRID_MONITOR_DOWNLOAD_CHUNK_BYTES = 1024 * 1024
 GRID_MONITOR_TIMEOUT_SECONDS = 120
 SPREADSHEET_NAMESPACE = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
 RELATIONSHIP_ID = (
@@ -181,16 +182,22 @@ def _read_grid_monitor_hourly_sheet(
             sheet_name=GRID_MONITOR_HOURLY_SHEET,
             engine="calamine",
         )
-    response = requests.get(url, timeout=GRID_MONITOR_TIMEOUT_SECONDS)
-    response.raise_for_status()
+    with requests.get(
+        url,
+        timeout=GRID_MONITOR_TIMEOUT_SECONDS,
+        stream=True,
+    ) as response:
+        response.raise_for_status()
+        # Large chunks: requests' default of 10 KiB costs more CPU than the parse.
+        content = b"".join(response.iter_content(GRID_MONITOR_DOWNLOAD_CHUNK_BYTES))
     for tail_bytes in GRID_MONITOR_TAIL_BYTES:
-        df = _read_newest_grid_monitor_rows(response.content, tail_bytes)
+        df = _read_newest_grid_monitor_rows(content, tail_bytes)
         # Rows are hourly and in time order, so once the first row read ends by
         # start, every interval from start is in the rows read.
         if df["UTC time"].min() <= start.tz_localize(None) + pd.Timedelta("1h"):
             return df
     return pd.read_excel(
-        io.BytesIO(response.content),
+        io.BytesIO(content),
         sheet_name=GRID_MONITOR_HOURLY_SHEET,
         engine="calamine",
     )
