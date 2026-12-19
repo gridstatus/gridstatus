@@ -233,6 +233,7 @@
 
 #### AESO
 * `AESO` now uses `America/Edmonton` instead of `US/Mountain`. Alberta stays on UTC-6 year round from November 1, 2026, while `US/Mountain` falls back to UTC-7, so local timestamps from that date would have been an hour behind Alberta's clocks every winter. The two zones agree on every timestamp before November 1, 2026, but timezone-aware columns now have the dtype `datetime64[ns, America/Edmonton]`. `pytz` is now a direct dependency with a floor of 2026.3, the first release with the new rule, because pandas 2 converts time zone names through it.
+* The latest wind and solar forecasts (`AESO.get_wind_forecast_7_day` and the three similar methods) are now sorted by `Interval Start`. The sorted frame was discarded before.
 
 #### Maintenance
 

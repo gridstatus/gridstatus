@@ -1465,7 +1465,7 @@ class AESO:
         for col in numeric_columns:
             if col in df.columns:
                 df[col] = pd.to_numeric(df[col], errors="coerce")
-        df.sort_values("Interval Start").reset_index(drop=True)
+        df = df.sort_values("Interval Start").reset_index(drop=True)
         return df[
             [
                 "Interval Start",
