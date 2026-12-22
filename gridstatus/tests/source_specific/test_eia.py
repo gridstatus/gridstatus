@@ -12,6 +12,7 @@ from gridstatus.eia import (
     EIA,
     GRID_MONITOR_HOURLY_SHEET,
     HENRY_HUB_TIMEZONE,
+    _handle_fuel_type_data,
     _handle_region_sub_ba_data,
     _handle_rto_interchange,
     _read_newest_grid_monitor_rows,
@@ -173,6 +174,27 @@ def test_rto_region_subba_data():
     # this check that pagination is working
     assert df[df["Subregion"] == "PGAE"].isnull().sum().sum() == 0
     _check_region_subba_data(df)
+
+
+def test_fuel_type_preserves_missing_values_and_reported_zeros() -> None:
+    raw = pd.DataFrame(
+        {
+            "period": ["2024-03-12T08"] * 5 + ["2024-03-12T09"],
+            "respondent": "SRP",
+            "respondent-name": "Salt River Project",
+            "type-name": ["Hydro", "Solar", "Other", "other", "Unknown", "Hydro"],
+            "value": [None, "0", "2", None, "3", None],
+        },
+    )
+
+    df = _handle_fuel_type_data(raw)
+
+    _check_fuel_type(df)
+    assert len(df) == 2
+    assert df["Hydro"].isna().all()
+    assert df["Solar"].iloc[0] == 0
+    assert df["Other"].iloc[0] == 5
+    assert df[EIA_FUEL_MIX_COLUMNS[4:]].iloc[1].isna().all()
 
 
 @pytest.mark.integration

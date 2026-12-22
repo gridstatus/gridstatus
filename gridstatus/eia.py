@@ -1261,7 +1261,7 @@ def _handle_rto_interchange(df):
     return df
 
 
-def _handle_fuel_type_data(df):
+def _handle_fuel_type_data(df: pd.DataFrame) -> pd.DataFrame:
     """electricity/rto/fuel-type-data"""
     df = _handle_time(df, frequency="1h")
 
@@ -1277,8 +1277,7 @@ def _handle_fuel_type_data(df):
     df["MW"] = df["MW"].astype(float)
 
     # The raw data will sometimes have case-sensitive duplicates
-    # (e.g. "Pumped Storage","Pumped storage"). We can handle that through the pivot
-    # table by summing the duplicates across case-insensitive names.
+    # (e.g. "Pumped Storage", "Pumped storage"). Sum them under the same name.
     df["type-name"] = df["type-name"].str.lower()
 
     # These columns are grouped together by EIA as confirmed by inspection of the EIA
@@ -1292,13 +1291,14 @@ def _handle_fuel_type_data(df):
         },
     )
 
-    # Pivot on fuel type
-    df = df.pivot_table(
-        index=["Interval Start", "Interval End", "Respondent", "Respondent Name"],
-        columns="type-name",
-        values="MW",
-        aggfunc="sum",
-    ).reset_index()
+    # An all-null group means EIA did not report generation for this fuel.
+    keys = ["Interval Start", "Interval End", "Respondent", "Respondent Name"]
+    df = (
+        df.groupby([*keys, "type-name"])["MW"]
+        .sum(min_count=1)
+        .unstack("type-name")
+        .reset_index()
+    )
 
     df.columns.name = None
 

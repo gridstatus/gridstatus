@@ -45,6 +45,7 @@
 * `get_price_corrections` logs why each failed attempt failed: the HTTP status, or the OASIS error code and description, such as `1015` while OASIS is still building the summary. Failed attempts were retried without a log, so a trade date that returned nothing gave no reason.
 
 #### EIA
+* Preserve missing hourly fuel values as NaN when EIA supplies only nulls for a fuel. Reported zeros remain zero.
 * `get_dataset` returns `MW` as floats for `electricity/rto/interchange-data` and `electricity/rto/region-sub-ba-data`. The EIA API sends values as strings, and these two datasets passed them through, so `df["MW"].sum()` joined the strings (`'-433-96'`) instead of adding them.
 
 #### ERCOT
