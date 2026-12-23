@@ -2097,23 +2097,8 @@ class TestErcotAPI(TestHelperMixin):
         assert df.dtypes["System Demand"] == "float64"
         assert df.dtypes["ESR Charging MW"] == "float64"
 
-    def test_get_system_load_charging_4_seconds_date_range(self):
-        # ERCOT stopped updating this dataset on 2025-12-22
-        start = pd.Timestamp("2025-12-10", tz=self.iso.default_timezone)
-        end = start + pd.Timedelta(hours=1)
-
-        with api_vcr.use_cassette(
-            "test_get_system_load_charging_4_seconds_date_range.yaml",
-        ):
-            df = self.iso.get_system_load_charging_4_seconds(start, end)
-
-        self._check_system_load_charging_4_seconds(df)
-
-        # This data is not exactly on even intervals
-        assert start <= df["Time"].min() < start + pd.Timedelta(minutes=1)
-        assert end - pd.Timedelta(minutes=1) < df["Time"].max() <= end
-
     def test_get_system_load_charging_dst_end(self):
+        # ERCOT's API returns nothing for recent dates, so the date is fixed
         start_date = pd.Timestamp("2025-11-02 00:00:00").tz_localize(
             self.iso.default_timezone,
         )
@@ -2131,3 +2116,7 @@ class TestErcotAPI(TestHelperMixin):
 
         # No duplicates
         assert (data["Time"].value_counts() == 1).all()
+
+        # This data is not exactly on even intervals
+        assert start_date <= data["Time"].min() < start_date + pd.Timedelta(minutes=1)
+        assert end_date - pd.Timedelta(minutes=1) < data["Time"].max() <= end_date
