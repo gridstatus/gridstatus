@@ -1,5 +1,6 @@
 import json
 from pathlib import Path
+from typing import ClassVar
 from unittest.mock import patch
 
 import numpy as np
@@ -113,6 +114,23 @@ class TestSPP(BaseTestISO):
         assert publish_time <= (self.now() - buffer).floor(frequency)
 
     """get_fuel_mix"""
+
+    @pytest.fixture
+    def reuse_fuel_mix_files(self):
+        """Download each 365-day fuel mix file, 12 to 18 MB, once per test worker."""
+        read_csv = pd.read_csv
+
+        def read_csv_once(url, **options):
+            if "GenMix365" not in str(url):
+                return read_csv(url, **options)
+            if url not in self.fuel_mix_files:
+                self.fuel_mix_files[url] = read_csv(url, **options)
+            return self.fuel_mix_files[url].copy()
+
+        with patch("gridstatus.spp.pd.read_csv", side_effect=read_csv_once):
+            yield
+
+    fuel_mix_files: ClassVar[dict[str, pd.DataFrame]] = {}
 
     FUEL_MIX_COLS = [
         "Interval Start",
@@ -229,12 +247,14 @@ class TestSPP(BaseTestISO):
         with pytest.raises(NotSupported):
             super().test_get_fuel_mix_historical(time_column="Interval Start")
 
+    @pytest.mark.usefixtures("reuse_fuel_mix_files")
     def test_get_fuel_mix_date_or_start(self):
         with api_vcr.use_cassette("test_get_fuel_mix_date_or_start.yaml"):
             super().test_get_fuel_mix_date_or_start()
 
     # SPP writes the 365-day files once a day, at 5pm Central, so they hold nothing
     # for the current day before then.
+    @pytest.mark.usefixtures("reuse_fuel_mix_files")
     def test_get_fuel_mix_historical_with_date_range(self):
         with (
             self.travel_to_yesterday(hours=12),
@@ -244,6 +264,7 @@ class TestSPP(BaseTestISO):
                 time_column="Interval Start",
             )
 
+    @pytest.mark.usefixtures("reuse_fuel_mix_files")
     def test_get_fuel_mix_range_two_days_with_day_start_endpoint(self):
         with api_vcr.use_cassette(
             "test_get_fuel_mix_range_two_days_with_day_start_endpoint.yaml",
@@ -252,6 +273,7 @@ class TestSPP(BaseTestISO):
                 time_column="Interval Start",
             )
 
+    @pytest.mark.usefixtures("reuse_fuel_mix_files")
     def test_get_fuel_mix_start_end_same_day(self):
         with api_vcr.use_cassette(
             "test_get_fuel_mix_start_end_same_day.yaml",
@@ -273,6 +295,7 @@ class TestSPP(BaseTestISO):
         assert fm["Interval Start"].iloc[0].tz.zone == self.iso.default_timezone
         assert "BAA" not in fm.columns
 
+    @pytest.mark.usefixtures("reuse_fuel_mix_files")
     def test_get_fuel_mix_today(self):
         with (
             self.travel_to_yesterday(hours=12),
@@ -307,6 +330,7 @@ class TestSPP(BaseTestISO):
         with pytest.raises(NotSupported):
             self.iso.get_fuel_mix(date=old_date)
 
+    @pytest.mark.usefixtures("reuse_fuel_mix_files")
     def test_get_fuel_mix_historical_recent(self):
         yesterday = pd.Timestamp.now(
             tz=self.iso.default_timezone,
@@ -338,6 +362,7 @@ class TestSPP(BaseTestISO):
         assert fm["Interval Start"].iloc[0].tz.zone == self.iso.default_timezone
         assert set(fm["BAA"].unique()) == {"SPP", "SWPW"}
 
+    @pytest.mark.usefixtures("reuse_fuel_mix_files")
     def test_get_fuel_mix_by_baa_today(self):
         with (
             self.travel_to_yesterday(hours=12),
@@ -353,6 +378,7 @@ class TestSPP(BaseTestISO):
         )
         assert set(fm["BAA"].unique()) == {"SPP", "SWPW"}
 
+    @pytest.mark.usefixtures("reuse_fuel_mix_files")
     def test_get_fuel_mix_by_baa_historical_recent(self):
         yesterday = pd.Timestamp.now(
             tz=self.iso.default_timezone,
