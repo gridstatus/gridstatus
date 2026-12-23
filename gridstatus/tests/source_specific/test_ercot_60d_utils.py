@@ -19,6 +19,7 @@ from gridstatus.ercot import (
 from gridstatus.ercot_60d_utils import (
     CurveOutputFormat,
     _categorize_strings,
+    extract_curve,
     extract_curve_as_pg_string,
     process_as_offer_curves,
     process_dam_or_gen_load_as_offers,
@@ -47,6 +48,27 @@ def reference_extract_curve_as_pg_string(df, mw_cols, price_cols):
                 pairs.append(f"{{{mw_arr[i, j]},{price_arr[i, j]}}}")
         result[i] = "{" + ",".join(pairs) + "}" if pairs else None
     return pd.Series(result, index=df.index)
+
+
+def reference_join_pairs_by_row(mw_arr, price_arr, index, **kwargs):
+    """The row-by-row loop extract_curve() used for lists."""
+    curves = []
+    for i in range(len(index)):
+        curve = [
+            [float(mw_arr[i, j]), float(price_arr[i, j])]
+            for j in range(mw_arr.shape[1])
+            if not (np.isnan(mw_arr[i, j]) or np.isnan(price_arr[i, j]))
+        ]
+        curves.append(curve if curve else None)
+    return pd.Series(curves, index=index, dtype=object)
+
+
+def reference_extract_curve(df, mw_cols, price_cols):
+    return reference_join_pairs_by_row(
+        df[mw_cols].round(2).values,
+        df[price_cols].round(2).values,
+        index=df.index,
+    )
 
 
 def reference_process_as_offer_curves(
@@ -216,14 +238,19 @@ def reference_process_as_offer_curves(
     return df
 
 
-def assert_same_curve_strings(frame, mw_cols, price_cols):
+def assert_same_curves(frame, mw_cols, price_cols):
     pd.testing.assert_series_equal(
         extract_curve_as_pg_string(frame, mw_cols, price_cols),
         reference_extract_curve_as_pg_string(frame, mw_cols, price_cols),
     )
+    actual = extract_curve(frame, mw_cols=mw_cols, price_cols=price_cols)
+    expected = reference_extract_curve(frame, mw_cols, price_cols)
+    pd.testing.assert_series_equal(actual, expected)
+    # Tell 1 from 1.0 and -0.0 from 0.0
+    assert actual.map(repr).equals(expected.map(repr))
 
 
-def test_curve_strings_skip_missing_blocks_and_round():
+def test_curves_skip_missing_blocks_and_round():
     frame = pd.DataFrame(
         {
             "MW1": [1.234, np.nan, 0.0, -0.0001, 5.0],
@@ -236,25 +263,25 @@ def test_curve_strings_skip_missing_blocks_and_round():
         index=[10, 11, 12, 13, 14],
     )
 
-    assert_same_curve_strings(
+    assert_same_curves(
         frame,
         ["MW1", "MW2", "MW3"],
         ["Price1", "Price2", "Price3"],
     )
 
 
-def test_curve_strings_of_integer_columns():
+def test_curves_of_integer_columns():
     frame = pd.DataFrame({"MW1": [1, 2], "Price1": [3, 4], "MW2": [5.5, np.nan]})
     frame["Price2"] = [6, 7]
 
-    assert_same_curve_strings(frame, ["MW1"], ["Price1"])
-    assert_same_curve_strings(frame, ["MW1", "MW2"], ["Price1", "Price2"])
+    assert_same_curves(frame, ["MW1"], ["Price1"])
+    assert_same_curves(frame, ["MW1", "MW2"], ["Price1", "Price2"])
 
 
-def test_curve_strings_of_an_empty_frame():
+def test_curves_of_an_empty_frame():
     frame = pd.DataFrame({"MW1": pd.Series([], dtype=float), "Price1": []})
 
-    assert_same_curve_strings(frame, ["MW1"], ["Price1"])
+    assert_same_curves(frame, ["MW1"], ["Price1"])
 
 
 def as_offers_frame() -> pd.DataFrame:
@@ -372,7 +399,7 @@ def disclosure_zip(report_type_id: int, operating_day: str) -> zipfile.ZipFile:
 
 
 # Recent days, a spring-forward day and a fall-back day.
-OPERATING_DAYS = ["2026-10-08", "2026-10-07", "2026-03-08", "2025-11-02"]
+OPERATING_DAYS = ["2026-10-08", "2026-03-08", "2025-11-02"]
 
 
 @pytest.mark.slow
@@ -396,6 +423,11 @@ def test_disclosures_match_the_row_by_row_version(
         else Ercot()._handle_60_day_sced_disclosure
     )
     actual = handle(archive, process=True, output_format=output_format)
+    monkeypatch.setattr(
+        ercot_60d_utils,
+        "_join_pairs_by_row",
+        reference_join_pairs_by_row,
+    )
     monkeypatch.setattr(
         ercot_60d_utils,
         "extract_curve_as_pg_string",

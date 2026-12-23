@@ -1,4 +1,5 @@
 import argparse
+import io
 import json
 import os
 import random
@@ -302,6 +303,11 @@ class ErcotAPI:
             data=payload,
             timeout=REQUEST_TIMEOUT,
         )
+        # Only the status goes in the error, since the body can hold credentials
+        error_message = f"Failed to obtain token (HTTP {response.status_code})"
+        if response.status_code != status_codes.codes.OK:
+            raise Exception(error_message)
+
         response_data = response.json()
 
         if "id_token" in response_data:
@@ -309,7 +315,7 @@ class ErcotAPI:
             self.token_expiry = time.time() + TOKEN_EXPIRATION_SECONDS
 
         else:
-            raise Exception("Failed to obtain token")
+            raise Exception(error_message)
 
     def refresh_token_if_needed(self):
         if not self.token or time.time() >= self.token_expiry:
@@ -388,8 +394,9 @@ class ErcotAPI:
                     f" {url} with params {api_params}",
                 )
 
-            if wait is None:
-                wait = delay
+            # Retry-After can say 1 second while a longer limit still applies, so
+            # never wait less than the backoff delay
+            wait = max(wait or 0, delay)
             logger.warning(
                 f"Warn: {reason}: waiting {wait} seconds before retry"
                 f" {retries}/{self.max_retries}"
@@ -397,6 +404,9 @@ class ErcotAPI:
             )
             time.sleep(wait + random.uniform(0, wait * 0.1))
             delay *= 2
+
+    def _download_zip(self, url: str) -> ZipFile:
+        return ZipFile(io.BytesIO(self.make_api_call(url, parse_json=False)))
 
     def get_public_reports(self):
         # General information about the public reports
@@ -1248,9 +1258,8 @@ class ErcotAPI:
 
         dfs = [
             self.ercot._handle_as_reports_file(
-                url,
+                self._download_zip(url),
                 verbose=verbose,
-                headers=self.headers(),
             )
             for url in urls
         ]
@@ -1302,9 +1311,8 @@ class ErcotAPI:
 
         dfs = [
             self.ercot._handle_as_reports_dam_file(
-                url,
+                self._download_zip(url),
                 verbose=verbose,
-                headers=self.headers(),
             )
             for url in urls
         ]
@@ -1359,9 +1367,8 @@ class ErcotAPI:
 
         dfs = [
             self.ercot._handle_as_reports_sced_file(
-                url,
+                self._download_zip(url),
                 verbose=verbose,
-                headers=self.headers(),
             )
             for url in urls
         ]
@@ -2440,7 +2447,8 @@ class ErcotAPI:
 
         meta = response["_meta"]
         total_pages = meta["totalPages"]
-        archives = response["archives"]
+        # A listing with no documents has no "archives" key
+        archives = response.get("archives", [])
 
         with self._create_progress_bar(
             total_pages,

@@ -2,7 +2,9 @@ import datetime
 import io
 import time
 import warnings
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from enum import Enum
 from typing import BinaryIO, Literal
@@ -537,6 +539,27 @@ def parse_timestamp_from_friendly_name(friendly_name: str) -> pd.Timestamp:
     except:  # noqa
         raise
     return timestamp
+
+
+# The session read_doc downloads with while share_document_session is open. A context
+# variable instead of an argument, so subclasses that override read_doc still see
+# whether the caller chose a session.
+_shared_document_session: ContextVar[requests.Session | None] = ContextVar(
+    "shared_document_session",
+    default=None,
+)
+
+
+@contextmanager
+def share_document_session() -> Iterator[None]:
+    """Download every document read inside the block over one connection, which is
+    several times faster than opening one per document."""
+    with requests.Session() as session:
+        token = _shared_document_session.set(session)
+        try:
+            yield
+        finally:
+            _shared_document_session.reset(token)
 
 
 class Ercot(ISOBase):
@@ -4944,16 +4967,16 @@ class Ercot(ISOBase):
             verbose=verbose,
         )
 
-        return self._handle_as_reports_file(doc.url, verbose=verbose)
+        return self._handle_as_reports_file(
+            utils.get_zip_folder(doc.url, verbose=verbose),
+            verbose=verbose,
+        )
 
     def _handle_as_reports_file(
         self,
-        file_path: str,
+        z: ZipFile,
         verbose: bool = False,
-        **kwargs,
     ) -> pd.DataFrame:
-        z = utils.get_zip_folder(file_path, verbose=verbose, **kwargs)
-
         # extract the date from the file name
         date_str = z.namelist()[0][-13:-4]
 
@@ -5120,19 +5143,19 @@ class Ercot(ISOBase):
             verbose=verbose,
         )
 
-        return self._handle_as_reports_dam_file(doc.url, verbose=verbose)
+        return self._handle_as_reports_dam_file(
+            utils.get_zip_folder(doc.url, verbose=verbose),
+            verbose=verbose,
+        )
 
     def _handle_as_reports_dam_file(
         self,
-        file_path: str,
+        z: ZipFile,
         verbose: bool = False,
-        **kwargs,
     ) -> pd.DataFrame:
         """Parse DAM AS reports into long format with columns:
         interval_start, interval_end, as_type, cleared, self_arranged, offer_curve
         """
-        z = utils.get_zip_folder(file_path, verbose=verbose, **kwargs)
-
         # extract the date from the file name
         date_str = z.namelist()[0][-13:-4]
 
@@ -5276,13 +5299,15 @@ class Ercot(ISOBase):
             verbose=verbose,
         )
 
-        return self._handle_as_reports_sced_file(doc.url, verbose=verbose)
+        return self._handle_as_reports_sced_file(
+            utils.get_zip_folder(doc.url, verbose=verbose),
+            verbose=verbose,
+        )
 
     def _handle_as_reports_sced_file(
         self,
-        file_path: str,
+        z: ZipFile,
         verbose: bool = False,
-        **kwargs,
     ) -> pd.DataFrame:
         """Parse SCED AS reports with columns:
         sced_timestamp, as_type, offer_curve (list of [MW, Price] pairs)
@@ -5290,8 +5315,6 @@ class Ercot(ISOBase):
         Based on primary key: sced_timestamp, as_type, mw_offered
         But output format uses offer_curve column containing list of pairs
         """
-        z = utils.get_zip_folder(file_path, verbose=verbose, **kwargs)
-
         all_dfs = []
 
         for file_name in z.namelist():
@@ -5739,27 +5762,19 @@ class Ercot(ISOBase):
         docs: list[Document],
         verbose: bool = False,
     ) -> pd.DataFrame:
-        all_dfs = []
-        for doc in tqdm.tqdm(
+        df = self.read_docs(
             docs,
-            desc="Reading SCED System Lambda files",
-            disable=not verbose,
-        ):
-            logger.info(f"Reading {doc.url}")
-            df = pd.read_csv(doc.url, compression="zip")
-            all_dfs.append(df)
-
-        if len(all_dfs) == 0:
-            df = pd.DataFrame(
+            parse=False,
+            empty_df=pd.DataFrame(
                 columns=[
                     "SCEDTimeStamp",
                     "RepeatedHourFlag",
                     "SystemLambda",
                     "UncappedSystemLambda",
                 ],
-            )
-        else:
-            df = pd.concat(all_dfs)
+            ),
+            verbose=verbose,
+        )
 
         return self._handle_sced_system_lambda_df(df, verbose=verbose)
 
@@ -6732,9 +6747,12 @@ class Ercot(ISOBase):
         columns to the legacy names before concatenating. See
         PRICE_CORRECTION_CAPPED_TO_LEGACY_COLUMNS."""
         frames = []
-        for doc in tqdm.tqdm(docs, desc="Reading files", disable=not verbose):
-            df = self.read_doc(doc, parse=False, verbose=verbose)
-            frames.append(df.rename(columns=PRICE_CORRECTION_CAPPED_TO_LEGACY_COLUMNS))
+        with share_document_session():
+            for doc in tqdm.tqdm(docs, desc="Reading files", disable=not verbose):
+                df = self.read_doc(doc, parse=False, verbose=verbose)
+                frames.append(
+                    df.rename(columns=PRICE_CORRECTION_CAPPED_TO_LEGACY_COLUMNS),
+                )
 
         return pd.concat(frames).reset_index(drop=True)
 
@@ -7043,9 +7061,11 @@ class Ercot(ISOBase):
                 verbose=verbose,
             )
 
-        all_df = [
-            self._handle_system_wide_actual_load(doc, verbose=verbose) for doc in docs
-        ]
+        with share_document_session():
+            all_df = [
+                self._handle_system_wide_actual_load(doc, verbose=verbose)
+                for doc in docs
+            ]
 
         return pd.concat(all_df).sort_values("Interval Start")
 
@@ -7466,12 +7486,8 @@ class Ercot(ISOBase):
                 verbose=verbose,
             )
 
-        all_df = []
-        for doc in docs:
-            df = handle_doc(doc, verbose=verbose)
-            all_df.append(df)
-
-        df = pd.concat(all_df)
+        with share_document_session():
+            df = pd.concat([handle_doc(doc, verbose=verbose) for doc in docs])
 
         df = df.sort_values("Publish Time")
 
@@ -7695,11 +7711,13 @@ class Ercot(ISOBase):
     ) -> pd.DataFrame:
         logger.debug(f"Reading {doc.url}")
 
+        session = session or _shared_document_session.get()
         if request_kwargs or session:
             requester = session or requests
-            response = requester.get(doc.url, **(request_kwargs or {})).content
+            response = requester.get(doc.url, **(request_kwargs or {}))
+            response.raise_for_status()
             df = pd.read_csv(
-                io.BytesIO(response),
+                io.BytesIO(response.content),
                 compression="zip",
                 **(read_csv_kwargs or {}),
             )
@@ -7723,16 +7741,17 @@ class Ercot(ISOBase):
             return empty_df
 
         dfs = []
-        for doc in tqdm.tqdm(docs, desc="Reading files", disable=not verbose):
-            dfs.append(
-                self.read_doc(
-                    doc,
-                    parse=parse,
-                    verbose=verbose,
-                    request_kwargs=request_kwargs,
-                    session=session,
-                ),
-            )
+        with share_document_session():
+            for doc in tqdm.tqdm(docs, desc="Reading files", disable=not verbose):
+                dfs.append(
+                    self.read_doc(
+                        doc,
+                        parse=parse,
+                        verbose=verbose,
+                        request_kwargs=request_kwargs,
+                        session=session,
+                    ),
+                )
         return pd.concat(dfs).reset_index(drop=True)
 
     def ambiguous_based_on_dstflag(self, df: pd.DataFrame) -> pd.Series:
@@ -8822,14 +8841,15 @@ class Ercot(ISOBase):
         )
 
         # Add the publish time to deal with duplicates downstream
-        df = pd.concat(
-            [
-                self.read_doc(doc, parse=False, verbose=verbose).assign(
-                    **{"Publish Time": doc.publish_date},
-                )
-                for doc in docs
-            ],
-        )
+        with share_document_session():
+            df = pd.concat(
+                [
+                    self.read_doc(doc, parse=False, verbose=verbose).assign(
+                        **{"Publish Time": doc.publish_date},
+                    )
+                    for doc in docs
+                ],
+            )
 
         return self._handle_as_total_capability(df)
 

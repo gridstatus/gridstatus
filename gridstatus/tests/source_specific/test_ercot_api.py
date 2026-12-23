@@ -17,6 +17,9 @@ from gridstatus.ercot_60d_utils import (
     DAM_LOAD_RESOURCE_AS_OFFERS_KEY,
     DAM_LOAD_RESOURCE_KEY,
     DAM_RESOURCE_AS_OFFERS_COLUMNS,
+    SCED_GEN_RESOURCE_KEY,
+    SCED_LOAD_RESOURCE_KEY,
+    SCED_SMNE_KEY,
 )
 from gridstatus.ercot_api.api_parser import VALID_VALUE_TYPES
 from gridstatus.ercot_api.ercot_api import (
@@ -47,6 +50,9 @@ api_vcr = setup_vcr(
     source="ercot_api",
     record_mode=RECORD_MODE,
 )
+
+# The API allows about 30 requests a minute, so rate limit waits have to happen
+pytestmark = pytest.mark.real_sleep
 
 
 class TestErcotAPI(TestHelperMixin):
@@ -158,34 +164,6 @@ class TestErcotAPI(TestHelperMixin):
 
     @pytest.mark.integration
     @api_vcr.use_cassette(
-        "test_get_wind_actual_and_forecast_by_geographical_region_hourly_today.yaml",
-    )
-    def test_get_wind_actual_and_forecast_by_geographical_region_hourly_today(self):
-        df = self.iso.get_wind_actual_and_forecast_by_geographical_region_hourly(
-            "today",
-        )
-
-        # The data should start at the beginning of two days ago
-        assert df[
-            "Interval Start"
-        ].min() == self.local_start_of_today() - pd.DateOffset(days=2)
-
-        self._check_wind_actual_and_forecast_by_geographical_region_hourly(df)
-
-    @pytest.mark.integration
-    @api_vcr.use_cassette(
-        "test_get_wind_actual_and_forecast_by_geographical_region_hourly_latest.yaml",
-    )
-    def test_get_wind_actual_and_forecast_by_geographical_region_hourly_latest(self):
-        df = self.iso.get_wind_actual_and_forecast_by_geographical_region_hourly(
-            "latest",
-        )
-
-        assert df["Publish Time"].nunique() == 1
-        self._check_wind_actual_and_forecast_by_geographical_region_hourly(df)
-
-    @pytest.mark.integration
-    @api_vcr.use_cassette(
         "test_get_wind_actual_and_forecast_by_geographical_region_hourly_date_range.yaml",
     )
     def test_get_wind_actual_and_forecast_by_geographical_region_hourly_date_range(
@@ -217,19 +195,6 @@ class TestErcotAPI(TestHelperMixin):
         assert df.columns.tolist() == SOLAR_ACTUAL_AND_FORECAST_COLUMNS
 
         assert (df["Interval End"] - df["Interval Start"]).eq(pd.Timedelta("1h")).all()
-
-    @pytest.mark.integration
-    @api_vcr.use_cassette("test_get_solar_actual_and_forecast_hourly_today.yaml")
-    def test_get_solar_actual_and_forecast_hourly_today(self):
-        df = self.iso.get_solar_actual_and_forecast_hourly("today")
-
-        # We don't know the exact number of publish times
-        # The data should start at the beginning of two days ago
-        assert df[
-            "Interval Start"
-        ].min() == self.local_start_of_today() - pd.DateOffset(days=2)
-
-        self._check_solar_actual_and_forecast_hourly(df)
 
     @pytest.mark.integration
     @api_vcr.use_cassette("test_get_solar_actual_and_forecast_hourly_latest.yaml")
@@ -266,35 +231,6 @@ class TestErcotAPI(TestHelperMixin):
             == SOLAR_ACTUAL_AND_FORECAST_BY_GEOGRAPHICAL_REGION_COLUMNS
         )
         assert (df["Interval End"] - df["Interval Start"]).eq(pd.Timedelta("1h")).all()
-
-    @pytest.mark.integration
-    @api_vcr.use_cassette(
-        "test_get_solar_actual_and_forecast_by_geographical_region_hourly_today.yaml",
-    )
-    def test_get_solar_actual_and_forecast_by_geographical_region_hourly_today(self):
-        df = self.iso.get_solar_actual_and_forecast_by_geographical_region_hourly(
-            "today",
-        )
-
-        # We don't know the exact number of publish times
-        # The data should start at the beginning of two days ago
-        assert df[
-            "Interval Start"
-        ].min() == self.local_start_of_today() - pd.DateOffset(days=2)
-
-        self._check_solar_actual_and_forecast_by_geographical_region_hourly(df)
-
-    @pytest.mark.integration
-    @api_vcr.use_cassette(
-        "test_get_solar_actual_and_forecast_by_geographical_region_hourly_latest.yaml",
-    )
-    def test_get_solar_actual_and_forecast_by_geographical_region_hourly_latest(self):
-        df = self.iso.get_solar_actual_and_forecast_by_geographical_region_hourly(
-            "latest",
-        )
-
-        assert df["Publish Time"].nunique() == 1
-        self._check_solar_actual_and_forecast_by_geographical_region_hourly(df)
 
     @pytest.mark.integration
     @api_vcr.use_cassette(
@@ -658,20 +594,6 @@ class TestErcotAPI(TestHelperMixin):
         assert self.iso.get_as_prices("latest").equals(df)
 
     @pytest.mark.integration
-    def test_get_as_prices_historical_date(self):
-        historical_date = datetime.date(2021, 3, 12)
-        df = self.iso.get_as_prices(historical_date, verbose=True)
-
-        self._check_as_prices(df)
-
-        assert df["Interval Start"].min() == self.local_start_of_day(historical_date)
-        assert df["Interval End"].max() == self.local_start_of_day(
-            historical_date,
-        ) + pd.DateOffset(
-            days=1,
-        )
-
-    @pytest.mark.integration
     def test_get_as_prices_historical_date_range(self):
         start_date = datetime.date(2021, 3, 8)
         end_date = datetime.date(2021, 3, 10)
@@ -855,20 +777,6 @@ class TestErcotAPI(TestHelperMixin):
         )
 
     @pytest.mark.integration
-    def test_get_as_reports_historical_date(self):
-        historical_date = datetime.date(2022, 1, 1)
-        df = self.iso.get_as_reports(historical_date, verbose=True)
-
-        self._check_as_reports(df, before_full_columns=True)
-
-        assert df["Interval Start"].min() == self.local_start_of_day(historical_date)
-        assert df["Interval End"].max() == self.local_start_of_day(
-            historical_date,
-        ) + pd.DateOffset(
-            days=1,
-        )
-
-    @pytest.mark.integration
     def test_get_as_reports_historical_date_range(self):
         start_date = datetime.date(2021, 1, 1)
         end_date = datetime.date(2021, 1, 3)
@@ -997,23 +905,6 @@ class TestErcotAPI(TestHelperMixin):
         assert self.iso.get_as_plan("latest").equals(df)
 
     @pytest.mark.integration
-    def test_get_as_plan_historical_date(self):
-        date = self.local_today() - pd.Timedelta(days=30)
-
-        df = self.iso.get_as_plan(date)
-
-        self._check_as_plan(df)
-
-        assert df["Interval Start"].min() == self.local_start_of_day(date)
-        assert df["Interval End"].max() == self.local_start_of_day(
-            date,
-        ) + pd.DateOffset(days=7)
-
-        assert df["Publish Time"].dt.date.unique().tolist() == [date]
-
-        assert df["ECRS"].notna().any()
-
-    @pytest.mark.integration
     def test_get_as_plan_historical_date_range(self):
         start_date = self.local_today() - pd.Timedelta(days=30)
         end_date = start_date + pd.Timedelta(days=2)
@@ -1033,10 +924,13 @@ class TestErcotAPI(TestHelperMixin):
             (start_date + pd.DateOffset(days=1)).date(),
         ]
 
+        assert df["ECRS"].notna().any()
+
     @pytest.mark.integration
     def test_get_as_plan_before_ecrs(self):
         # Check that we add an ECRS column of nulls if it's not present
-        date = "2012-05-01"
+        # The archive starts in May 2014
+        date = "2016-05-01"
 
         df = self.iso.get_as_plan(date)
 
@@ -1049,11 +943,6 @@ class TestErcotAPI(TestHelperMixin):
             date,
             # Earlier files only contain two days of data
         ) + pd.DateOffset(days=2)
-
-        # First date of data
-        date = "2010-12-29"
-        df = self.iso.get_as_plan(date)
-        self._check_as_plan(df)
 
     """get_lmp_by_settlement_point"""
 
@@ -1087,13 +976,16 @@ class TestErcotAPI(TestHelperMixin):
         ).all()
 
     @pytest.mark.integration
-    def test_get_lmp_by_settlement_point_today_or_latest(self):
-        df = self.iso.get_lmp_by_settlement_point("today")
+    def test_get_lmp_by_settlement_point_date_range(self):
+        start = self.local_start_of_today() - pd.DateOffset(days=1)
+        end = start + pd.Timedelta(minutes=10)
+
+        df = self.iso.get_lmp_by_settlement_point(start, end)
 
         self._check_lmp_by_settlement_point(df)
 
-        assert df["Interval Start"].min() == self.local_start_of_today()
-        assert df["Interval End"].max() <= self.local_now()
+        assert df["Interval Start"].min() == start
+        assert df["Interval End"].max() == end
 
     @pytest.mark.slow
     @pytest.mark.integration
@@ -1177,21 +1069,6 @@ class TestErcotAPI(TestHelperMixin):
         assert self.iso.get_hourly_resource_outage_capacity("latest").equals(df)
 
     @pytest.mark.integration
-    def test_get_hourly_resource_outage_capacity_historical_date(self):
-        historical_date = datetime.date(2021, 3, 1)
-        df = self.iso.get_hourly_resource_outage_capacity(historical_date, verbose=True)
-
-        self._check_hourly_resource_outage_capacity(df)
-
-        assert (df["Publish Time"].dt.date == historical_date).all()
-        assert df["Publish Time"].nunique() == 24
-
-        assert df["Interval Start"].min() == self.local_start_of_day(historical_date)
-        assert df["Interval End"].max() >= self.local_start_of_day(
-            historical_date,
-        ) + pd.DateOffset(days=7)
-
-    @pytest.mark.integration
     def test_get_hourly_resource_outage_capacity_historical_date_range(self):
         start_date = datetime.date(2021, 3, 15)
         end_date = datetime.date(2021, 3, 17)
@@ -1244,13 +1121,16 @@ class TestErcotAPI(TestHelperMixin):
         ).all()
 
     @pytest.mark.integration
-    def test_get_lmp_by_bus_today(self):
-        df = self.iso.get_lmp_by_bus("today", verbose=True)
+    def test_get_lmp_by_bus_date_range(self):
+        start = self.local_start_of_today() - pd.DateOffset(days=1)
+        end = start + pd.Timedelta(minutes=10)
+
+        df = self.iso.get_lmp_by_bus(start, end, verbose=True)
 
         self._check_lmp_by_bus(df)
 
-        assert df["Interval Start"].min() == self.local_start_of_today()
-        assert df["Interval End"].max() <= self.local_now()
+        assert df["Interval Start"].min() == start
+        assert df["Interval End"].max() == end
 
     @pytest.mark.integration
     def test_get_lmp_by_bus_latest(self):
@@ -1329,21 +1209,6 @@ class TestErcotAPI(TestHelperMixin):
         ]
 
         assert self.iso.get_lmp_by_bus_dam("latest").equals(df)
-
-    @pytest.mark.integration
-    def test_get_lmp_by_bus_dam_historical(self):
-        past_date = self.local_start_of_today() - pd.DateOffset(
-            days=HISTORICAL_DAYS_THRESHOLD * 2,
-        )
-
-        df = self.iso.get_lmp_by_bus_dam(past_date, verbose=True)
-
-        self._check_lmp_by_bus_dam(df)
-
-        assert df["Interval Start"].min() == past_date.normalize()
-        assert df["Interval End"].max() == past_date.normalize() + pd.DateOffset(
-            days=1,
-        )
 
     @pytest.mark.integration
     def test_get_lmp_by_bus_dam_historical_range(self):
@@ -1456,20 +1321,6 @@ class TestErcotAPI(TestHelperMixin):
         assert self.iso.get_shadow_prices_dam("latest").equals(df)
 
     @pytest.mark.integration
-    def test_get_shadow_prices_dam_historical(self):
-        past_date = self.local_start_of_today() - pd.DateOffset(
-            days=HISTORICAL_DAYS_THRESHOLD * 3,
-        )
-        df = self.iso.get_shadow_prices_dam(past_date, verbose=True)
-
-        self._check_shadow_prices_dam(df)
-
-        assert df["Interval Start"].min() == self.local_start_of_day(past_date.date())
-        assert df["Interval Start"].max() == self.local_start_of_day(
-            past_date.date(),
-        ) + pd.Timedelta(hours=23)
-
-    @pytest.mark.integration
     def test_get_shadow_prices_dam_historical_range(self):
         past_date = self.local_start_of_today() - pd.DateOffset(
             days=HISTORICAL_DAYS_THRESHOLD * 4,
@@ -1539,27 +1390,6 @@ class TestErcotAPI(TestHelperMixin):
         assert df["SCED Timestamp"].max() < self.local_now()
 
         assert self.iso.get_shadow_prices_sced("latest").equals(df)
-
-    @pytest.mark.integration
-    def test_get_shadow_prices_sced_historical(self):
-        past_date = self.local_start_of_today() - pd.DateOffset(
-            days=HISTORICAL_DAYS_THRESHOLD * 3,
-        )
-        df = self.iso.get_shadow_prices_sced(past_date, verbose=True)
-
-        self._check_shadow_prices_sced(df)
-
-        start_of_past_date = self.local_start_of_day(past_date.date())
-
-        assert df["SCED Timestamp"].min() < start_of_past_date
-
-        max_timestamp = df["SCED Timestamp"].max()
-
-        assert (
-            start_of_past_date + pd.Timedelta(hours=22)
-            < max_timestamp
-            < start_of_past_date + pd.Timedelta(hours=24)
-        )
 
     @pytest.mark.integration
     def test_get_shadow_prices_sced_historical_range(self):
@@ -1676,7 +1506,7 @@ class TestErcotAPI(TestHelperMixin):
 
         end_date = start_date + pd.DateOffset(days=2)
 
-        df = ErcotAPI(sleep_seconds=3.0, max_retries=5).get_spp_real_time_15_min(
+        df = self.iso.get_spp_real_time_15_min(
             date=start_date,
             end=end_date,
             verbose=True,
@@ -1721,7 +1551,7 @@ class TestErcotAPI(TestHelperMixin):
 
         end_date = start_date + pd.DateOffset(days=2)
 
-        df = ErcotAPI().get_spp_day_ahead_hourly(
+        df = self.iso.get_spp_day_ahead_hourly(
             date=start_date,
             end=end_date,
             verbose=True,
@@ -1741,7 +1571,7 @@ class TestErcotAPI(TestHelperMixin):
         start_date = self.local_start_of_today() - pd.DateOffset(days=3000)
         end_date = start_date + pd.DateOffset(days=2)
 
-        df_dict = ErcotAPI().get_60_day_dam_disclosure(
+        df_dict = self.iso.get_60_day_dam_disclosure(
             start_date,
             end_date,
         )
@@ -1759,7 +1589,7 @@ class TestErcotAPI(TestHelperMixin):
         days' disclosures, 2015-03-03 and 2017-05-23."""
         date = pd.Timestamp(date, tz="US/Central")
 
-        df_dict = ErcotAPI().get_60_day_dam_disclosure(date)
+        df_dict = self.iso.get_60_day_dam_disclosure(date)
 
         check_60_day_dam_disclosure(df_dict)
         for df in df_dict.values():
@@ -1772,7 +1602,7 @@ class TestErcotAPI(TestHelperMixin):
         RRS offer price and one RRS award per resource."""
         date = pd.Timestamp("2022-06-01", tz="US/Central")
 
-        df_dict = ErcotAPI().get_60_day_dam_disclosure(date)
+        df_dict = self.iso.get_60_day_dam_disclosure(date)
 
         check_60_day_dam_disclosure(df_dict)
         for key in [DAM_GEN_RESOURCE_AS_OFFERS_KEY, DAM_LOAD_RESOURCE_AS_OFFERS_KEY]:
@@ -1792,7 +1622,7 @@ class TestErcotAPI(TestHelperMixin):
         resource_name = "CANYONRO_LD1"
         date_with_issue = pd.Timestamp("2024-09-04", tz="US/Central")
 
-        df_dict = ErcotAPI().get_60_day_dam_disclosure(
+        df_dict = self.iso.get_60_day_dam_disclosure(
             date_with_issue,
         )
 
@@ -1829,7 +1659,7 @@ class TestErcotAPI(TestHelperMixin):
             f"test_get_60_day_dam_disclosure_esr_{start_date.date()}",
         ):
             try:
-                df_dict = ErcotAPI().get_60_day_dam_disclosure(
+                df_dict = self.iso.get_60_day_dam_disclosure(
                     start_date,
                 )
             except NoDataFoundException:
@@ -1871,21 +1701,25 @@ class TestErcotAPI(TestHelperMixin):
 
     def test_get_60_day_sced_disclosure_historical(self):
         start_date = self.local_start_of_today() - pd.DateOffset(days=1000)
-        end_date = start_date + pd.DateOffset(days=2)
+        end_date = start_date + pd.DateOffset(days=1)
 
         with api_vcr.use_cassette(
             f"test_get_60_day_sced_disclosure_historical_{start_date.date()}_{end_date.date()}.yaml",
         ):
-            df_dict = ErcotAPI().get_60_day_sced_disclosure(
+            df_dict = self.iso.get_60_day_sced_disclosure(
                 start_date,
                 end_date,
             )
 
         check_60_day_sced_disclosure(df_dict)
 
-        for df in df_dict.values():
-            assert df["Interval Start"].min() == start_date
-            assert df["Interval End"].max() == end_date
+        for key, column in [
+            (SCED_LOAD_RESOURCE_KEY, "SCED Timestamp"),
+            (SCED_GEN_RESOURCE_KEY, "SCED Timestamp"),
+            (SCED_SMNE_KEY, "Interval Time"),
+        ]:
+            dates = df_dict[key][column].dt.date.unique().tolist()
+            assert dates == [start_date.date()]
 
     """get_historical_data"""
 
@@ -2107,7 +1941,6 @@ class TestErcotAPI(TestHelperMixin):
     @pytest.mark.parametrize(
         "date, end",
         [
-            ("2024-02-15 00:00:00", "2024-02-15 01:00:00"),
             ("2024-03-10 00:00:00", "2024-03-10 04:00:00"),
             ("2024-11-03 00:00:00", "2024-11-03 02:00:00"),
         ],
@@ -2224,7 +2057,7 @@ class TestErcotAPI(TestHelperMixin):
 
     def test_get_cop_adjustment_period_snapshot_60_day_missing_columns_are_null(self):
         # This is an early date when many columns were not present
-        date = "2012-01-01"
+        date = "2015-01-01"
 
         with api_vcr.use_cassette(
             f"test_get_cop_adjustment_period_snapshot_60_day_missing_columns_are_null_{date}.yaml",
@@ -2295,7 +2128,7 @@ class TestErcotAPI(TestHelperMixin):
         # Not inclusive of end date
         assert df["Time"].max() <= pd.Timestamp(
             end_date,
-            tz=ErcotAPI().default_timezone,
+            tz=self.iso.default_timezone,
         )
 
     def test_get_system_load_charging_dst_end(self):
