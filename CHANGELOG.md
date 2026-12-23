@@ -95,6 +95,7 @@
 
 #### All ISOs
 * Methods that split requests by hour or 5 minutes return the whole day for `"today"` on DST days. The range was 24 hours, so it stopped at 23:00 on the 25 hour fall-back day and ran into the next day on the 23 hour spring-forward day.
+* `NYISO.get_generation_outages_forecast`, `NYISO.get_btm_installed_capacity`, `PJM.get_projected_peak_tie_flow`, `ISONEAPI.get_capacity_forecast_7_day` and `AESO.get_daily_average_pool_price` end each daily interval at the next local midnight. On DST change days `Interval End` was 01:00 or 23:00. [#1046](https://github.com/gridstatus/gridstatus/pull/1046)
 
 ## v0.37.0 - October 22, 2026
 
