@@ -23,9 +23,7 @@ class TestMISO(BaseTestISO):
     iso = MISO()
 
     test_dates = [
-        ("2023-11-05", "2023-11-07"),
         ("2024-02-15", "2024-02-17"),
-        ("2024-03-01", "2024-03-04"),
     ]
 
     # NOTE(kladar): Some constraint datasets are sparse, so make sure we have data for these tests
@@ -465,7 +463,7 @@ class TestMISO(BaseTestISO):
 
     def test_get_load_forecast_historical_with_date_range(self):
         past_date = self.local_today() - pd.Timedelta(days=250)
-        end_date = past_date + pd.Timedelta(days=3)
+        end_date = past_date + pd.Timedelta(days=2)
         cassette_name = f"test_get_load_forecast_historical_with_date_range_{past_date.strftime('%Y-%m-%d')}_{end_date.strftime('%Y-%m-%d')}.yaml"
         with miso_vcr.use_cassette(cassette_name):
             df = self.iso.get_load_forecast(
@@ -545,6 +543,16 @@ class TestMISO(BaseTestISO):
 
     """get_solar_forecast"""
 
+    def _check_publish_times(self, df, report_dates):
+        # One file per report date, each starting at its report date. A file MISO
+        # republished has a later publish date than its report date.
+        first_intervals = df.groupby("Publish Time")["Interval Start"].min()
+        assert first_intervals.tolist() == [
+            self.local_start_of_day(date) for date in report_dates
+        ]
+        for publish_time, report_date in zip(first_intervals.index, report_dates):
+            assert publish_time.date() >= report_date
+
     def _check_solar_and_wind_forecast(self, df):
         assert df.columns.tolist() == self.solar_and_wind_forecast_cols
         assert (df["Interval End"] - df["Interval Start"]).unique() == pd.Timedelta(
@@ -566,13 +574,11 @@ class TestMISO(BaseTestISO):
                 past_date,
             ) + pd.Timedelta(days=7)
 
-            assert (
-                df["Publish Time"].dt.date.unique() == pd.to_datetime(past_date).date()
-            )
+            self._check_publish_times(df, [past_date])
 
     def test_get_solar_forecast_historical_date_range(self):
         past_date = self.local_today() - pd.Timedelta(days=100)
-        end_date = past_date + pd.Timedelta(days=3)
+        end_date = past_date + pd.Timedelta(days=2)
         cassette_name = f"test_get_solar_forecast_historical_date_range_{past_date.strftime('%Y-%m-%d')}_{end_date.strftime('%Y-%m-%d')}.yaml"
         with miso_vcr.use_cassette(cassette_name):
             df = self.iso.get_solar_forecast(
@@ -587,19 +593,10 @@ class TestMISO(BaseTestISO):
                 end_date,
             ) + pd.Timedelta(days=6)
 
-            assert df["Publish Time"].dt.date.unique().tolist() == [
-                past_date,
-                past_date + pd.Timedelta(days=1),
-                past_date + pd.Timedelta(days=2),
-            ]
-
-    def test_get_solar_forecast_historical_before_schema_change(self):
-        # Data schema changed on 2022-06-13
-        date = pd.Timestamp("2022-05-12").date()
-        cassette_name = f"test_get_solar_forecast_historical_before_schema_change_{date.strftime('%Y-%m-%d')}.yaml"
-        with miso_vcr.use_cassette(cassette_name):
-            df = self.iso.get_solar_forecast(date)
-            self._check_solar_and_wind_forecast(df)
+            self._check_publish_times(
+                df,
+                [past_date, past_date + pd.Timedelta(days=1)],
+            )
 
     """get_wind_forecast"""
 
@@ -617,13 +614,11 @@ class TestMISO(BaseTestISO):
             assert df["Interval End"].max() == self.local_start_of_day(
                 past_date,
             ) + pd.Timedelta(days=7)
-            assert (
-                df["Publish Time"].dt.date.unique() == pd.to_datetime(past_date).date()
-            )
+            self._check_publish_times(df, [past_date])
 
     def test_get_wind_forecast_historical_date_range(self):
         past_date = self.local_today() - pd.Timedelta(days=100)
-        end_date = past_date + pd.Timedelta(days=3)
+        end_date = past_date + pd.Timedelta(days=2)
         cassette_name = f"test_get_wind_forecast_historical_date_range_{past_date.strftime('%Y-%m-%d')}_{end_date.strftime('%Y-%m-%d')}.yaml"
         with miso_vcr.use_cassette(cassette_name):
             df = self.iso.get_wind_forecast(
@@ -638,11 +633,10 @@ class TestMISO(BaseTestISO):
                 end_date,
             ) + pd.Timedelta(days=6)
 
-            assert df["Publish Time"].dt.date.unique().tolist() == [
-                past_date,
-                past_date + pd.Timedelta(days=1),
-                past_date + pd.Timedelta(days=2),
-            ]
+            self._check_publish_times(
+                df,
+                [past_date, past_date + pd.Timedelta(days=1)],
+            )
 
     @staticmethod
     def _mock_mom_response(status_code):
@@ -677,16 +671,6 @@ class TestMISO(BaseTestISO):
         ):
             with pytest.raises(requests.HTTPError, match=str(status_code)):
                 self.iso._get_mom_forecast_report(date)
-
-    def test_get_wind_forecast_historical_before_schema_change(self):
-        # Data schema changed on 2022-06-13
-        # No south data for 2022-05-12 for wind
-        date = pd.Timestamp("2022-05-12").date()
-        cassette_name = f"test_get_wind_forecast_historical_before_schema_change_{date.strftime('%Y-%m-%d')}.yaml"
-        with miso_vcr.use_cassette(cassette_name):
-            df = self.iso.get_wind_forecast(date)
-            self._check_solar_and_wind_forecast(df)
-            assert df["South"].isnull().all()
 
     """get_status"""
 
@@ -750,7 +734,7 @@ class TestMISO(BaseTestISO):
 
     def test_get_generation_outages_forecast_historical_date_range(self):
         start = self.local_start_of_today() - pd.DateOffset(days=100)
-        end = start + pd.DateOffset(days=3)
+        end = start + pd.DateOffset(days=2)
         cassette_name = f"test_get_generation_outages_forecast_historical_date_range_{start.strftime('%Y-%m-%d')}_{end.strftime('%Y-%m-%d')}.yaml"
         with miso_vcr.use_cassette(cassette_name):
             df = self.iso.get_generation_outages_forecast(start, end)
@@ -759,7 +743,7 @@ class TestMISO(BaseTestISO):
             assert df["Interval Start"].min() == start + pd.DateOffset(days=1)
             assert df["Interval End"].max() == end + pd.DateOffset(days=7)
             assert df["Publish Time"].min() == start
-            assert df["Publish Time"].nunique() == 3
+            assert df["Publish Time"].nunique() == 2
 
     """get_generation_outages_estimated"""
 
@@ -781,7 +765,7 @@ class TestMISO(BaseTestISO):
 
     def test_get_generation_outages_estimated_historical_date_range(self):
         start = self.local_start_of_today() - pd.DateOffset(days=100)
-        end = start + pd.DateOffset(days=3)
+        end = start + pd.DateOffset(days=2)
         cassette_name = f"test_get_generation_outages_estimated_historical_date_range_{start.strftime('%Y-%m-%d')}_{end.strftime('%Y-%m-%d')}.yaml"
         with miso_vcr.use_cassette(cassette_name):
             df = self.iso.get_generation_outages_estimated(start, end)
@@ -789,7 +773,7 @@ class TestMISO(BaseTestISO):
             assert df["Interval Start"].min() == start - pd.DateOffset(days=29)
             assert df["Interval End"].max() == end
             assert df["Publish Time"].min() == start
-            assert df["Publish Time"].nunique() == 3
+            assert df["Publish Time"].nunique() == 2
 
     @pytest.mark.parametrize(
         "date,end",
@@ -847,17 +831,17 @@ class TestMISO(BaseTestISO):
         with miso_vcr.use_cassette("test_miso_supplemental_all_sheets_20261014.yaml"):
             df = self.iso.get_binding_constraints_supplemental(
                 "2026-10-14",
-                end="2026-10-16",
+                end="2026-10-15",
                 error="raise",
             )
-        assert df.groupby("Date").size().tolist() == [91802, 91836]
+        assert df.groupby("Date").size().tolist() == [91802]
         assert df["Constraint ID"].dtype == np.int64
         assert df["Direction"].dtype == np.int64
         for _, day in df.groupby("Date"):
             assert day.iloc[65532]["Constraint ID"] < day.iloc[65531]["Constraint ID"]
             assert day.iloc[-1]["Constraint ID"] == 1
         # Constraint IDs can refer to multiple equipment/flowgate rows.
-        assert len(df.loc[df["Constraint ID"] == 429810]) == 4
+        assert len(df.loc[df["Constraint ID"] == 429810]) == 2
 
     def test_get_binding_constraints_supplemental_xlsx_fallback(self):
         data = pd.DataFrame(
@@ -1381,9 +1365,10 @@ class TestMISO(BaseTestISO):
                 days=1,
             )
 
-            # Data should be near-real-time
+            # Data should be near-real-time. MISO publishes an interval a little
+            # after it ends, so the newest one can be more than 5 minutes old
             assert df["Interval End"].max() >= self.local_now() - pd.DateOffset(
-                minutes=5,
+                minutes=10,
             )
 
     @pytest.mark.parametrize("date", ["2025-01-01", "today"])

@@ -89,6 +89,8 @@ class MISOAPI:
         self.initial_sleep_seconds = initial_sleep_seconds
         self.max_retries = max_retries
         self.exponential_base = exponential_base
+        # Every LMP request needs the node list, which is three rate limited calls
+        self._pricing_nodes_by_date: dict[str, list[dict[str, Any]]] = {}
 
     def get_lmp_day_ahead_hourly_ex_ante(
         self,
@@ -1956,6 +1958,13 @@ class MISOAPI:
 
             if attempt < self.max_retries:
                 sleep_seconds = self.exponential_base ** (attempt + 1)
+                # MISO allows 100 calls a minute per key and says how long to wait,
+                # which is usually longer than the backoff
+                if response.status_code == 429:
+                    sleep_seconds = max(
+                        sleep_seconds,
+                        int(response.headers.get("Retry-After", 0)),
+                    )
                 logger.warning(
                     f"Request failed with status {response.status_code}. "
                     f"Retrying in {sleep_seconds} seconds "
@@ -2368,6 +2377,19 @@ class MISOAPI:
 
         return [dates[dates < start][-1]]
 
+    def _get_pricing_node_list(
+        self,
+        date_str: str,
+        verbose: bool = False,
+    ) -> list[dict[str, Any]]:
+        if date_str not in self._pricing_nodes_by_date:
+            self._pricing_nodes_by_date[date_str] = self._get_url(
+                f"{BASE_PRICING_URL}/aggregated-pnode?date={date_str}",
+                product=PRICING_PRODUCT,
+                verbose=verbose,
+            )
+        return self._pricing_nodes_by_date[date_str]
+
     def get_pricing_nodes(
         self,
         date: str | pd.Timestamp | None = "latest",
@@ -2398,15 +2420,7 @@ class MISOAPI:
             # Single date request
             date_str = date.strftime("%Y-%m-%d")
 
-            url = f"{BASE_PRICING_URL}/aggregated-pnode?date={date_str}"
-
-            data_list = self._get_url(
-                url,
-                product=PRICING_PRODUCT,
-                verbose=verbose,
-            )
-
-            df = pd.DataFrame(data_list)
+            df = pd.DataFrame(self._get_pricing_node_list(date_str, verbose))
 
             df = df.rename(columns={"node": "Node", "nodeType": "Location Type"})
 
@@ -2424,15 +2438,7 @@ class MISOAPI:
             for date in quarterly_dates:
                 date_str = date.strftime("%Y-%m-%d")
 
-                url = f"{BASE_PRICING_URL}/aggregated-pnode?date={date_str}"
-
-                data_list = self._get_url(
-                    url,
-                    product=PRICING_PRODUCT,
-                    verbose=verbose,
-                )
-
-                df = pd.DataFrame(data_list)
+                df = pd.DataFrame(self._get_pricing_node_list(date_str, verbose))
 
                 df = df.rename(columns={"node": "Node", "nodeType": "Location Type"})
 

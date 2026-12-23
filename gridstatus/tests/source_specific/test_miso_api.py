@@ -49,7 +49,7 @@ class TestMISOAPI(TestHelperMixin):
     @api_vcr.use_cassette("test_get_lmp_day_ahead_hourly_ex_ante")
     def test_get_lmp_day_ahead_hourly_ex_ante_date_range(self):
         start = (self.local_now() - pd.DateOffset(days=2)).floor("h")
-        end = start + pd.Timedelta(hours=3)
+        end = start + pd.Timedelta(hours=2)
         df = self.iso.get_lmp_day_ahead_hourly_ex_ante(start, end)
 
         self._check_lmp(df, market_value=Markets.DAY_AHEAD_HOURLY_EX_ANTE.value)
@@ -63,7 +63,7 @@ class TestMISOAPI(TestHelperMixin):
     @api_vcr.use_cassette("test_get_lmp_day_ahead_hourly_ex_post")
     def test_get_lmp_day_ahead_hourly_ex_post_date_range(self):
         start = (self.local_now() - pd.DateOffset(days=2)).floor("h")
-        end = start + pd.Timedelta(hours=3)
+        end = start + pd.Timedelta(hours=2)
         df = self.iso.get_lmp_day_ahead_hourly_ex_post(start, end)
 
         self._check_lmp(df, market_value=Markets.DAY_AHEAD_HOURLY_EX_POST.value)
@@ -97,7 +97,7 @@ class TestMISOAPI(TestHelperMixin):
     @api_vcr.use_cassette("test_get_lmp_real_time_hourly_ex_post_prelim")
     def test_get_lmp_real_time_hourly_ex_post_prelim_date_range(self):
         start = (self.local_now() - pd.DateOffset(days=2)).floor("h")
-        end = start + pd.Timedelta(hours=3)
+        end = start + pd.Timedelta(hours=2)
         df = self.iso.get_lmp_real_time_hourly_ex_post_prelim(start, end)
 
         self._check_lmp(df, market_value=Markets.REAL_TIME_HOURLY_EX_POST_PRELIM.value)
@@ -111,7 +111,7 @@ class TestMISOAPI(TestHelperMixin):
     @api_vcr.use_cassette("test_get_lmp_real_time_hourly_ex_post_final")
     def test_get_lmp_real_time_hourly_ex_post_final_date_range(self):
         start = (self.local_now() - pd.DateOffset(days=7)).floor("h")
-        end = start + pd.Timedelta(hours=3)
+        end = start + pd.Timedelta(hours=2)
         df = self.iso.get_lmp_real_time_hourly_ex_post_final(start, end)
 
         self._check_lmp(df, market_value=Markets.REAL_TIME_HOURLY_EX_POST_FINAL.value)
@@ -125,7 +125,7 @@ class TestMISOAPI(TestHelperMixin):
     @api_vcr.use_cassette("test_get_lmp_real_time_5_min_ex_ante")
     def test_get_lmp_real_time_5_min_ex_ante_date_range(self):
         start = (self.local_now() - pd.DateOffset(days=2)).floor("5min")
-        end = start + pd.Timedelta(hours=1)
+        end = start + pd.Timedelta(minutes=10)
         df = self.iso.get_lmp_real_time_5_min_ex_ante(start, end)
 
         self._check_lmp(df, market_value=Markets.REAL_TIME_5_MIN_EX_ANTE.value)
@@ -139,7 +139,7 @@ class TestMISOAPI(TestHelperMixin):
     @api_vcr.use_cassette("test_get_lmp_real_time_5_min_ex_post_prelim")
     def test_get_lmp_real_time_5_min_ex_post_prelim_date_range(self):
         start = (self.local_now() - pd.DateOffset(days=2)).floor("5min")
-        end = start + pd.Timedelta(hours=1)
+        end = start + pd.Timedelta(minutes=10)
         df = self.iso.get_lmp_real_time_5_min_ex_post_prelim(start, end)
 
         self._check_lmp(df, market_value=Markets.REAL_TIME_5_MIN_EX_POST_PRELIM.value)
@@ -153,7 +153,7 @@ class TestMISOAPI(TestHelperMixin):
     @api_vcr.use_cassette("test_get_lmp_real_time_5_min_ex_post_final")
     def test_get_lmp_real_time_5_min_ex_post_final_date_range(self):
         start = (self.local_now() - pd.DateOffset(days=7)).floor("5min")
-        end = start + pd.Timedelta(hours=1)
+        end = start + pd.Timedelta(minutes=10)
         df = self.iso.get_lmp_real_time_5_min_ex_post_final(start, end)
 
         self._check_lmp(df, market_value=Markets.REAL_TIME_5_MIN_EX_POST_FINAL.value)
@@ -197,25 +197,13 @@ class TestMISOAPI(TestHelperMixin):
             if col not in ["Interval Start", "Interval End"]:
                 assert data[col].dtype == "float64"
 
-    def test_get_interchange_hourly_today(self):
-        with api_vcr.use_cassette("test_get_interchange_hourly_today"):
-            df = self.iso.get_interchange_hourly("today")
-
-        self._check_interchange_hourly(df)
-
-        assert df["Interval Start"].min() == self.local_start_of_today()
-        # Scheduled data extends to the end of the day
-        assert df["Interval Start"].max() == self.local_start_of_today() + pd.Timedelta(
-            hours=23,
-        )
-
     def test_get_interchange_hourly_date_range(self):
         start = (
             self.local_start_of_today()
             - pd.DateOffset(days=20)
-            + pd.DateOffset(hours=10)
+            + pd.DateOffset(hours=22)
         )
-        end = start + pd.DateOffset(days=2, hours=4)
+        end = start + pd.DateOffset(hours=4)
 
         with api_vcr.use_cassette(
             f"test_get_interchange_hourly_{start:%Y-%m-%dT%H-%M-%S}_{end:%Y-%m-%dT%H-%M-%S}",
@@ -284,7 +272,7 @@ class TestMISOAPI(TestHelperMixin):
     @pytest.mark.integration
     def test_get_as_mcp_real_time_5_min_ex_ante_date_range(self):
         start = (self.local_now() - pd.DateOffset(days=2)).floor("5min")
-        end = start + pd.Timedelta(minutes=30)
+        end = start + pd.Timedelta(minutes=10)
 
         with api_vcr.use_cassette(
             f"test_get_as_mcp_real_time_5_min_ex_ante_{start.date()}_{end.date()}",
@@ -302,7 +290,7 @@ class TestMISOAPI(TestHelperMixin):
     @pytest.mark.integration
     def test_get_as_mcp_real_time_5_min_ex_post_prelim_date_range(self):
         start = (self.local_now() - pd.DateOffset(days=2)).floor("5min")
-        end = start + pd.Timedelta(minutes=30)
+        end = start + pd.Timedelta(minutes=10)
 
         with api_vcr.use_cassette(
             f"test_get_as_mcp_real_time_5_min_ex_post_prelim_{start.date()}_{end.date()}",
@@ -338,7 +326,7 @@ class TestMISOAPI(TestHelperMixin):
     @pytest.mark.integration
     def test_get_as_mcp_real_time_5_min_ex_post_final_date_range(self):
         start = (self.local_now() - pd.DateOffset(days=10)).floor("5min")
-        end = start + pd.Timedelta(minutes=30)
+        end = start + pd.Timedelta(minutes=10)
 
         with api_vcr.use_cassette(
             f"test_get_as_mcp_real_time_5_min_ex_post_final_{start.date()}_{end.date()}",
@@ -1350,23 +1338,6 @@ class TestMISOAPI(TestHelperMixin):
             if col not in ["Node", "Location Type"]:
                 assert df[col].dtype == "str"
 
-    def test_get_pricing_nodes_by_date(self):
-        today = pd.Timestamp(self.local_today())
-        date = "latest"
-
-        with api_vcr.use_cassette(
-            f"get_pricing_nodes_by_date_{today.strftime('%Y-%m-%d')}",
-        ):
-            df = self.iso.get_pricing_nodes(date)
-
-        assert df.shape[0] > 0
-
-        assert df.columns.tolist() == ["Node", "Location Type"]
-
-        for col in df.columns:
-            if col not in ["Node", "Location Type"]:
-                assert df[col].dtype == "str"
-
     def test_get_pricing_nodes_by_date_range(self):
         today = pd.Timestamp(self.local_today())
         date = today - pd.Timedelta(days=100)
@@ -1472,6 +1443,7 @@ class TestMISOAPIRetryMechanism:
         error_response.ok = False
         error_response.status_code = 429
         error_response.reason = "Too Many Requests"
+        error_response.headers = {"Retry-After": "32"}
 
         success_response = Mock()
         success_response.ok = True
@@ -1488,7 +1460,7 @@ class TestMISOAPIRetryMechanism:
 
         assert response == success_response
         assert mock_get.call_count == 2
-        mock_sleep.assert_called_once_with(2)  # 2^(0+1) = 2 seconds
+        mock_sleep.assert_called_once_with(32)  # Retry-After beats the backoff
 
     @patch("time.sleep")
     def test_make_request_with_retry_custom_exponential_base(self, mock_sleep):

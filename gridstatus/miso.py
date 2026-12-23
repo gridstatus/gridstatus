@@ -1,7 +1,7 @@
 import io
 import json
 import re
-import urllib
+import urllib.request
 import warnings
 import zipfile
 from typing import Any, BinaryIO
@@ -116,7 +116,14 @@ class MISO(ISOBase):
             )
 
         response_json = self._get_json(url, verbose=verbose)
-        return self._parse_fuel_mix(response_json)
+        df = self._parse_fuel_mix(response_json)
+
+        # The Yesterday endpoint also returns today's intervals
+        if url.endswith("/Yesterday"):
+            today = pd.Timestamp.now(tz=self.default_timezone).normalize()
+            df = df[df["Interval Start"] < today].reset_index(drop=True)
+
+        return df
 
     def _parse_fuel_mix(self, raw_json: dict[str, dict]) -> pd.DataFrame:
         df = pd.json_normalize(raw_json["Fuel"]["Type"])
@@ -214,7 +221,9 @@ class MISO(ISOBase):
         https://docs.misoenergy.org/marketreports/YYYYMMDD_df_al.xls
         """
         if date == "latest":
-            yesterday = pd.Timestamp.today() - pd.Timedelta(days=1)
+            yesterday = pd.Timestamp.now(tz=self.default_timezone) - pd.Timedelta(
+                days=1,
+            )
             return self.get_zonal_load_hourly(date=yesterday, verbose=verbose)
 
         if date.year < 2023:
@@ -550,16 +559,18 @@ class MISO(ISOBase):
         download_url = f"https://docs.misoenergy.org/marketreports/{date.strftime('%Y%m%d')}_5MIN_LMP.zip"
 
         try:
-            df = pd.read_csv(
-                download_url,
-                compression="zip",
-                skiprows=4,
-                skipfooter=1,
-                # The c parser does not support skipfooter
-                engine="python",
-            )
+            with urllib.request.urlopen(download_url) as response:
+                content = response.read()
         except urllib.error.HTTPError:
             raise NoDataFoundException(f"No LMP data found for {date}")
+
+        with zipfile.ZipFile(io.BytesIO(content)) as zip_file:
+            csv_bytes = zip_file.read(zip_file.namelist()[0]).rstrip(b"\r\n")
+
+        # Drop the one line disclaimer footer here: pandas' skipfooter needs the
+        # python parser, which is about 10x slower on these 5 million row files
+        csv_bytes = csv_bytes[: csv_bytes.rfind(b"\n") + 1]
+        df = pd.read_csv(io.BytesIO(csv_bytes), skiprows=4)
 
         return self._handle_lmp_real_time_5_min_final(df, verbose)
 
