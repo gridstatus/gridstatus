@@ -1,13 +1,18 @@
 import json
 import os
 import shutil
+from contextlib import ContextDecorator
+from typing import Self
 from urllib.parse import parse_qs, urlencode, urlparse, urlunparse
 
 import vcr
 
 # NOTE(Kladar): Set VCR_RECORD_MODE to "all" to update the fixtures as an integration test,
 # say on a weekly or monthly job.
+# Set it to "off" to skip cassettes entirely, as CI does: no cassettes are available
+# there, so recording only costs time, and a rerun would replay a recorded error.
 RECORD_MODE = os.getenv("VCR_RECORD_MODE", "new_episodes")
+RECORD_MODE_OFF = "off"
 
 # Map of ISO -> endpoint patterns that require date range handling
 DATE_RANGE_METHODS = {
@@ -24,6 +29,23 @@ DATE_RANGE_METHODS = {
         "transmission_constraints_day_ahead_hourly",
     ],
 }
+
+
+class PassthroughCassette(ContextDecorator):
+    """Stand in for a cassette and let every request go to the real source."""
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(self, *exception_details) -> None:
+        return None
+
+
+class PassthroughVCR:
+    """Stand in for ``vcr.VCR`` when cassettes are off."""
+
+    def use_cassette(self, *args, **kwargs) -> PassthroughCassette:
+        return PassthroughCassette()
 
 
 def before_record_callback(
@@ -92,7 +114,10 @@ def _match_uri_ignoring_cache_buster(
 def setup_vcr(
     source: str,
     record_mode: str,
-) -> vcr.VCR:
+) -> vcr.VCR | PassthroughVCR:
+    if record_mode == RECORD_MODE_OFF:
+        return PassthroughVCR()
+
     cassette_dir = f"{os.path.dirname(__file__)}/fixtures/{source}/vcr_cassettes"
 
     if record_mode == "all":

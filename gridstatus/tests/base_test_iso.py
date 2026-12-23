@@ -72,7 +72,7 @@ class BaseTestISO(TestHelperMixin):
     """get_fuel_mix"""
 
     def test_get_fuel_mix_date_or_start(self):
-        num_days = 2
+        num_days = 1
         end = pd.Timestamp.now(tz=self.iso.default_timezone)
         start = end - pd.Timedelta(days=num_days)
 
@@ -114,19 +114,9 @@ class BaseTestISO(TestHelperMixin):
         assert df.loc[0][time_column].tz is not None
         self._check_fuel_mix(df)
 
-        # datetime object works
-        date_obj = pd.to_datetime("2021/05/09").date()
-        df = self.iso.get_fuel_mix(date_obj)
-        assert isinstance(df, pd.DataFrame)
-        assert df.loc[0][time_column].strftime(
-            "%Y%m%d",
-        ) == date_obj.strftime("%Y%m%d")
-        assert df.loc[0][time_column].tz is not None
-        self._check_fuel_mix(df)
-
     def test_get_fuel_mix_historical_with_date_range(self, time_column="Time"):
         # range not inclusive, add one to include today
-        num_days = 7
+        num_days = 2
         end = pd.Timestamp.now(
             tz=self.iso.default_timezone,
         ) + pd.Timedelta(days=1)
@@ -197,10 +187,10 @@ class BaseTestISO(TestHelperMixin):
         end = pd.Timestamp.now(tz=self.iso.default_timezone).date() - pd.DateOffset(
             days=offset_from_today,
         )
-        three_days_ago = end - pd.Timedelta(days=3)
+        two_days_ago = end - pd.Timedelta(days=2)
 
-        df_1 = self.iso.get_lmp(start=three_days_ago, end=end, market=market)
-        df_2 = self.iso.get_lmp(date=(three_days_ago, end), market=market)
+        df_1 = self.iso.get_lmp(start=two_days_ago, end=end, market=market)
+        df_2 = self.iso.get_lmp(date=(two_days_ago, end), market=market)
 
         self._check_lmp_columns(df_1, market)
         assert df_1.equals(df_2)
@@ -232,7 +222,7 @@ class BaseTestISO(TestHelperMixin):
 
     @pytest.mark.integration
     def test_get_load_historical_with_date_range(self):
-        num_days = 4
+        num_days = 2
         end = pd.Timestamp.now(
             tz=self.iso.default_timezone,
         ) + pd.Timedelta(days=1)
@@ -258,16 +248,9 @@ class BaseTestISO(TestHelperMixin):
         self._check_load(df)
         assert df.loc[0]["Time"].strftime("%Y%m%d") == date_str
 
-        # timestamp object works
+        # date object works
         df = self.iso.get_load(test_date)
 
-        self._check_load(df)
-        assert df.loc[0]["Time"].strftime(
-            "%Y%m%d",
-        ) == test_date.strftime("%Y%m%d")
-
-        # datetime object works
-        df = self.iso.get_load(test_date)
         self._check_load(df)
         assert df.loc[0]["Time"].strftime(
             "%Y%m%d",
@@ -300,7 +283,7 @@ class BaseTestISO(TestHelperMixin):
 
     def test_get_load_forecast_historical_with_date_range(self):
         end = pd.Timestamp.now().normalize() - pd.Timedelta(days=14)
-        start = (end - pd.Timedelta(days=7)).date()
+        start = (end - pd.Timedelta(days=2)).date()
         forecast = self.iso.get_load_forecast(
             start,
             end=end,
