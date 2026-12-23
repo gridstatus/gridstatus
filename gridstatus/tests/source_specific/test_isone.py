@@ -2,9 +2,11 @@ from unittest.mock import patch
 
 import pandas as pd
 import pytest
+import time_machine
 
 from gridstatus import ISONE
 from gridstatus.base import Markets, NoDataFoundException
+from gridstatus.isone import _localize_times, _make_request
 from gridstatus.isone_constants import (
     ISONE_ENERGY_OFFERS_COLUMNS,
     ISONE_OFFER_SEGMENT_COLUMNS,
@@ -29,15 +31,30 @@ DST_BOUNDARIES = [
     "Nov 6, 2022",
 ]
 
-# This is the minimum length of a wind or solar forecast. In DST, it seems to be
-# one hour longer.
-WIND_OR_SOLAR_FORECAST_LENGTH = pd.Timedelta(days=6, hours=22)
-
 
 class TestISONE(BaseTestISO):
     iso = ISONE()
 
+    def _unpublished_day(self) -> pd.Timestamp:
+        return self.local_start_of_today() + pd.DateOffset(days=2)
+
+    def _check_latest_after_next_midnight(self, method, time_column):
+        """The newest data stays the latest until ISO-NE publishes the next day."""
+        newest = method("latest")[time_column].max()
+        next_midnight = newest.normalize() + pd.DateOffset(days=1)
+        with time_machine.travel(next_midnight + pd.Timedelta(seconds=30)):
+            df = method("latest")
+        assert newest <= df[time_column].max() < next_midnight
+
     """get_fuel_mix"""
+
+    def test_get_fuel_mix_latest(self):
+        super().test_get_fuel_mix_latest()
+        self._check_latest_after_next_midnight(self.iso.get_fuel_mix, "Time")
+
+    def test_get_fuel_mix_unpublished_raises_no_data_found(self):
+        with pytest.raises(NoDataFoundException):
+            self.iso.get_fuel_mix(self._unpublished_day())
 
     def test_get_fuel_mix_nov_7_2022(self):
         data = self.iso.get_fuel_mix(date="Nov 7, 2022")
@@ -62,8 +79,11 @@ class TestISONE(BaseTestISO):
     """get_btm_solar"""
 
     def test_get_btm_solar(self):
-        df = self.iso.get_btm_solar(date="today", verbose=VERBOSE)
+        with self.travel_to_yesterday(hours=12):
+            df = self.iso.get_btm_solar(date="today", verbose=VERBOSE)
+            today = self.local_today()
 
+        assert (df["Time"].dt.date == today).all()
         assert df.columns.tolist() == [
             "Time",
             "Interval Start",
@@ -71,6 +91,10 @@ class TestISONE(BaseTestISO):
             "BTM Solar",
         ]
         self._check_time_columns(df, "interval")
+
+    def test_get_btm_solar_unpublished_raises_no_data_found(self):
+        with pytest.raises(NoDataFoundException):
+            self.iso.get_btm_solar(self._unpublished_day())
 
     def test_get_btm_solar_range(self):
         # ISO-NE drops old system load data, so use recent days
@@ -120,6 +144,20 @@ class TestISONE(BaseTestISO):
     def test_get_lmp_today(self, market):
         super().test_get_lmp_today(market=market)
 
+    def test_get_lmp_real_time_5_min_today(self):
+        with self.travel_to_yesterday(hours=14):
+            df = self.iso.get_lmp_real_time_5_min("today")
+            midnight = self.local_start_of_today()
+
+        # Files cover four hours each, so at 14:00 three are out
+        assert df["Interval Start"].min() == midnight
+        assert df["Interval End"].max() == midnight.replace(hour=12)
+
+    def test_get_lmp_real_time_5_min_unpublished_raises_no_data_found(self):
+        with time_machine.travel(self._unpublished_day() + pd.Timedelta(minutes=5)):
+            with pytest.raises(NoDataFoundException):
+                self.iso.get_lmp_real_time_5_min("today")
+
     @pytest.mark.parametrize("date", DST_BOUNDARIES)
     @pytest.mark.parametrize(
         "market",
@@ -137,24 +175,40 @@ class TestISONE(BaseTestISO):
         )
 
     def test_get_lmp_real_time_no_intervals_gets_current_data(self):
-        date = self.local_now() - pd.DateOffset(hours=2)
-        end = date + pd.DateOffset(hours=1)
+        # Take the day from the rolling data, since a new day starts with none
+        rolling = _make_request(
+            "https://www.iso-ne.com/transform/csv/fiveminlmp/currentrollinginterval",
+            skiprows=[0, 1, 2, 4],
+            verbose=VERBOSE,
+        )
+        newest = _localize_times(
+            pd.to_datetime(rolling["Local Time"].drop_duplicates()),
+        ).max()
+        assert newest > self.local_now() - pd.Timedelta(minutes=20)
 
         # Mock the method _select_intervals_for_data_request in the class to return []
-        with patch.object(
-            self.iso,
-            "_select_intervals_for_data_request",
-            return_value=[],
+        with (
+            time_machine.travel(newest + pd.Timedelta(minutes=1)),
+            patch.object(
+                self.iso,
+                "_select_intervals_for_data_request",
+                return_value=[],
+            ),
         ):
             df = self.iso.get_lmp(
-                date=(date, end),
+                date="today",
                 market=Markets.REAL_TIME_5_MIN,
                 verbose=VERBOSE,
             )
 
-        # Rolling data goes back 4 hours and should go up to the current time or close
-        assert df["Interval Start"].min() < self.local_now() - pd.DateOffset(hours=3)
-        assert df["Interval Start"].max() > self.local_now() - pd.DateOffset(minutes=15)
+        # Rolling data goes back 4 hours, and only the current day's is returned
+        midnight = newest.normalize()
+        assert midnight <= df["Interval Start"].min()
+        assert df["Interval Start"].min() <= max(
+            midnight,
+            newest - pd.Timedelta(hours=3),
+        )
+        assert df["Interval Start"].max() >= newest
 
     def test_get_lmp_real_time_historical_no_data(self):
         with patch(
@@ -172,9 +226,41 @@ class TestISONE(BaseTestISO):
 
     """get_load"""
 
-    @pytest.mark.parametrize("date", DST_BOUNDARIES)
-    def test_get_load(self, date):
-        self.iso.get_load(date=date, verbose=VERBOSE)
+    def test_get_load_latest(self):
+        df = self.iso.get_load("latest")
+
+        self._check_load(df)
+        newest = df["Interval Start"].max()
+        assert df["Interval Start"].min() == newest.normalize()
+        assert newest > self.local_now() - pd.Timedelta(minutes=30)
+        self._check_latest_after_next_midnight(self.iso.get_load, "Time")
+
+    def test_get_load_unpublished_raises_no_data_found(self):
+        with pytest.raises(NoDataFoundException):
+            self.iso.get_load(self._unpublished_day())
+
+    @pytest.mark.parametrize(
+        "month,sunday,hours",
+        [(3, 2, 23), (11, 1, 25)],
+        ids=["clocks_go_forward", "clocks_go_back"],
+    )
+    def test_get_load_dst_boundaries(self, month, sunday, hours):
+        # ISO-NE drops load after about two years, so use the latest change
+        yesterday = self.local_start_of_today() - pd.DateOffset(days=1)
+        changes = [
+            self.local_start_of_day(
+                pd.date_range(f"{year}-{month:02}-01", periods=sunday, freq="W-SUN")[
+                    -1
+                ],
+            )
+            for year in (yesterday.year - 1, yesterday.year)
+        ]
+        date = max(change for change in changes if change <= yesterday)
+        with api_vcr.use_cassette(f"test_get_load_dst_{date.date()}.yaml"):
+            df = self.iso.get_load(date=date, verbose=VERBOSE)
+
+        expected = pd.date_range(date, periods=hours * 12, freq="5min")
+        assert df["Interval Start"].tolist() == expected.tolist()
 
     """get_load_forecast"""
 
@@ -185,145 +271,100 @@ class TestISONE(BaseTestISO):
     """get_wind_forecast"""
 
     def test_get_wind_forecast_today(self):
-        df = self.iso.get_wind_forecast(date="today", verbose=VERBOSE)
-        now = pd.Timestamp.now(tz=self.iso.default_timezone).normalize()
+        with self.travel_to_yesterday(hours=12):
+            df = self.iso.get_wind_forecast(date="today", verbose=VERBOSE)
+            today = self.local_start_of_today()
 
-        forecast_length = df["Interval Start"].max() - df["Interval Start"].min()
-        assert forecast_length >= WIND_OR_SOLAR_FORECAST_LENGTH
-
-        if now.date() == pd.Timestamp("2024-11-03").date():
-            # TODO(kladar): We should break this out into a fixture and test it correctly, IMO,
-            # since currently only testable on the actual day of the DST transition.
-            pass
-        else:
-            assert df["Publish Time"].unique() == now + pd.Timedelta(hours=10)
-            assert df["Interval Start"].min() == now + pd.Timedelta(hours=10)
-
-        self._check_solar_or_wind_forecast(df, resource_type="Wind")
+        self._check_solar_or_wind_forecast(df, "Wind", report_dates=[today])
 
     def test_get_wind_forecast_latest(self):
-        assert self.iso.get_wind_forecast(date="latest", verbose=VERBOSE).equals(
-            self.iso.get_wind_forecast(date="today", verbose=VERBOSE),
+        df = self.iso.get_wind_forecast(date="latest", verbose=VERBOSE)
+
+        # Until the report comes out at about 10:00, yesterday's is the newest
+        report_date = df["Publish Time"].iloc[0].normalize()
+        today = self.local_start_of_today()
+        assert report_date in [today, today - pd.DateOffset(days=1)]
+        self._check_solar_or_wind_forecast(df, "Wind", report_dates=[report_date])
+        self._check_latest_after_next_midnight(
+            self.iso.get_wind_forecast,
+            "Publish Time",
         )
+
+    def test_get_wind_forecast_unpublished_raises_no_data_found(self):
+        with pytest.raises(NoDataFoundException):
+            self.iso.get_wind_forecast(self._unpublished_day())
 
     def test_get_wind_forecast_historical_date_range(self):
-        two_days_ago = pd.Timestamp.now(
-            tz=self.iso.default_timezone,
-        ).normalize() - pd.Timedelta(days=2)
-        five_days_ago = pd.Timestamp.now(
-            tz=self.iso.default_timezone,
-        ).normalize() - pd.Timedelta(days=5)
+        end = self.local_start_of_today() - pd.DateOffset(days=2)
+        report_dates = [end - pd.DateOffset(days=days) for days in (3, 2, 1)]
 
-        df = self.iso.get_wind_forecast(
-            date=(five_days_ago, two_days_ago),
-            verbose=VERBOSE,
+        df = self.iso.get_wind_forecast(date=(report_dates[0], end), verbose=VERBOSE)
+
+        self._check_solar_or_wind_forecast(df, "Wind", report_dates=report_dates)
+
+    # The clocks change during the first two reports. ISO-NE left the last day out of
+    # the third.
+    @pytest.mark.parametrize(
+        "date",
+        ["2026-03-07", "2026-10-31", "2026-12-23"],
+    )
+    def test_get_wind_forecast_historical_single_date(self, date):
+        df = self.iso.get_wind_forecast(date=date, verbose=VERBOSE)
+
+        self._check_solar_or_wind_forecast(
+            df,
+            "Wind",
+            report_dates=[self.local_start_of_day(date)],
         )
-
-        assert (
-            df["Publish Time"].unique()
-            == [
-                five_days_ago + pd.Timedelta(hours=10),
-                five_days_ago + pd.Timedelta(days=1, hours=10),
-                # Wind forecast is not inclusive of the end date
-                five_days_ago + pd.Timedelta(days=2, hours=10),
-            ]
-        ).all()
-
-        assert df["Interval Start"].min() == five_days_ago + pd.Timedelta(hours=10)
-
-        assert df["Interval Start"].max() - df[
-            "Interval Start"
-        ].min() >= WIND_OR_SOLAR_FORECAST_LENGTH + pd.Timedelta(days=2)
-
-        self._check_solar_or_wind_forecast(df, resource_type="Wind")
-
-    def test_get_wind_forecast_historical_single_date(self):
-        four_days_ago = pd.Timestamp.now(
-            tz=self.iso.default_timezone,
-        ).normalize() - pd.Timedelta(days=4)
-
-        df = self.iso.get_wind_forecast(date=four_days_ago, verbose=VERBOSE)
-
-        assert df["Publish Time"].unique() == four_days_ago + pd.Timedelta(hours=10)
-        assert df["Interval Start"].min() == four_days_ago + pd.Timedelta(hours=10)
-        assert (
-            df["Interval Start"].max() - df["Interval Start"].min()
-            >= WIND_OR_SOLAR_FORECAST_LENGTH
-        )
-
-        self._check_solar_or_wind_forecast(df, resource_type="Wind")
 
     """get_solar_forecast"""
 
     def test_get_solar_forecast_today(self):
-        df = self.iso.get_solar_forecast(date="today", verbose=VERBOSE)
-        now = pd.Timestamp.now(tz=self.iso.default_timezone).normalize()
+        with self.travel_to_yesterday(hours=12):
+            df = self.iso.get_solar_forecast(date="today", verbose=VERBOSE)
+            today = self.local_start_of_today()
 
-        forecast_length = df["Interval Start"].max() - df["Interval Start"].min()
-        assert forecast_length >= WIND_OR_SOLAR_FORECAST_LENGTH
-
-        if now.date() == pd.Timestamp("2024-11-03").date():
-            # TODO(kladar): We should break this out into a fixture and test it correctly, IMO,
-            # since currently only testable on the actual day of the DST transition.
-            pass
-        else:
-            assert df["Publish Time"].unique() == now + pd.Timedelta(hours=10)
-            assert df["Interval Start"].min() == now + pd.Timedelta(hours=10)
-
-        self._check_solar_or_wind_forecast(df, resource_type="Solar")
+        self._check_solar_or_wind_forecast(df, "Solar", report_dates=[today])
 
     def test_get_solar_forecast_latest(self):
-        assert self.iso.get_solar_forecast(date="latest", verbose=VERBOSE).equals(
-            self.iso.get_solar_forecast(date="today", verbose=VERBOSE),
+        df = self.iso.get_solar_forecast(date="latest", verbose=VERBOSE)
+
+        # Until the report comes out at about 10:00, yesterday's is the newest
+        report_date = df["Publish Time"].iloc[0].normalize()
+        today = self.local_start_of_today()
+        assert report_date in [today, today - pd.DateOffset(days=1)]
+        self._check_solar_or_wind_forecast(df, "Solar", report_dates=[report_date])
+        self._check_latest_after_next_midnight(
+            self.iso.get_solar_forecast,
+            "Publish Time",
         )
+
+    def test_get_solar_forecast_unpublished_raises_no_data_found(self):
+        with pytest.raises(NoDataFoundException):
+            self.iso.get_solar_forecast(self._unpublished_day())
 
     def test_get_solar_forecast_historical_date_range(self):
-        two_days_ago = pd.Timestamp.now(
-            tz=self.iso.default_timezone,
-        ).normalize() - pd.Timedelta(days=2)
-        five_days_ago = pd.Timestamp.now(
-            tz=self.iso.default_timezone,
-        ).normalize() - pd.Timedelta(days=5)
+        end = self.local_start_of_today() - pd.DateOffset(days=2)
+        report_dates = [end - pd.DateOffset(days=days) for days in (3, 2, 1)]
 
-        df = self.iso.get_solar_forecast(
-            date=(five_days_ago, two_days_ago),
-            verbose=VERBOSE,
+        df = self.iso.get_solar_forecast(date=(report_dates[0], end), verbose=VERBOSE)
+
+        self._check_solar_or_wind_forecast(df, "Solar", report_dates=report_dates)
+
+    # The clocks change during the first two reports. ISO-NE left the last day out of
+    # the third.
+    @pytest.mark.parametrize(
+        "date",
+        ["2026-03-07", "2026-10-31", "2026-10-25"],
+    )
+    def test_get_solar_forecast_historical_single_date(self, date):
+        df = self.iso.get_solar_forecast(date=date, verbose=VERBOSE)
+
+        self._check_solar_or_wind_forecast(
+            df,
+            "Solar",
+            report_dates=[self.local_start_of_day(date)],
         )
-
-        assert (
-            df["Publish Time"].unique()
-            == [
-                five_days_ago + pd.Timedelta(hours=10),
-                five_days_ago + pd.Timedelta(days=1, hours=10),
-                # Solar forecast is not inclusive of the end date
-                five_days_ago + pd.Timedelta(days=2, hours=10),
-            ]
-        ).all()
-
-        assert df["Interval Start"].min() == five_days_ago + pd.Timedelta(hours=10)
-
-        assert df["Interval Start"].max() - df[
-            "Interval Start"
-        ].min() >= WIND_OR_SOLAR_FORECAST_LENGTH + pd.Timedelta(days=2)
-
-        self._check_solar_or_wind_forecast(df, resource_type="Solar")
-
-    def test_get_solar_forecast_historical_single_date(self):
-        four_days_ago = pd.Timestamp.now(
-            tz=self.iso.default_timezone,
-        ).normalize() - pd.Timedelta(days=4)
-
-        df = self.iso.get_solar_forecast(date=four_days_ago, verbose=VERBOSE)
-
-        assert df["Publish Time"].unique() == four_days_ago + pd.Timedelta(hours=10)
-        assert df["Interval Start"].min() == four_days_ago + pd.Timedelta(hours=10)
-
-        assert (
-            df["Interval Start"].max() - df["Interval Start"].min()
-            >= WIND_OR_SOLAR_FORECAST_LENGTH
-        )
-
-        self._check_solar_or_wind_forecast(df, resource_type="Solar")
 
     """get_storage"""
 
@@ -335,7 +376,7 @@ class TestISONE(BaseTestISO):
         with pytest.raises(NotImplementedError):
             super().test_get_storage_today()
 
-    def _check_solar_or_wind_forecast(self, df, resource_type):
+    def _check_solar_or_wind_forecast(self, df, resource_type, report_dates):
         assert df.columns.tolist() == [
             "Interval Start",
             "Interval End",
@@ -350,6 +391,21 @@ class TestISONE(BaseTestISO):
             assert df[f"{resource_type} Forecast"].min() == 0
         else:
             assert df[f"{resource_type} Forecast"].min() >= 0
+
+        # Reports run hourly from 10:00 on their date to 10:00 seven days later. ISO-NE
+        # leaves the last day out of some: 6 of 150 wind and 1 of 150 solar reports.
+        reports = dict(list(df.groupby("Publish Time")["Interval Start"]))
+        assert list(reports) == [date.replace(hour=10) for date in report_dates]
+        for publish_time, interval_starts in reports.items():
+            assert interval_starts.tolist() in [
+                pd.date_range(
+                    publish_time,
+                    publish_time + pd.DateOffset(days=days),
+                    freq="h",
+                    inclusive="left",
+                ).tolist()
+                for days in (6, 7)
+            ]
 
     @pytest.mark.skip("File is no longer accessible")
     def test_get_interconnection_queue(self):
@@ -466,10 +522,10 @@ class TestISONE(BaseTestISO):
     ):
         # Test date range - decorator calls function once per day and concatenates results
         # So we should get data for all days in the range (inclusive of end date)
-        start = pd.Timestamp.now(
-            tz=self.iso.default_timezone,
-        ).normalize() - pd.Timedelta(days=5)
-        end = start + pd.Timedelta(days=1)
+        # ISO-NE publishes final prices on business days, so a holiday weekend delays
+        # them by most of a week
+        start = self.local_start_of_today() - pd.DateOffset(days=10)
+        end = start + pd.DateOffset(days=1)
 
         cassette_name = f"test_get_reserve_zone_prices_designations_real_time_5_min_final_range_{start.strftime('%Y-%m-%d')}_{end.strftime('%Y-%m-%d')}"
 
@@ -483,9 +539,8 @@ class TestISONE(BaseTestISO):
 
         # Check exact start and end times for the date range
         # Decorator processes each day separately, then concatenates
-        # So we expect data from three_days_ago through end of two_days_ago
         assert df["Interval Start"].min() == start
-        assert df["Interval Start"].max() == end + pd.Timedelta(hours=23, minutes=55)
+        assert df["Interval End"].max() == end + pd.DateOffset(days=1)
 
     @pytest.mark.parametrize("date", DST_BOUNDARIES)
     def test_get_reserve_zone_prices_designations_real_time_5_min_final_dst_boundary(
@@ -523,6 +578,41 @@ class TestISONE(BaseTestISO):
             )
 
             self._check_get_reserve_zone_prices_designations_real_time_5_min_final(df)
+
+            day = df["Interval Start"].min()
+            assert day == day.normalize()
+            assert df["Interval End"].max() == day + pd.DateOffset(days=1)
+
+            # No day after this one has been published
+            for days in range(1, (self.local_start_of_today() - day).days + 1):
+                assert (
+                    self.iso.get_reserve_zone_prices_designations_real_time_5_min_final(
+                        day + pd.DateOffset(days=days),
+                    ).empty
+                )
+
+
+@pytest.mark.parametrize(
+    "now,times,expected_utc_hours",
+    [
+        # During the first 1 AM hour, just after the clocks go back, during the second
+        # 1 AM hour, with both hours, and with only the second hour left in the data
+        ("2026-11-01 05:30Z", ["00:55", "01:25"], ["04:55", "05:25"]),
+        ("2026-11-01 06:02Z", ["01:50", "01:55"], ["05:50", "05:55"]),
+        ("2026-11-01 06:08Z", ["01:05"], ["06:05"]),
+        ("2026-11-01 06:08Z", ["01:00", "01:55", "01:00"], ["05:00", "05:55", "06:00"]),
+        ("2026-11-01 10:30Z", ["01:30", "05:25"], ["06:30", "10:25"]),
+    ],
+)
+def test_localize_times_when_clocks_go_back(now, times, expected_utc_hours):
+    with time_machine.travel(pd.Timestamp(now)):
+        localized = _localize_times(
+            pd.Series(pd.to_datetime([f"2026-11-01 {time}" for time in times])),
+        )
+    assert (
+        localized.dt.tz_convert("UTC").dt.strftime("%H:%M").tolist()
+        == expected_utc_hours
+    )
 
 
 class TestISONEEnergyOffers:

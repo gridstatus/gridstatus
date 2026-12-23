@@ -751,6 +751,13 @@ class TestISONEAPI(TestHelperMixin):
             assert isinstance(result, pd.DataFrame)
             assert len(result) > 0
             self._check_lmp_columns(result)
+            # Every hour so far of the newest day
+            hours = result["Interval Start"].drop_duplicates()
+            midnight = hours.min().normalize()
+            assert hours.tolist() == (
+                pd.date_range(midnight, hours.max(), freq="h").tolist()
+            )
+            assert hours.max() >= self.local_now() - pd.Timedelta(hours=4)
 
     @pytest.mark.parametrize(
         "date,end",
@@ -782,6 +789,13 @@ class TestISONEAPI(TestHelperMixin):
             assert isinstance(result, pd.DataFrame)
             assert len(result) > 0
             self._check_lmp_columns(result)
+            midnight = result["Interval Start"].min()
+            assert midnight == midnight.normalize()
+            assert result["Interval End"].max() == midnight + pd.DateOffset(days=1)
+            # Published on business days, with no data after the newest day
+            next_day = midnight + pd.DateOffset(days=1)
+            with pytest.raises(NoDataFoundException):
+                self.iso.get_lmp_real_time_hourly_final(date=next_day)
 
     @pytest.mark.parametrize(
         "date,end",
@@ -885,6 +899,12 @@ class TestISONEAPI(TestHelperMixin):
             assert isinstance(result, pd.DataFrame)
             assert len(result) > 0
             self._check_lmp_columns(result)
+            # The last hour of the newest day, with no data after it
+            next_day = result["Interval End"].max()
+            assert next_day == next_day.normalize()
+            assert result["Interval Start"].min() == next_day - pd.Timedelta(hours=1)
+            with pytest.raises(NoDataFoundException):
+                self.iso.get_lmp_real_time_5_min_final(date=next_day)
             assert (
                 (result["Interval End"] - result["Interval Start"])
                 == pd.Timedelta(minutes=5)
@@ -908,6 +928,15 @@ class TestISONEAPI(TestHelperMixin):
             (result["Interval End"] - result["Interval Start"])
             == pd.Timedelta(minutes=5)
         ).all()
+
+    @pytest.mark.parametrize("version", ["prelim", "final"])
+    def test_get_lmp_unpublished_raises_no_data_found(self, version):
+        unpublished_day = self.local_start_of_today() + pd.DateOffset(days=2)
+        with api_vcr.use_cassette(f"test_get_lmp_unpublished_{version}.yaml"):
+            for frequency in ("hourly", "5_min"):
+                method = getattr(self.iso, f"get_lmp_real_time_{frequency}_{version}")
+                with pytest.raises(NoDataFoundException):
+                    method(date=unpublished_day)
 
     """get_capacity_forecast_7_day"""
 

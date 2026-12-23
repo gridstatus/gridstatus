@@ -1,4 +1,5 @@
 import datetime
+from unittest import mock
 
 import pandas as pd
 import pytest
@@ -113,12 +114,15 @@ class TestErcotAPI(TestHelperMixin):
     @pytest.mark.integration
     @api_vcr.use_cassette("test_get_wind_actual_and_forecast_hourly_today.yaml")
     def test_get_wind_actual_and_forecast_hourly_today(self):
-        df = self.iso.get_wind_actual_and_forecast_hourly("today")
+        # The first report of a day is published at 12:55 AM
+        with self.travel_to_yesterday(hours=12):
+            df = self.iso.get_wind_actual_and_forecast_hourly("today")
+            today = self.local_start_of_today()
+
+        assert df["Publish Time"].dt.date.unique().tolist() == [today.date()]
 
         # The data should start at the beginning of two days ago
-        assert df[
-            "Interval Start"
-        ].min() == self.local_start_of_today() - pd.DateOffset(days=2)
+        assert df["Interval Start"].min() == today - pd.DateOffset(days=2)
 
         self._check_wind_actual_and_forecast_hourly(df)
 
@@ -129,6 +133,32 @@ class TestErcotAPI(TestHelperMixin):
 
         assert df["Publish Time"].nunique() == 1
         self._check_wind_actual_and_forecast_hourly(df)
+
+    @pytest.mark.parametrize(
+        "method",
+        ["get_wind_actual_and_forecast_hourly", "get_solar_actual_and_forecast_hourly"],
+    )
+    def test_hourly_forecast_latest_is_newest_report(self, method):
+        now = self.local_now()
+        links = [
+            ("https://example.com/download?doc=2", now - pd.Timedelta(minutes=10)),
+            ("https://example.com/download?doc=1", now - pd.Timedelta(minutes=70)),
+        ]
+        with (
+            mock.patch.object(
+                self.iso,
+                "_get_historical_data_links",
+                return_value=links,
+            ),
+            mock.patch.object(
+                self.iso,
+                "_bulk_download_documents",
+                side_effect=NoDataFoundException,
+            ) as download,
+            pytest.raises(NoDataFoundException),
+        ):
+            getattr(self.iso, method)("latest")
+        assert download.call_args.kwargs["doc_ids"] == ["2"]
 
     @pytest.mark.integration
     @api_vcr.use_cassette(
@@ -514,8 +544,10 @@ class TestErcotAPI(TestHelperMixin):
             date.date(),
         ) + pd.DateOffset(days=2)
 
-        # 48 hours of data (2 operating days)
-        assert len(df) == 48
+        # Every hour of 2 operating days
+        assert len(df) == (
+            df["Interval End"].max() - df["Interval Start"].min()
+        ) // pd.Timedelta(hours=1)
 
     """get_load_by_forecast_zone"""
 
@@ -551,8 +583,10 @@ class TestErcotAPI(TestHelperMixin):
             date.date(),
         ) + pd.DateOffset(days=2)
 
-        # 48 hours of data (2 operating days)
-        assert len(df) == 48
+        # Every hour of 2 operating days
+        assert len(df) == (
+            df["Interval End"].max() - df["Interval Start"].min()
+        ) // pd.Timedelta(hours=1)
 
     """get_as_prices"""
 
@@ -812,7 +846,7 @@ class TestErcotAPI(TestHelperMixin):
 
     def test_get_as_reports_dam(self):
         """Test get_as_reports_dam method - long format"""
-        date = self.local_start_of_today() - pd.Timedelta(days=4)
+        date = self.local_start_of_today() - pd.DateOffset(days=4)
 
         with api_vcr.use_cassette(f"test_get_as_reports_dam_{date}.yaml"):
             df = self.iso.get_as_reports_dam(date, verbose=True)
@@ -826,7 +860,7 @@ class TestErcotAPI(TestHelperMixin):
     def test_get_as_reports_sced(self):
         """Test get_as_reports_sced method for SCED ancillary service offers"""
         # SCED AS reports started on December 5, 2025
-        date = self.local_start_of_today() - pd.Timedelta(days=4)
+        date = self.local_start_of_today() - pd.DateOffset(days=4)
 
         with api_vcr.use_cassette(f"test_get_as_reports_sced_{date}.yaml"):
             df = self.iso.get_as_reports_sced(date, verbose=True)
@@ -890,18 +924,64 @@ class TestErcotAPI(TestHelperMixin):
 
     @pytest.mark.integration
     def test_get_as_plan_today_or_latest(self):
-        df = self.iso.get_as_plan("today")
+        # Published at 5 AM
+        with self.travel_to_yesterday(hours=12):
+            df = self.iso.get_as_plan("today")
+            latest = self.iso.get_as_plan("latest")
+            today = self.local_start_of_today()
 
         self._check_as_plan(df)
 
-        assert df["Interval Start"].min() == self.local_start_of_today()
-        assert df["Interval End"].max() == self.local_start_of_today() + pd.DateOffset(
-            days=7,
-        )
+        assert df["Interval Start"].min() == today
+        assert df["Interval End"].max() == today + pd.DateOffset(days=7)
 
-        assert df["Publish Time"].dt.date.unique().tolist() == [self.local_today()]
+        assert df["Publish Time"].dt.date.unique().tolist() == [today.date()]
 
-        assert self.iso.get_as_plan("latest").equals(df)
+        assert latest.equals(df)
+
+    @pytest.mark.parametrize(
+        "method",
+        [
+            "get_as_plan",
+            "get_hourly_resource_outage_capacity",
+            "get_lmp_by_settlement_point",
+            "get_shadow_prices_sced",
+            "get_spp_real_time_15_min",
+        ],
+    )
+    @pytest.mark.parametrize("today_raises", [True, False])
+    def test_latest_returns_yesterday_until_today_is_published(
+        self,
+        method,
+        today_raises,
+    ):
+        get_latest = getattr(self.iso, method)
+        yesterday = self.local_start_of_today() - pd.DateOffset(days=1)
+
+        def get_day(date, verbose=False):
+            if date == yesterday:
+                return pd.DataFrame({"Date": [date]})
+            if today_raises:
+                raise NoDataFoundException
+            return pd.DataFrame()
+
+        with mock.patch.object(self.iso, method, side_effect=get_day):
+            assert get_latest("latest")["Date"].tolist() == [yesterday]
+
+    @pytest.mark.integration
+    @pytest.mark.parametrize(
+        ("method", "time_column"),
+        [
+            ("get_as_plan", "Publish Time"),
+            ("get_hourly_resource_outage_capacity", "Publish Time"),
+            ("get_shadow_prices_sced", "SCED Timestamp"),
+        ],
+    )
+    def test_latest_is_one_recent_day(self, method, time_column):
+        days = getattr(self.iso, method)("latest")[time_column].dt.date.unique()
+        today = self.local_start_of_today()
+        assert len(days) == 1
+        assert days[0] in [today.date(), (today - pd.DateOffset(days=1)).date()]
 
     @pytest.mark.integration
     def test_get_as_plan_historical_date_range(self):
@@ -1054,18 +1134,19 @@ class TestErcotAPI(TestHelperMixin):
 
     @pytest.mark.integration
     def test_get_hourly_resource_outage_capacity_today_or_latest(self):
-        df = self.iso.get_hourly_resource_outage_capacity("today")
+        with self.travel_to_yesterday(hours=12):
+            df = self.iso.get_hourly_resource_outage_capacity("today")
+            latest = self.iso.get_hourly_resource_outage_capacity("latest")
+            today = self.local_start_of_today()
 
         self._check_hourly_resource_outage_capacity(df)
 
-        assert (df["Publish Time"].dt.date == self.local_today()).all()
+        assert (df["Publish Time"].dt.date == today.date()).all()
 
-        assert df["Interval Start"].min() <= self.local_start_of_today()
-        assert df["Interval End"].max() >= self.local_start_of_today() + pd.DateOffset(
-            days=7,
-        )
+        assert df["Interval Start"].min() <= today
+        assert df["Interval End"].max() >= today + pd.DateOffset(days=7)
 
-        assert self.iso.get_hourly_resource_outage_capacity("latest").equals(df)
+        assert latest.equals(df)
 
     @pytest.mark.integration
     def test_get_hourly_resource_outage_capacity_historical_date_range(self):
@@ -1378,17 +1459,18 @@ class TestErcotAPI(TestHelperMixin):
 
     @pytest.mark.integration
     def test_get_shadow_prices_sced_today_and_latest(self):
-        df = self.iso.get_shadow_prices_sced("today", verbose=True)
+        with self.travel_to_yesterday(hours=12):
+            df = self.iso.get_shadow_prices_sced("today", verbose=True)
+            latest = self.iso.get_shadow_prices_sced("latest")
+            today = self.local_start_of_today()
 
         self._check_shadow_prices_sced(df)
 
         # We don't know the exact SCED Timestamps
-        assert df["SCED Timestamp"].min() < self.local_start_of_today() + pd.Timedelta(
-            minutes=5,
-        )
-        assert df["SCED Timestamp"].max() < self.local_now()
+        assert today <= df["SCED Timestamp"].min() < today + pd.Timedelta(minutes=5)
+        assert df["SCED Timestamp"].max() < today + pd.DateOffset(days=1)
 
-        assert self.iso.get_shadow_prices_sced("latest").equals(df)
+        assert latest.equals(df)
 
     @pytest.mark.integration
     def test_get_shadow_prices_sced_historical_range(self):
@@ -1513,7 +1595,9 @@ class TestErcotAPI(TestHelperMixin):
 
         self._check_spp_real_time_15_min(df)
 
-        assert df["Interval Start"].nunique() == 96 * 2
+        assert df["Interval Start"].nunique() == (
+            df["Interval End"].max() - df["Interval Start"].min()
+        ) // pd.Timedelta(minutes=15)
 
         assert df["Interval Start"].min() == self.local_start_of_day(start_date)
         assert df["Interval End"].max() == self.local_start_of_day(end_date)
@@ -1558,7 +1642,9 @@ class TestErcotAPI(TestHelperMixin):
 
         self._check_spp_day_ahead_hourly(df)
 
-        assert df["Interval Start"].nunique() == 24 * 2
+        assert df["Interval Start"].nunique() == (
+            df["Interval End"].max() - df["Interval Start"].min()
+        ) // pd.Timedelta(hours=1)
 
         assert df["Interval Start"].min() == self.local_start_of_day(start_date)
         assert df["Interval End"].max() == self.local_start_of_day(end_date)
@@ -1826,27 +1912,31 @@ class TestErcotAPI(TestHelperMixin):
 
         """
         Now a happy path test, using "actual system load by weather zone" endpoint.
-        Starting from two days ago should result in 48 hourly values (or 24, depending
-            on when the data is released and when the test is run), and there are
+        Two past operating days should result in every hour of them, and there are
             12 columns in the resulting dataframe.
         We are also testing here that datetime objects are correctly parsed into
             the desired date string format that the operatingDayFrom parameter expects.
         """
-        two_days_ago = pd.Timestamp.utcnow() - pd.DateOffset(days=2)
+        start = self.local_start_of_today() - pd.DateOffset(days=4)
+        end = start + pd.DateOffset(days=2)
+        operating_days = {
+            "operatingDayFrom": start,
+            "operatingDayTo": end - pd.Timedelta(seconds=1),
+        }
         actual_by_wzn_endpoint = "/np6-345-cd/act_sys_load_by_wzn"
         two_days_actual_by_wzn = self.iso.hit_ercot_api(
             actual_by_wzn_endpoint,
-            operatingDayFrom=two_days_ago,
+            **operating_days,
         )
         result_rows, result_cols = two_days_actual_by_wzn.shape
-        assert result_rows in {24, 48}
+        assert result_rows == (end - start) // pd.Timedelta(hours=1)
         assert result_cols == 12
 
         """
         Now let's apply a value filter and test it.
         We start by taking the midpoint value between min and max of total load over
-            the last two days, then query with a filter of only values above that,
-            using the totalFrom parameter. There should be fewer than 48 rows, and all
+            the two days, then query with a filter of only values above that,
+            using the totalFrom parameter. There should be fewer rows, and all
             values for total load should be greater than the threshold we put in.
         """
         min_load = two_days_actual_by_wzn["Total"].min()
@@ -1854,7 +1944,7 @@ class TestErcotAPI(TestHelperMixin):
         in_between_load = (max_load + min_load) / 2
         higher_loads_result = self.iso.hit_ercot_api(
             actual_by_wzn_endpoint,
-            operatingDayFrom=two_days_ago,
+            **operating_days,
             totalFrom=in_between_load,
         )
         assert len(higher_loads_result["Total"]) < result_rows
@@ -1862,7 +1952,7 @@ class TestErcotAPI(TestHelperMixin):
 
         """
         Now we test the page_size and max_pages arguments. We know that our two days
-            query returns 24 or 48 results, so if we lower page_size to 10 and max_pages
+            query returns at least 47 results, so if we lower page_size to 10 and max_pages
             to 2, we should only get 20 rows total. We can also use this opportunity to
             test that invalid parameter names are silently ignored.
         """
@@ -1870,7 +1960,7 @@ class TestErcotAPI(TestHelperMixin):
             actual_by_wzn_endpoint,
             page_size=10,
             max_pages=2,
-            operatingDayFrom=two_days_ago,
+            **operating_days,
             wowWhatAFakeParameter=True,
             thisOneIsAlsoFake=42,
         )

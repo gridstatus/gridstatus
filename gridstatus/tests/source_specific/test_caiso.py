@@ -2,7 +2,6 @@ import fcntl
 import io
 import math
 import tempfile
-import time
 from pathlib import Path
 
 # The tests replace time.sleep, so keep the real one.
@@ -15,6 +14,7 @@ import numpy as np
 import pandas as pd
 import pytest
 import requests
+import time_machine
 import urllib3
 
 from gridstatus import CAISO, Markets
@@ -47,16 +47,18 @@ LAST_OASIS_REQUEST_FILE = Path(tempfile.gettempdir()) / "gridstatus_last_oasis_r
 
 
 def _wait_for_oasis_turn() -> None:
-    """Wait until OASIS accepts another request, across all test workers."""
+    """Wait until OASIS accepts another request, across all test workers. Some tests
+    set the clock to another day, so this reads the real one."""
+    real_time = time_machine.escape_hatch.time.time
     with LAST_OASIS_REQUEST_FILE.open("a+") as file:
         fcntl.flock(file, fcntl.LOCK_EX)
         file.seek(0)
         last_request_time = float(file.read() or 0)
-        wait = last_request_time + SECONDS_BETWEEN_OASIS_REQUESTS - time.time()
+        wait = last_request_time + SECONDS_BETWEEN_OASIS_REQUESTS - real_time()
         if wait > 0:
             real_sleep(wait)
         file.truncate(0)
-        file.write(str(time.time()))
+        file.write(str(real_time()))
 
 
 @pytest.fixture(autouse=True)
@@ -606,9 +608,9 @@ class TestCAISO(BaseTestISO):
         [
             (
                 pd.Timestamp.today(tz=iso.default_timezone).normalize()
-                - pd.Timedelta(days=3),
+                - pd.DateOffset(days=3),
                 pd.Timestamp.today(tz=iso.default_timezone).normalize()
-                - pd.Timedelta(days=2),
+                - pd.DateOffset(days=2),
             ),
         ],
     )
@@ -624,9 +626,9 @@ class TestCAISO(BaseTestISO):
         [
             (
                 pd.Timestamp.today(tz=iso.default_timezone).normalize()
-                - pd.Timedelta(days=3),
+                - pd.DateOffset(days=3),
                 pd.Timestamp.today(tz=iso.default_timezone).normalize()
-                - pd.Timedelta(days=2),
+                - pd.DateOffset(days=2),
             ),
         ],
     )
@@ -642,9 +644,9 @@ class TestCAISO(BaseTestISO):
         [
             (
                 pd.Timestamp.today(tz=iso.default_timezone).normalize()
-                - pd.Timedelta(days=3),
+                - pd.DateOffset(days=3),
                 pd.Timestamp.today(tz=iso.default_timezone).normalize()
-                - pd.Timedelta(days=2),
+                - pd.DateOffset(days=2),
             ),
         ],
     )
@@ -660,9 +662,9 @@ class TestCAISO(BaseTestISO):
         [
             (
                 pd.Timestamp.today(tz=iso.default_timezone).normalize()
-                - pd.Timedelta(days=3),
+                - pd.DateOffset(days=3),
                 pd.Timestamp.today(tz=iso.default_timezone).normalize()
-                - pd.Timedelta(days=2),
+                - pd.DateOffset(days=2),
             ),
         ],
     )
@@ -678,9 +680,9 @@ class TestCAISO(BaseTestISO):
         [
             (
                 pd.Timestamp.today(tz=iso.default_timezone).normalize()
-                - pd.Timedelta(days=3),
+                - pd.DateOffset(days=3),
                 pd.Timestamp.today(tz=iso.default_timezone).normalize()
-                - pd.Timedelta(days=2),
+                - pd.DateOffset(days=2),
             ),
         ],
     )
@@ -861,10 +863,8 @@ class TestCAISO(BaseTestISO):
 
             assert df["Interval Start"].min() == self.local_start_of_today()
             assert df[
-                "Interval Start"
-            ].max() == self.local_start_of_today() + pd.Timedelta(
-                hours=23,
-            )
+                "Interval End"
+            ].max() == self.local_start_of_today() + pd.DateOffset(days=1)
 
     @pytest.mark.parametrize("start, end", [(HISTORICAL_START, HISTORICAL_TWO_DAY_END)])
     def test_get_renewables_forecast_dam_historical_range(self, start, end):
@@ -905,8 +905,8 @@ class TestCAISO(BaseTestISO):
         self._check_edam_wind_solar_forecast(df)
 
         assert df["Interval Start"].min() == self.local_start_of_today()
-        assert df["Interval Start"].max() == self.local_start_of_today() + pd.Timedelta(
-            hours=23,
+        assert df["Interval End"].max() == self.local_start_of_today() + pd.DateOffset(
+            days=1,
         )
 
     def test_get_renewables_forecast_hasp_latest(self):
@@ -1151,7 +1151,7 @@ class TestCAISO(BaseTestISO):
         assert df["Interval Start"].min() == self.local_start_of_day(date)
         assert df["Interval Start"].max() == self.local_start_of_day(
             date,
-        ) + pd.Timedelta(hours=23)
+        ) + pd.DateOffset(days=1) - pd.Timedelta(hours=1)
 
     def test_get_curtailment_date_range(self):
         start_date = self.local_start_of_today() - pd.DateOffset(days=5)
@@ -2872,3 +2872,101 @@ class TestCollapseGroupToArray:
         ].iloc[0]
         assert row_08["Groups"] == [1, 2]
         assert row_09["Groups"] == [3, 4]
+
+
+class TestDailyFilesAfterMidnight:
+    """CAISO's current files hold the previous day until the first interval of the new
+    day is published, and the demand file ends with the next midnight."""
+
+    iso = CAISO()
+    day = pd.Timestamp("2026-12-22", tz=CAISO.default_timezone)
+
+    def _serve_files(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        minutes_after_midnight: int,
+    ) -> None:
+        times = [f"{minute // 60:02}:{minute % 60:02}" for minute in range(0, 1440, 5)]
+        published = minutes_after_midnight // 5
+
+        def fuel_mix(day: int, rows: int) -> pd.DataFrame:
+            return pd.DataFrame({"Time": times[:rows], "Solar": day, "Wind": day})
+
+        def demand(day: int, rows: int) -> pd.DataFrame:
+            values = [day] * rows + [None] * (len(times) - rows)
+            last_value = day if rows == len(times) else None
+            return pd.DataFrame(
+                {
+                    "Time": [*times, "00:00"],
+                    "Day ahead forecast": day,
+                    "Current demand": [*values, last_value],
+                },
+            )
+
+        def get(url: str, **kwargs: Any) -> Mock:
+            build = demand if "/demand.csv" in url else fuel_mix
+            if "/current/" in url and published > 0:
+                table = build(22, published)
+            else:
+                table = build(21, len(times))
+            return Mock(text=table.to_csv(index=False))
+
+        monkeypatch.setattr(requests, "get", get)
+
+    @pytest.mark.parametrize("method", ["get_fuel_mix", "get_load"])
+    def test_today_labels_the_previous_days_file_with_its_own_day(
+        self,
+        method: str,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        self._serve_files(monkeypatch, minutes_after_midnight=2)
+        with time_machine.travel(self.day + pd.Timedelta(minutes=2), tick=False):
+            df = getattr(self.iso, method)("today")
+
+        assert df["Interval Start"].min() == self.day - pd.DateOffset(days=1)
+        assert df["Interval End"].max() == self.day
+
+    @pytest.mark.parametrize("method", ["get_fuel_mix", "get_load"])
+    @pytest.mark.parametrize("minutes_after_midnight", [5, 30, 65])
+    def test_today_keeps_the_newest_interval(
+        self,
+        method: str,
+        minutes_after_midnight: int,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        now = self.day + pd.Timedelta(minutes=minutes_after_midnight)
+        self._serve_files(monkeypatch, minutes_after_midnight)
+        with time_machine.travel(now, tick=False):
+            df = getattr(self.iso, method)("today")
+
+        assert df["Interval Start"].min() == self.day
+        assert df["Interval End"].max() == now
+
+    def test_seven_day_outlook_latest_uses_the_previous_day_until_todays_file(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        columns = [
+            "Demand",
+            "Net Demand",
+            "Day-ahead demand forecast",
+            "Day-ahead net demand forecast",
+            "Resource adequacy capacity forecast",
+            "Net resource adequacy capacity forecast",
+            "Reserve requirement",
+            "Reserve requirement forecast",
+            "Resource adequacy credits",
+        ]
+        table = pd.DataFrame(
+            {"Time": ["12/21/2026 00:00", "12/21/2026 00:05"]}
+            | dict.fromkeys(columns, 1),
+        )
+        get = Mock(return_value=Mock(text=table.to_csv(index=False)))
+        monkeypatch.setattr(requests, "get", get)
+
+        with time_machine.travel(self.day + pd.Timedelta(minutes=2), tick=False):
+            with pytest.raises(NoDataFoundException):
+                self.iso.get_seven_day_resource_adequacy_outlook("today")
+            df = self.iso.get_seven_day_resource_adequacy_outlook("latest")
+
+        assert (df["Publish Time"] == self.day - pd.DateOffset(days=1)).all()

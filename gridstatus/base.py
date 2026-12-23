@@ -195,8 +195,8 @@ class ISOBase:
 
     def _latest_lmp_from_today(self, market, locations, **kwargs):
         lmp_method = getattr(self, "_get_lmp", self.get_lmp)
-        lmp_df = lmp_method(
-            date="today",
+        lmp_df = self._today_or_yesterday(
+            lmp_method,
             market=market,
             locations=locations,
             **kwargs,
@@ -211,8 +211,30 @@ class ISOBase:
         latest_df = latest_df[col_order]
         return latest_df
 
+    def _today_or_yesterday(self, method, *args, **kwargs) -> pd.DataFrame:
+        """Today's data, or yesterday's while the source has none for today, as
+        happens just after midnight."""
+        try:
+            data = method(*args, date="today", **kwargs)
+            if not data.empty:
+                return data
+        except NoDataFoundException:
+            pass
+
+        yesterday = pd.Timestamp.now(
+            tz=self.default_timezone,
+        ).normalize() - pd.DateOffset(days=1)
+        try:
+            data = method(*args, date=yesterday, **kwargs)
+        except NotSupported as error:
+            # The source only serves this data for the current day
+            raise NoDataFoundException("No data for today yet") from error
+        if data.empty:
+            raise NoDataFoundException("No data for today or yesterday")
+        return data
+
     def _latest_from_today(self, method, *args, **kwargs):
-        data = method(*args, date="today", **kwargs)
+        data = self._today_or_yesterday(method, *args, **kwargs)
         latest = data.iloc[-1]
 
         latest.index = latest.index.str.lower()

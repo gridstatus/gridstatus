@@ -1657,19 +1657,11 @@ class ISONEAPI:
         """
 
         if date == "latest":
-            # NB: We don't quite know when this is published each day,
-            # and don't have a /current/all option for final data, so grab the full day on "latest"
-            try:
-                return self.get_lmp_real_time_5_min_final("today")
-            except Exception:
-                try:
-                    return self.get_lmp_real_time_5_min_final(
-                        pd.Timestamp.now(self.default_timezone) - pd.DateOffset(days=1),
-                    )
-                except Exception:
-                    return self.get_lmp_real_time_5_min_final(
-                        pd.Timestamp.now(self.default_timezone) - pd.DateOffset(days=2),
-                    )
+            # Final data is published a whole day at a time, so this is its last hour
+            date = self._latest_published_day(
+                "fiveminutelmp/final",
+                verbose=verbose,
+            ).replace(hour=23)
 
         return self._get_lmp_real_time_5_min_hour("final", date, verbose)
 
@@ -1724,10 +1716,9 @@ class ISONEAPI:
             pandas.DataFrame: A DataFrame containing the real-time hourly LMP data.
         """
         if date == "latest":
-            return self.get_lmp_real_time_hourly_prelim("today", verbose)
-        else:
-            url = f"{self.base_url}/hourlylmp/rt/prelim/day/{date.strftime('%Y%m%d')}"
+            date = self._latest_published_day("hourlylmp/rt/prelim", verbose=verbose)
 
+        url = f"{self.base_url}/hourlylmp/rt/prelim/day/{date.strftime('%Y%m%d')}"
         return self._handle_lmp_real_time(url, verbose)
 
     @support_date_range("DAY_START")
@@ -1750,10 +1741,26 @@ class ISONEAPI:
             pandas.DataFrame: A DataFrame containing the real-time hourly LMP data.
         """
         if date == "latest":
-            return self.get_lmp_real_time_hourly_prelim("today", verbose)
+            date = self._latest_published_day("hourlylmp/rt/final", verbose=verbose)
 
         url = f"{self.base_url}/hourlylmp/rt/final/day/{date.strftime('%Y%m%d')}"
         return self._handle_lmp_real_time(url, verbose)
+
+    def _latest_published_day(
+        self,
+        dataset: str,
+        verbose: bool = False,
+    ) -> pd.Timestamp:
+        """The newest day ISO-NE has published any of a dataset for."""
+        response = self.make_api_call(
+            f"{self.base_url}/{dataset}/info",
+            verbose=verbose,
+        )
+        return (
+            pd.Timestamp(response["ServiceInfo"]["LatestBeginDate"])
+            .tz_convert(self.default_timezone)
+            .normalize()
+        )
 
     def _handle_lmp_real_time(
         self,
@@ -1764,9 +1771,14 @@ class ISONEAPI:
         response = self.make_api_call(url)
 
         if interval_minutes == 60:
-            df = pd.DataFrame(response["HourlyLmps"]["HourlyLmp"])
+            records = self._safe_get(response, "HourlyLmps", "HourlyLmp")
         else:
-            df = pd.DataFrame(response["FiveMinLmps"]["FiveMinLmp"])
+            records = self._safe_get(response, "FiveMinLmps", "FiveMinLmp")
+
+        if not records:
+            raise NoDataFoundException(f"No LMP data found at {url}")
+
+        df = pd.DataFrame(records)
 
         df["Interval Start"] = pd.to_datetime(df["BeginDate"], utc=True).dt.tz_convert(
             self.default_timezone,
@@ -2283,6 +2295,10 @@ class ISONEAPI:
             "SPC Load Forecast MW",
             "Strike Price",
         ]
+
+        # ISO-NE leaves the override out of hours that have none
+        if "Expected Closeout Charge Override" not in df:
+            df["Expected Closeout Charge Override"] = float("nan")
 
         for col in numeric_columns:
             df[col] = pd.to_numeric(df[col], errors="coerce")

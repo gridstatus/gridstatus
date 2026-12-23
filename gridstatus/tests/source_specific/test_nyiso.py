@@ -1,4 +1,5 @@
 import io
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Literal
 from unittest.mock import Mock, patch
@@ -86,9 +87,35 @@ class TestNYISO(BaseTestISO):
     def test_get_fuel_mix_latest(self):
         super().test_get_fuel_mix_latest()
 
+    def _check_two_day_range(self, method):
+        """Request yesterday and the day before. The end day is included too when it is
+        in the same month as the start."""
+        today = self.local_start_of_today()
+        start = today - pd.DateOffset(days=2)
+        yesterday = today - pd.DateOffset(days=1)
+
+        df = method(date=start.date(), end=today.date())
+
+        days = set((df["Time"] - pd.Timedelta(seconds=1)).dt.date)
+        assert {start.date(), yesterday.date()} <= days
+        assert start <= df["Time"].min() <= start + pd.Timedelta(minutes=5)
+        assert df["Time"].is_monotonic_increasing
+        assert not df["Time"].duplicated().any()
+        return df
+
+    def test_get_fuel_mix_historical_with_date_range(self):
+        self._check_fuel_mix(self._check_two_day_range(self.iso.get_fuel_mix))
+
     def test_range_two_days_across_month(self):
-        today = gridstatus.utils._handle_date("today", self.iso.default_timezone)
-        first_day_of_month = today.replace(day=1, hour=5, minute=0, second=0)
+        # The latest first day of a month whose file is complete
+        first_day_of_month = (self.local_now() - pd.DateOffset(days=2)).replace(
+            day=1,
+            hour=5,
+            minute=0,
+            second=0,
+            microsecond=0,
+            nanosecond=0,
+        )
         # Calendar-day arithmetic so DST transition days (23h/25h) are handled
         last_day_of_prev_month = first_day_of_month - pd.DateOffset(days=1)
         with nyiso_vcr.use_cassette(
@@ -162,12 +189,22 @@ class TestNYISO(BaseTestISO):
     def test_get_load_latest(self):
         super().test_get_load_latest()
 
-    @pytest.mark.current_data
+    def test_get_load_historical_with_date_range(self):
+        df = self._check_two_day_range(self.iso.get_load)
+        self._check_load(df)
+
+        start = df["Time"].min().normalize()
+        end = start + pd.DateOffset(days=1)
+        assert self.iso.get_load(date=(start, end)).equals(
+            self.iso.get_load(date=start, end=end),
+        )
+
     def test_get_load_contains_zones(self):
         with nyiso_vcr.use_cassette(
             "test_get_load_contains_zones.yaml",
         ):
-            df = self.iso.get_load(date="today")
+            with self.travel_to_yesterday(hours=12):
+                df = self.iso.get_load(date="today")
             nyiso_load_cols = [
                 "Time",
                 "Load",
@@ -311,7 +348,12 @@ class TestNYISO(BaseTestISO):
         with nyiso_vcr.use_cassette(
             f"test_get_lmp_today_{market}.yaml",
         ):
-            super().test_get_lmp_today(market=market)
+            if market == Markets.REAL_TIME_15_MIN:
+                # NYISO only has upcoming intervals, so past days have none
+                df = self.iso.get_lmp("today", market=market)
+                self._check_lmp_columns(df, market)
+            else:
+                super().test_get_lmp_today(market=market)
 
     @with_markets(
         Markets.DAY_AHEAD_HOURLY,
@@ -325,26 +367,49 @@ class TestNYISO(BaseTestISO):
         ):
             super().test_get_lmp_latest(market=market)
 
-    @pytest.mark.parametrize(
-        "market, interval_duration_minutes",
-        [(Markets.REAL_TIME_5_MIN, 5), (Markets.REAL_TIME_15_MIN, 15)],
-    )
-    def test_get_lmp_real_time_today(self, market, interval_duration_minutes):
-        with nyiso_vcr.use_cassette(
-            f"test_get_lmp_real_time_{interval_duration_minutes}_min_today.yaml",
+    def _check_lmp_intervals(self, df, minutes: int):
+        assert len(df) > 0
+        duration = pd.Timedelta(minutes=minutes)
+        assert ((df["Interval End"] - df["Interval Start"]) == duration).all()
+        # NYISO sometimes adds an extra interval, so they can be closer together
+        gaps = df["Interval End"].drop_duplicates().sort_values().diff().dropna()
+        assert (gaps <= duration).all()
+
+    def test_get_lmp_real_time_5_min_today(self):
+        with (
+            nyiso_vcr.use_cassette("test_get_lmp_real_time_5_min_today.yaml"),
+            self.travel_to_yesterday(hours=12),
         ):
-            df = self.iso.get_lmp("today", market=market)
+            df = self.iso.get_lmp("today", market=Markets.REAL_TIME_5_MIN)
+            today = self.local_start_of_today()
 
-            assert (
-                df["Interval End"] - df["Interval Start"]
-                == pd.Timedelta(minutes=interval_duration_minutes)
-            ).all()
+        self._check_lmp_intervals(df, minutes=5)
+        assert df["Interval Start"].min() == today
+        assert df["Interval End"].max() == today + pd.DateOffset(days=1)
 
-            # The 15 minute data only covers upcoming intervals, so near midnight a
-            # single one is left and there are no gaps to check
-            assert len(df) > 0
-            gaps = df["Interval End"].drop_duplicates().sort_values().diff().dropna()
-            assert (gaps <= pd.Timedelta(minutes=interval_duration_minutes)).all()
+    def test_get_lmp_real_time_5_min_up_to_the_latest_interval(self):
+        """The current day's file also has upcoming 15 minute intervals, which must not
+        be labeled as 5 minute data."""
+        with nyiso_vcr.use_cassette(
+            "test_get_lmp_real_time_5_min_up_to_the_latest_interval.yaml",
+        ):
+            today = self.local_start_of_today()
+            df = self.iso.get_lmp(
+                start=today - pd.DateOffset(days=1),
+                end=today + pd.DateOffset(days=1),
+                market=Markets.REAL_TIME_5_MIN,
+            )
+
+        self._check_lmp_intervals(df, minutes=5)
+        assert df["Interval Start"].min() == today - pd.DateOffset(days=1)
+        # Intervals are published up to 5 minutes before they end
+        assert df["Interval End"].max() <= self.local_now() + pd.Timedelta(minutes=10)
+
+    def test_get_lmp_real_time_15_min_today(self):
+        with nyiso_vcr.use_cassette("test_get_lmp_real_time_15_min_today.yaml"):
+            df = self.iso.get_lmp("today", market=Markets.REAL_TIME_15_MIN)
+
+        self._check_lmp_intervals(df, minutes=15)
 
     @pytest.mark.parametrize(
         "market, interval_duration_minutes",
@@ -388,9 +453,7 @@ class TestNYISO(BaseTestISO):
         ):
             df = self.iso.get_lmp("today", market=Markets.REAL_TIME_15_MIN)
 
-            # Skip test if no 15-minute data available yet
-            if df.empty:
-                pytest.skip("No 15-minute data available")
+            assert len(df) > 0
 
             # Test 1: All intervals are exactly 15 minutes
             durations = (
@@ -629,11 +692,18 @@ class TestNYISO(BaseTestISO):
         with nyiso_vcr.use_cassette(
             "test_get_lmp_location_type_generator_today.yaml",
         ):
-            df_gen = self.iso.get_lmp(
-                date="today",
-                market=market,
-                location_type="generator",
+            # NYISO only has upcoming 15 minute intervals, so past days have none
+            clock = (
+                nullcontext()
+                if market == Markets.REAL_TIME_15_MIN
+                else self.travel_to_yesterday(hours=12)
             )
+            with clock:
+                df_gen = self.iso.get_lmp(
+                    date="today",
+                    market=market,
+                    location_type="generator",
+                )
             assert list(df_gen["Location Type"].unique()) == [
                 "Generator",
                 "Reference Bus",
@@ -1266,7 +1336,7 @@ class TestNYISO(BaseTestISO):
             ).all()
 
     def test_zonal_load_forecast_historical_date_range(self):
-        end = self.local_start_of_today() - pd.Timedelta(days=14)
+        end = self.local_start_of_today() - pd.DateOffset(days=14)
         date = end - pd.DateOffset(days=1)
 
         with nyiso_vcr.use_cassette(
@@ -1543,8 +1613,11 @@ class TestNYISO(BaseTestISO):
 
     def test_get_zonal_load_hourly_today(self):
         with nyiso_vcr.use_cassette("test_get_zonal_load_hourly_today.yaml"):
-            df = self.iso.get_zonal_load_hourly("today")
+            with self.travel_to_yesterday(hours=12):
+                df = self.iso.get_zonal_load_hourly("today")
+                today = self.local_start_of_today()
 
+        assert (df["Interval Start"].dt.date == today.date()).all()
         assert df.columns.tolist() == [
             "Interval Start",
             "Interval End",
@@ -1583,7 +1656,7 @@ class TestNYISO(BaseTestISO):
 
     def test_get_interface_limits_and_flows_5_min_historical_date_range(self):
         start = self.local_start_of_today() - pd.DateOffset(days=10)
-        end = start + pd.Timedelta(days=1)
+        end = start + pd.DateOffset(days=1)
 
         with nyiso_vcr.use_cassette(
             f"test_get_interface_limits_and_flows_5_min_historical_date_range_{start.strftime('%Y-%m-%d')}_{end.strftime('%Y-%m-%d')}.yaml",

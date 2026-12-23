@@ -821,7 +821,12 @@ class Ercot(ISOBase):
 
         parsed_date = utils._handle_date(date, self.default_timezone)
 
-        return data[data["Time"].dt.date == parsed_date.date()].reset_index(drop=True)
+        data = data[data["Time"].dt.date == parsed_date.date()].reset_index(drop=True)
+        if data.empty:
+            raise NoDataFoundException(
+                f"No fuel mix on the ERCOT dashboard for {parsed_date.date()}",
+            )
+        return data
 
     def get_fuel_mix_detailed(
         self,

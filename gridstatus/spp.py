@@ -1,6 +1,7 @@
 import urllib
 from collections.abc import Callable
 from enum import StrEnum
+from io import BytesIO
 from typing import BinaryIO
 
 import pandas as pd
@@ -2529,14 +2530,19 @@ class SPP(ISOBase):
             pd.DataFrame: Market Clearing Real Time
         """
         if date == "latest":
-            try:
-                return self.get_market_clearing_real_time("today")
-            except urllib.error.HTTPError:
-                logger.info("Data not available for today, trying yesterday")
-                return self.get_market_clearing_real_time(
-                    self.local_now().normalize() - pd.DateOffset(days=1),
-                    verbose=verbose,
-                )
+            # A day's file is published the next morning, and sometimes that evening
+            today = self.local_now().normalize()
+            for days_ago in range(4):
+                day = today - pd.DateOffset(days=days_ago)
+                try:
+                    return self.get_market_clearing_real_time(day, verbose=verbose)
+                except urllib.error.HTTPError as error:
+                    if error.code != 404:
+                        raise
+                    logger.info(f"Data not available for {day.date()}")
+            raise NoDataFoundException(
+                "No real-time market clearing data found for today or the last 3 days",
+            )
 
         url = f"{FILE_BROWSER_DOWNLOAD_URL}/market-clearing-rtbm?path=/{date.strftime('%Y')}/{date.strftime('%m')}/RTBM-MC-{date.strftime('%Y%m%d')}.csv"
 
@@ -2847,6 +2853,30 @@ class SPP(ISOBase):
 
         return df[cols_to_keep].sort_values(["Interval Start", "Constraint Name"])
 
+    def _read_interchange_trend(
+        self,
+        chart: str,
+        max_attempts: int = 6,
+    ) -> pd.DataFrame:
+        url = f"{MARKETPLACE_BASE_URL}/chart-api/{chart}/asFile"
+        for attempt in range(1, max_attempts + 1):
+            logger.info(f"Downloading {url}")
+            try:
+                response = requests.get(url, timeout=5)
+                break
+            # SPP rewrites its files for about 25 seconds of each minute. A request made
+            # then can get part of the file and a connection held open for a minute.
+            except (
+                requests.exceptions.ChunkedEncodingError,
+                requests.exceptions.ConnectionError,
+                requests.exceptions.Timeout,
+            ) as error:
+                if attempt == max_attempts:
+                    raise
+                logger.warning(f"Incomplete download of {url}, retrying: {error}")
+        response.raise_for_status()
+        return pd.read_csv(BytesIO(response.content))
+
     @support_date_range("MONTH_START")
     def get_interchange_real_time(
         self,
@@ -2887,9 +2917,7 @@ class SPP(ISOBase):
         )
 
         if utils.is_within_last_days(start, days=2, tz=self.default_timezone):
-            url = f"{MARKETPLACE_BASE_URL}/chart-api/interchange-trend/asFile"
-            logger.info(f"Downloading {url}")
-            df = pd.read_csv(url)
+            df = self._read_interchange_trend("interchange-trend")
             return self._process_interchange_real_time(df)
 
         # Historical data: download monthly CSV
@@ -2965,9 +2993,7 @@ class SPP(ISOBase):
         )
 
         if utils.is_within_last_days(start, days=2, tz=self.default_timezone):
-            url = f"{MARKETPLACE_BASE_URL}/chart-api/interchange-trend-swpw/asFile"
-            logger.info(f"Downloading {url}")
-            df = pd.read_csv(url)
+            df = self._read_interchange_trend("interchange-trend-swpw")
             return self._process_interchange_real_time(df)
 
         # Historical data: download monthly CSV

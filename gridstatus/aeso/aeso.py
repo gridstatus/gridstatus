@@ -2,6 +2,7 @@ import io
 import json
 import os
 import re
+from collections.abc import Callable
 from typing import Any, Literal
 
 import pandas as pd
@@ -15,7 +16,7 @@ from gridstatus.aeso.aeso_constants import (
     RESERVES_COLUMN_MAPPING,
     SUPPLY_DEMAND_COLUMN_MAPPING,
 )
-from gridstatus.base import NotSupported
+from gridstatus.base import NoDataFoundException, NotSupported
 from gridstatus.decorators import support_date_range
 from gridstatus.gs_logging import setup_gs_logger
 
@@ -116,6 +117,20 @@ class AESO:
         except json.JSONDecodeError as e:
             raise ValueError(f"Invalid JSON response from API: {e!s}")
 
+    def _get_latest_day(
+        self,
+        get_day: Callable[[pd.Timestamp], pd.DataFrame],
+    ) -> pd.DataFrame:
+        """Get today's data, or yesterday's when AESO has published none for today,
+        which is the case for up to an hour after midnight."""
+        today = pd.Timestamp.now(tz=self.default_timezone).normalize()
+        try:
+            df = get_day(today)
+        except NoDataFoundException:
+            df = pd.DataFrame()
+
+        return get_day(today - pd.DateOffset(days=1)) if df.empty else df
+
     @support_date_range(frequency=None)
     def get_load(
         self,
@@ -130,7 +145,7 @@ class AESO:
             DataFrame containing load data
         """
         if date == "latest":
-            return self.get_load(date="today")
+            return self._get_latest_day(self.get_load)
 
         start_date = pd.Timestamp(date).strftime("%Y-%m-%d")
         end_date = pd.Timestamp(end).strftime("%Y-%m-%d") if end else None
@@ -437,7 +452,7 @@ class AESO:
             DataFrame containing pool price data
         """
         if date == "latest":
-            return self.get_pool_price(date="today")
+            return self._get_latest_day(self.get_pool_price)
         return self._get_pool_price_data(date, end, actual_or_forecast="actual")
 
     @support_date_range(frequency=None)
@@ -454,7 +469,7 @@ class AESO:
             DataFrame containing pool price data
         """
         if date == "latest":
-            return self.get_forecast_pool_price(date="today")
+            return self._get_latest_day(self.get_forecast_pool_price)
         return self._get_pool_price_data(date, end, actual_or_forecast="forecast")
 
     def _get_pool_price_data(
@@ -477,6 +492,8 @@ class AESO:
             endpoint += f"&endDate={end_date}"
         data = self._make_request(endpoint)
         df = pd.json_normalize(data["return"]["Pool Price Report"])
+        if df.empty:
+            raise NoDataFoundException(f"No pool price data found for {start_date}")
         df["Interval Start"] = pd.to_datetime(
             df["begin_datetime_utc"],
             utc=True,
@@ -545,7 +562,7 @@ class AESO:
             DataFrame containing daily average price data
         """
         if date == "latest":
-            return self.get_daily_average_pool_price(date="today")
+            return self._get_latest_day(self.get_daily_average_pool_price)
 
         hourly_df = self._get_pool_price_data(date, end, actual_or_forecast="actual")
         hourly_df["Is On Peak"] = hourly_df["Interval End"].dt.hour.isin(range(8, 24))
@@ -671,7 +688,15 @@ class AESO:
             DataFrame containing system marginal price data with minutely intervals
         """
         if date == "latest":
-            return self.get_system_marginal_price(date="today")
+            current_minute = pd.Timestamp.now(tz=self.default_timezone).floor("min")
+            # A price holds until the next one, so yesterday's last price runs up to now
+            return self._get_latest_day(
+                lambda day: (
+                    self.get_system_marginal_price(date=day)
+                    if day == current_minute.normalize()
+                    else self.get_system_marginal_price(date=day, end=current_minute)
+                ),
+            )
 
         start_date = pd.Timestamp(date).strftime("%Y-%m-%d")
         end_date = pd.Timestamp(end).strftime("%Y-%m-%d") if end else None
@@ -680,6 +705,11 @@ class AESO:
         if end_date:
             endpoint += f"&endDate={end_date}"
         data = self._make_request(endpoint)
+        # A day with no prices yet has no "return" key
+        if "return" not in data:
+            raise NoDataFoundException(
+                f"No system marginal price data found for {start_date}",
+            )
         df = pd.json_normalize(data["return"]["System Marginal Price Report"])
 
         df["Interval Start"] = pd.to_datetime(

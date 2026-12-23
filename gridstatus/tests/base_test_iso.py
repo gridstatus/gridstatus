@@ -1,5 +1,6 @@
 import pandas as pd
 import pytest
+import time_machine
 from pandas.core.dtypes.common import is_numeric_dtype
 
 import gridstatus
@@ -20,6 +21,12 @@ class TestHelperMixin:
 
     def local_start_of_today(self):
         return self.local_start_of_day(self.local_today())
+
+    def travel_to_yesterday(self, hours: int, minutes: int = 0):
+        """Set the clock to a time yesterday, so that a request for "today" reads a day
+        the source has already published, whatever time the test runs."""
+        yesterday = self.local_start_of_today() - pd.DateOffset(days=1)
+        return time_machine.travel(yesterday.replace(hour=hours, minute=minutes))
 
     def _check_ordered_by_time(self, df, col):
         assert isinstance(df, pd.DataFrame)
@@ -74,7 +81,7 @@ class BaseTestISO(TestHelperMixin):
     def test_get_fuel_mix_date_or_start(self):
         num_days = 1
         end = pd.Timestamp.now(tz=self.iso.default_timezone)
-        start = end - pd.Timedelta(days=num_days)
+        start = end - pd.DateOffset(days=num_days)
 
         df = self.iso.get_fuel_mix(date=start.date(), end=end.date())
         self._check_fuel_mix(df)
@@ -115,14 +122,15 @@ class BaseTestISO(TestHelperMixin):
         self._check_fuel_mix(df)
 
     def test_get_fuel_mix_historical_with_date_range(self, time_column="Time"):
-        # range not inclusive, add one to include today
         num_days = 2
-        end = pd.Timestamp.now(
-            tz=self.iso.default_timezone,
-        ) + pd.Timedelta(days=1)
-        start = end - pd.Timedelta(days=num_days)
+        with self.travel_to_yesterday(hours=12):
+            # range not inclusive, add one to include today
+            end = pd.Timestamp.now(
+                tz=self.iso.default_timezone,
+            ) + pd.DateOffset(days=1)
+            start = end - pd.DateOffset(days=num_days)
 
-        df = self.iso.get_fuel_mix(date=start.date(), end=end.date())
+            df = self.iso.get_fuel_mix(date=start.date(), end=end.date())
         self._check_fuel_mix(df)
 
         # make sure right number of days are returned
@@ -135,7 +143,7 @@ class BaseTestISO(TestHelperMixin):
         yesterday = gridstatus.utils._handle_date(
             "today",
             self.iso.default_timezone,
-        ) - pd.Timedelta(days=1)
+        ) - pd.DateOffset(days=1)
         yesterday = yesterday.replace(hour=1, minute=0, second=0, microsecond=0)
         start = yesterday - pd.Timedelta(hours=3)
 
@@ -152,7 +160,7 @@ class BaseTestISO(TestHelperMixin):
         yesterday = gridstatus.utils._handle_date(
             "today",
             self.iso.default_timezone,
-        ) - pd.Timedelta(days=1)
+        ) - pd.DateOffset(days=1)
         start = yesterday.replace(hour=0, minute=5, second=0, microsecond=0)
         end = yesterday.replace(hour=6, minute=5, second=0, microsecond=0)
         df = self.iso.get_fuel_mix(start=start, end=end)
@@ -168,7 +176,8 @@ class BaseTestISO(TestHelperMixin):
         self._check_fuel_mix(df)
 
     def test_get_fuel_mix_today(self):
-        df = self.iso.get_fuel_mix("today")
+        with self.travel_to_yesterday(hours=12):
+            df = self.iso.get_fuel_mix("today")
         self._check_fuel_mix(df)
 
     """get_interconnection_queue"""
@@ -214,7 +223,8 @@ class BaseTestISO(TestHelperMixin):
     # @pytest.mark.parametrize in ISO
     def test_get_lmp_today(self, market=None):
         if market is not None:
-            df = self.iso.get_lmp("today", market=market)
+            with self.travel_to_yesterday(hours=12):
+                df = self.iso.get_lmp("today", market=market)
             assert isinstance(df, pd.DataFrame)
             self._check_lmp_columns(df, market)
 
@@ -223,17 +233,18 @@ class BaseTestISO(TestHelperMixin):
     @pytest.mark.integration
     def test_get_load_historical_with_date_range(self):
         num_days = 2
-        end = pd.Timestamp.now(
-            tz=self.iso.default_timezone,
-        ) + pd.Timedelta(days=1)
-        start = end - pd.Timedelta(days=num_days)
+        with self.travel_to_yesterday(hours=12):
+            end = pd.Timestamp.now(
+                tz=self.iso.default_timezone,
+            ) + pd.DateOffset(days=1)
+            start = end - pd.DateOffset(days=num_days)
 
-        data = self.iso.get_load(date=start.date(), end=end.date())
+            data = self.iso.get_load(date=start.date(), end=end.date())
+            data_tuple = self.iso.get_load(date=(start.date(), end.date()))
+
         self._check_load(data)
         # make sure right number of days are returned
         assert data["Time"].dt.day.nunique() == num_days
-
-        data_tuple = self.iso.get_load(date=(start.date(), end.date()))
 
         assert data_tuple.equals(data)
 
@@ -259,13 +270,15 @@ class BaseTestISO(TestHelperMixin):
     def test_get_load_latest(self):
         df = self.iso.get_load("latest")
         self._check_load(df)
-        today = pd.Timestamp.now(tz=self.iso.default_timezone).date()
-        assert df["Time"].max().date() == today
+        # The newest load is yesterday's until the first interval of the day is published
+        age = pd.Timestamp.now(tz=self.iso.default_timezone) - df["Time"].max()
+        assert age < pd.Timedelta(hours=3)
 
     def test_get_load_today(self):
-        df = self.iso.get_load("today")
+        with self.travel_to_yesterday(hours=12):
+            df = self.iso.get_load("today")
+            today = pd.Timestamp.now(tz=self.iso.default_timezone).date()
         self._check_load(df)
-        today = pd.Timestamp.now(tz=self.iso.default_timezone).date()
 
         # okay as long as one of these columns is only today
         assert (

@@ -1,5 +1,6 @@
 import pandas as pd
 import pytest
+import time_machine
 
 import gridstatus
 from gridstatus import CAISO, IESO, ISONE, MISO, NYISO, PJM, SPP, Ercot
@@ -78,9 +79,13 @@ def test_gridstatus_to_dict():
 def test_end_is_today():
     iso = CAISO()
     num_days = 2
-    end = pd.Timestamp.now(tz=iso.default_timezone) + pd.Timedelta(days=1)
-    start = end - pd.Timedelta(days=num_days)
-    data = iso.get_fuel_mix(date=start.date(), end="today")
+    # CAISO has no data for the current day just after midnight, so make yesterday today
+    yesterday = pd.Timestamp.now(
+        tz=iso.default_timezone,
+    ).normalize() - pd.DateOffset(days=1)
+    with time_machine.travel(yesterday + pd.DateOffset(hours=12)):
+        start = yesterday - pd.DateOffset(days=1)
+        data = iso.get_fuel_mix(date=start.date(), end="today")
     # make sure right number of days are returned
     assert data["Time"].dt.day.nunique() == num_days
 

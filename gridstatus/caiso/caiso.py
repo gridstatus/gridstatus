@@ -162,24 +162,24 @@ def _get_historical(
     # but has nulls for all other columns
     df = df.dropna(subset=df.columns[1:], how="all")
 
+    # Some files end with midnight of the next day. Drop it before reading the time of
+    # the latest value, because it looks like the first interval of the day.
+    if len(df) > 1 and df["Time"].iloc[-1] == "00:00":
+        df = df.iloc[:-1]
+
     # for the latest data, we want to check if the data is actually from the previous day and update the date accordingly
-    if latest:
+    if latest and df[column].notna().any():
         latest_file_time = caiso_utils.check_latest_value_time(df, column)
         current_caiso_time = pd.Timestamp.now(tz=CAISO.default_timezone)
 
         if latest_file_time > current_caiso_time:
-            date = date - pd.Timedelta(days=1)
+            date = date - pd.DateOffset(days=1)
 
     df["Time"] = df["Time"].apply(
         caiso_utils.make_timestamp,
         today=date,
         timezone=CAISO.default_timezone,
     )
-
-    # sometimes returns midnight, which is technically the next day
-    # to be careful, let's check if that is the case before dropping
-    if df.iloc[-1]["Time"].hour == 0:
-        df = df.iloc[:-1]
 
     # insert interval start/end columns
     df.insert(1, "Interval Start", df["Time"])
@@ -546,7 +546,7 @@ class CAISO(ISOBase):
             A DataFrame with columns for Time and each fuel type.
         """
         if date == "latest":
-            mix = self.get_fuel_mix("today", verbose=verbose)
+            mix = self._today_or_yesterday(self.get_fuel_mix, verbose=verbose)
             return mix.tail(1).reset_index(drop=True)
 
         return self._get_historical_fuel_mix(date, verbose=verbose)
@@ -586,7 +586,7 @@ class CAISO(ISOBase):
         """Return load at a previous date in 5 minute intervals"""
 
         if date == "latest":
-            return self.get_load("today", verbose=verbose)
+            return self._today_or_yesterday(self.get_load, verbose=verbose)
 
         return self._get_historical_load(date, verbose=verbose)
 
@@ -619,14 +619,19 @@ class CAISO(ISOBase):
         the URL path.
         """
         if date == "latest":
-            return self.get_seven_day_resource_adequacy_outlook(
-                "today",
-                end=end,
+            return self._today_or_yesterday(
+                self.get_seven_day_resource_adequacy_outlook,
                 verbose=verbose,
             )
 
         publish_day = utils._handle_date(date, self.default_timezone).normalize()
         raw = self._fetch_rtm_forecast_7day_csv(publish_day, verbose=verbose)
+        # The current file is still the previous day's just after midnight
+        first_day = pd.to_datetime(raw["Time"].iloc[0], format="%m/%d/%Y %H:%M")
+        if first_day.date() < publish_day.date():
+            raise NoDataFoundException(
+                f"No seven-day resource adequacy outlook data found for {publish_day.date()}",
+            )
         df = self._parse_rtm_forecast_7day_csv(raw, publish_day)
         if df.empty:
             raise NoDataFoundException(

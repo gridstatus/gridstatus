@@ -9,6 +9,7 @@ import numpy as np
 import pandas as pd
 import pytest
 import requests
+import time_machine
 
 from gridstatus import Markets, NoDataFoundException, NotSupported
 from gridstatus.ercot import (
@@ -119,6 +120,10 @@ class TestErcot(BaseTestISO):
         """Local midnight at the start of the day this many days ago."""
         return self.local_start_of_today() - pd.DateOffset(days=days)
 
+    def _hours_in_day(self, day: pd.Timestamp) -> int:
+        """23 or 25 when daylight saving time starts or ends."""
+        return (day + pd.DateOffset(days=1) - day) // pd.Timedelta(hours=1)
+
     def _half_hour_each_side_of_midnight(self) -> tuple[pd.Timestamp, pd.Timestamp]:
         """A window over yesterday's first midnight, to test day transitions in data
         that has already been published at any time of day."""
@@ -228,13 +233,14 @@ class TestErcot(BaseTestISO):
 
     @pytest.mark.integration
     def test_get_as_plan_today(self):
-        df = self.iso.get_as_plan("today")
+        # Published at 5 AM
+        with self.travel_to_yesterday(hours=12):
+            df = self.iso.get_as_plan("today")
+            today = self.local_start_of_today()
         self._check_as_plan(df)
-        assert df["Interval Start"].min() == self.local_start_of_today()
-        assert df["Interval End"].max() == self.local_start_of_today() + pd.DateOffset(
-            days=7,
-        )
-        assert df["Publish Time"].dt.date.unique().tolist() == [self.local_today()]
+        assert df["Interval Start"].min() == today
+        assert df["Interval End"].max() == today + pd.DateOffset(days=7)
+        assert df["Publish Time"].dt.date.unique().tolist() == [today.date()]
 
     @pytest.mark.integration
     def test_get_as_plan_historical_date(self):
@@ -696,19 +702,47 @@ class TestErcot(BaseTestISO):
     ]
 
     def test_get_fuel_mix_today(self):
-        with api_vcr.use_cassette("test_get_fuel_mix_today.yaml"):
+        with (
+            self.travel_to_yesterday(hours=12),
+            api_vcr.use_cassette("test_get_fuel_mix_today.yaml"),
+        ):
             df = self.iso.get_fuel_mix("today")
+            today = self.local_today()
         self._check_fuel_mix(df)
-        assert df.shape[0] >= 0
+        assert df["Time"].dt.date.unique().tolist() == [today]
         assert df.columns.tolist() == self.fuel_mix_cols
+
+    def _check_fuel_mix_latest_times(self, df):
+        """All of yesterday, then today once ERCOT adds its first reading."""
+        now = self.local_now()
+        assert df["Time"].min() <= self._days_ago(1)
+        assert now - pd.Timedelta(minutes=30) <= df["Time"].max() <= now
+
+    @pytest.mark.parametrize("method", ["get_fuel_mix", "get_fuel_mix_detailed"])
+    def test_fuel_mix_before_first_reading_of_the_day(self, method):
+        dashboard = self.iso._get_json(self.iso.BASE + "/fuel-mix.json")
+        yesterday = min(dashboard["data"])
+        dashboard["data"] = {yesterday: dashboard["data"][yesterday]}
+        just_after_midnight = self.local_start_of_day(yesterday) + pd.DateOffset(
+            days=1,
+            minutes=4,
+        )
+
+        with (
+            mock.patch.object(self.iso, "_get_json", return_value=dashboard),
+            time_machine.travel(just_after_midnight),
+        ):
+            df = getattr(self.iso, method)("latest")
+            with pytest.raises(NoDataFoundException):
+                getattr(self.iso, method)("today")
+
+        assert df["Time"].dt.strftime("%Y-%m-%d").unique().tolist() == [yesterday]
 
     def test_get_fuel_mix_latest(self):
         with api_vcr.use_cassette("test_get_fuel_mix_latest.yaml"):
             df = self.iso.get_fuel_mix("latest")
         self._check_fuel_mix(df)
-        # returns two days of data
-        assert df["Time"].dt.date.nunique() == 2
-        assert df.shape[0] >= 0
+        self._check_fuel_mix_latest_times(df)
         assert df.columns.tolist() == self.fuel_mix_cols
 
     @pytest.mark.skip(reason="Not Applicable")
@@ -764,13 +798,17 @@ class TestErcot(BaseTestISO):
         with api_vcr.use_cassette("test_get_fuel_mix_detailed_latest.yaml"):
             df = self.iso.get_fuel_mix_detailed("latest")
         assert df.columns.tolist() == self.fuel_mix_detailed_columns
-        assert df["Time"].dt.date.nunique() == 2
+        self._check_fuel_mix_latest_times(df)
 
     def test_get_fuel_mix_detailed_today(self):
-        with api_vcr.use_cassette("test_get_fuel_mix_detailed_today.yaml"):
+        with (
+            self.travel_to_yesterday(hours=12),
+            api_vcr.use_cassette("test_get_fuel_mix_detailed_today.yaml"),
+        ):
             df = self.iso.get_fuel_mix_detailed("today")
+            today = self.local_today()
         assert df.columns.tolist() == self.fuel_mix_detailed_columns
-        assert df["Time"].dt.date.nunique() == 1
+        assert df["Time"].dt.date.unique().tolist() == [today]
 
     def test_get_fuel_mix_detailed_interval_split_across_timestamps(self):
         # Ercot sometimes reports a single interval under two timestamps a few seconds
@@ -840,6 +878,62 @@ class TestErcot(BaseTestISO):
     def test_get_load_latest(self):
         super().test_get_load_latest()
 
+    def _check_load_dashboard_day(self, df):
+        """The dashboard has one day, which is yesterday until its first update after
+        midnight."""
+        now = self.local_now()
+        assert now - pd.Timedelta(minutes=15) <= df["Interval End"].max() <= now
+        assert df["Interval End"].min() == df["Interval End"].max().normalize()
+
+    @pytest.mark.integration
+    def test_get_load_today(self):
+        df = self.iso.get_load("today")
+        self._check_load(df)
+        self._check_load_dashboard_day(df)
+
+    @pytest.mark.integration
+    def test_get_load_today_before_first_dashboard_update_of_the_day(self):
+        dashboard = self.iso._get_supply_demand_json()
+        dashboard_day = self.local_start_of_day(
+            pd.Timestamp(dashboard["lastUpdated"]).date(),
+        )
+        with (
+            mock.patch.object(
+                self.iso,
+                "_get_supply_demand_json",
+                return_value=dashboard,
+            ),
+            time_machine.travel(dashboard_day + pd.DateOffset(days=1)),
+        ):
+            df = self.iso.get_load("today")
+
+        # The rows keep the day they belong to
+        self._check_load(df)
+        assert df["Interval End"].dt.date.unique().tolist() == [dashboard_day.date()]
+
+    @pytest.mark.integration
+    def test_get_load_historical_with_date_range(self):
+        today = self.local_start_of_today()
+        yesterday = self._days_ago(1)
+        df = self.iso.get_load(
+            date=yesterday.date(),
+            end=(today + pd.DateOffset(days=1)).date(),
+        )
+
+        # Past days are hourly and today is every five minutes. They are checked apart
+        # because the dashboard can still have yesterday just after midnight.
+        is_today = df["Interval End"] - df["Interval Start"] == pd.Timedelta(minutes=5)
+        self._check_load(df[is_today].reset_index(drop=True))
+        self._check_load_dashboard_day(df[is_today])
+        self._check_load(df[~is_today].reset_index(drop=True))
+        assert set(df.loc[~is_today, "Interval Start"].dt.date) == {yesterday.date()}
+
+        start, end = self._days_ago(4).date(), self._days_ago(2).date()
+        df = self.iso.get_load(date=start, end=end)
+        assert df["Interval Start"].min() == self.local_start_of_day(start)
+        assert df["Interval End"].max() == self.local_start_of_day(end)
+        assert self.iso.get_load(date=(start, end)).equals(df)
+
     @pytest.mark.integration
     def test_get_load_3_days_ago(self):
         today = pd.Timestamp.now(tz=self.iso.default_timezone).date()
@@ -849,10 +943,13 @@ class TestErcot(BaseTestISO):
         assert df["Time"].unique()[0].date() == three_days_ago
 
     @pytest.mark.integration
-    @pytest.mark.current_data
     def test_get_load_by_weather_zone(self):
-        df = self.iso.get_load_by_weather_zone("today")
+        # The day's page does not exist until its first hour is published
+        with self.travel_to_yesterday(hours=12):
+            df = self.iso.get_load_by_weather_zone("today")
+            today = self.local_today()
         self._check_time_columns(df, instant_or_interval="interval")
+        assert df["Interval Start"].dt.date.unique().tolist() == [today]
         cols = (
             [
                 "Time",
@@ -877,8 +974,12 @@ class TestErcot(BaseTestISO):
 
     @pytest.mark.integration
     def test_get_load_by_forecast_zone_today(self):
-        df = self.iso.get_load_by_forecast_zone("today")
+        # The day's page does not exist until its first hour is published
+        with self.travel_to_yesterday(hours=12):
+            df = self.iso.get_load_by_forecast_zone("today")
+            today = self.local_today()
         self._check_time_columns(df, instant_or_interval="interval")
+        assert df["Interval Start"].dt.date.unique().tolist() == [today]
         columns = [
             "Time",
             "Interval Start",
@@ -925,7 +1026,7 @@ class TestErcot(BaseTestISO):
 
     @pytest.mark.integration
     def test_get_load_forecast_historical(self):
-        test_date = (pd.Timestamp.now() - pd.Timedelta(days=2)).date()
+        test_date = self._days_ago(2).date()
         forecast = self.iso.get_load_forecast(date=test_date)
         self._check_forecast(
             forecast,
@@ -1027,7 +1128,9 @@ class TestErcot(BaseTestISO):
 
         assert df.columns.tolist() == ["Interval Start", "Interval End", "Capacity"]
 
-        assert df["Interval Start"].min() == self.local_start_of_today()
+        # From the start of the dashboard's day, which can still be yesterday for a
+        # moment after midnight
+        assert df["Interval Start"].min() == df["Interval Start"].max().normalize()
         # The end time is approximately now
         assert (
             self.local_now() - pd.Timedelta(minutes=5)
@@ -1060,9 +1163,10 @@ class TestErcot(BaseTestISO):
             < self.local_now() + pd.Timedelta(minutes=5)
         )
 
-        assert df["Interval End"].max() >= self.local_start_of_day(
-            self.local_today() + pd.Timedelta(days=1),
-        )
+        # The rest of the day it was published, with one interval starting at midnight
+        assert df["Interval End"].max() == self.local_start_of_day(
+            df["Publish Time"].iloc[0].date(),
+        ) + pd.DateOffset(days=1, minutes=5)
 
         assert (df["Interval End"] - df["Interval Start"]).unique() == pd.Timedelta(
             minutes=5,
@@ -1082,15 +1186,14 @@ class TestErcot(BaseTestISO):
             "Load Forecast",
         ]
 
+        # Six days from the day after it was published. ERCOT's update at midnight can
+        # still start a day earlier, or lack the last hour.
         # Use DateOffset for comparisons because it takes into account DST
-        assert df[
-            "Interval Start"
-        ].min() == self.local_start_of_today() + pd.DateOffset(
-            days=1,
-        )
-        assert df["Interval End"].max() == self.local_start_of_today() + pd.DateOffset(
-            days=7,
-        )
+        publish_day = self.local_start_of_day(df["Publish Time"].iloc[0].date())
+        start = df["Interval Start"].min()
+        end = start + pd.DateOffset(days=6)
+        assert start in [publish_day, publish_day + pd.DateOffset(days=1)]
+        assert end - pd.Timedelta(hours=1) <= df["Interval End"].max() <= end
 
         # This can use a timedelta because it doesn't span a day
         assert (df["Interval End"] - df["Interval Start"]).unique() == pd.Timedelta(
@@ -1120,9 +1223,7 @@ class TestErcot(BaseTestISO):
             tz=self.iso.default_timezone,
         ).normalize()
 
-        two_days_ago = today - pd.Timedelta(
-            days=2,
-        )
+        two_days_ago = self._days_ago(2)
 
         df = self.iso.get_spp(
             start=two_days_ago,
@@ -1141,17 +1242,13 @@ class TestErcot(BaseTestISO):
 
     @pytest.mark.integration
     def test_get_spp_real_time_range(self):
-        today = pd.Timestamp.now(
-            tz=self.iso.default_timezone,
-        ).normalize()
-
-        one_hour_earlier = today - pd.Timedelta(
-            hours=1,
-        )
+        # The last interval of a day is published two minutes after midnight
+        midnight = self._days_ago(1)
+        one_hour_earlier = midnight - pd.Timedelta(hours=1)
 
         df = self.iso.get_spp(
             start=one_hour_earlier,
-            end=today,
+            end=midnight,
             market=Markets.REAL_TIME_15_MIN,
             location_type="Load Zone",
         )
@@ -1159,25 +1256,23 @@ class TestErcot(BaseTestISO):
         # should be 4 intervals in last hour
         assert (df.groupby("Location")["Interval Start"].count() == 4).all()
         assert df["Interval End"].min() > one_hour_earlier
-        assert df["Interval End"].max() <= today
+        assert df["Interval End"].max() <= midnight
 
         self._check_ercot_spp(df, Markets.REAL_TIME_15_MIN, "Load Zone")
 
     @pytest.mark.integration
-    def test_get_spp_real_time_yesterday(self):
-        today = pd.Timestamp.now(tz=self.iso.default_timezone).date()
-        yesterday = today - pd.Timedelta(days=1)
+    def test_get_spp_real_time_past_day(self):
+        date = self._days_ago(2)
 
         df = self.iso.get_spp(
-            date=yesterday,
+            date=date.date(),
             market=Markets.REAL_TIME_15_MIN,
             location_type="Trading Hub",
             verbose=True,
         )
 
-        # assert Interval End max is today
-        assert df["Interval End"].max().date() == today
-        assert df["Interval Start"].min().date() == yesterday
+        assert df["Interval Start"].min() == date
+        assert df["Interval End"].max() == self._days_ago(1)
 
     @pytest.mark.integration
     def test_get_spp_real_time_handles_all_location_types(self):
@@ -1785,7 +1880,7 @@ class TestErcot(BaseTestISO):
 
         assert df["Interval Start"].min() == date
         assert df["Interval Start"].max() == date + pd.DateOffset(days=1, hours=-1)
-        assert df["Interval Start"].nunique() == 24
+        assert df["Interval Start"].nunique() == self._hours_in_day(date)
 
         self._check_highest_price_as_offer_selected_dam(df)
 
@@ -1945,7 +2040,7 @@ class TestErcot(BaseTestISO):
 
     def test_get_as_reports_dam(self):
         """Test get_as_reports_dam method - long format with AS Type column"""
-        start = self.local_start_of_today() - pd.Timedelta(days=4)
+        start = self._days_ago(4)
 
         with api_vcr.use_cassette(
             f"test_get_as_reports_dam_{start}.yaml",
@@ -1988,7 +2083,7 @@ class TestErcot(BaseTestISO):
         """Test get_as_reports_sced method for SCED ancillary service offers"""
         # SCED AS reports started on December 5, 2025
         # The report posts two days later, some time after midnight
-        test_date = self.local_start_of_today() - pd.Timedelta(days=3)
+        test_date = self._days_ago(3)
 
         with api_vcr.use_cassette(
             f"test_get_as_reports_sced_{test_date}.yaml",
@@ -2187,13 +2282,13 @@ class TestErcot(BaseTestISO):
             "Renewable Total",
         ]
 
-        assert df["Time"].min() <= self.local_start_of_today() - pd.Timedelta(
-            # Add the minutes because the times do not line up exactly on the hour
+        # The day of the latest reading and the six days before it. The first reading of
+        # a day is a minute after midnight.
+        assert df["Time"].max() >= self.local_now() - pd.Timedelta(minutes=15)
+        assert df["Time"].min() <= df["Time"].max().normalize() - pd.DateOffset(
             days=6,
             minutes=-5,
         )
-
-        assert df["Time"].max() >= self.local_start_of_today()
 
         assert (
             df["Combined Total"] == (df["Combined Unplanned"] + df["Combined Planned"])
@@ -2325,8 +2420,8 @@ class TestErcot(BaseTestISO):
     """get_planned_outage_capacity_future"""
 
     def test_get_planned_outage_capacity_future(self):
-        start = self.local_start_of_today() - pd.Timedelta(days=1)
-        end = start + pd.Timedelta(days=1)
+        start = self._days_ago(1)
+        end = self.local_start_of_today()
 
         with api_vcr.use_cassette(
             f"test_get_planned_outage_capacity_future_{start}_{end}.yaml",
@@ -2371,12 +2466,12 @@ class TestErcot(BaseTestISO):
 
     @pytest.mark.integration
     def test_get_wind_actual_and_forecast_hourly_historical_date(self):
-        date = self.local_today() - pd.Timedelta(days=1)
-        df = self.iso.get_wind_actual_and_forecast_hourly(date, verbose=True)
+        date = self._days_ago(1)
+        df = self.iso.get_wind_actual_and_forecast_hourly(date.date(), verbose=True)
 
         self._check_hourly_wind_report(df)
 
-        assert df["Publish Time"].nunique() == 24  # One for each hour
+        assert df["Publish Time"].nunique() == self._hours_in_day(date)
         assert df["Publish Time"].min().hour == 0
         assert df["Publish Time"].max().hour == 23
 
@@ -2940,14 +3035,14 @@ class TestErcot(BaseTestISO):
 
     @pytest.mark.integration
     def test_get_system_wide_actual_load_today(self):
-        df = self.iso.get_system_wide_actual_load("today")
+        # The first hour is published at 1:05 AM
+        with self.travel_to_yesterday(hours=12):
+            df = self.iso.get_system_wide_actual_load("today")
+            today = self.local_start_of_today()
 
         cols = ["Time", "Interval Start", "Interval End", "Demand"]
 
-        assert df["Interval Start"].min() == pd.Timestamp(
-            pd.Timestamp.now(tz=self.iso.default_timezone).date(),
-            tz=self.iso.default_timezone,
-        )
+        assert df["Interval Start"].min() == today
         # 1 Hour of data
         assert df.shape[0] == 4
         assert df.columns.tolist() == cols
@@ -2998,10 +3093,10 @@ class TestErcot(BaseTestISO):
 
         assert df["Publish Time"].nunique() == 1
 
-        assert df["Interval Start"].min() == self.local_start_of_today()
-        assert df["Interval End"].max() == self.local_start_of_today() + pd.DateOffset(
-            days=7,
-        )
+        # The first report of a day is published about a minute after midnight
+        publish_day = self.local_start_of_day(df["Publish Time"].iloc[0].date())
+        assert df["Interval Start"].min() == publish_day
+        assert df["Interval End"].max() == publish_day + pd.DateOffset(days=7)
 
     @pytest.mark.integration
     def test_get_short_term_system_adequacy_historical_range(self):
@@ -3080,11 +3175,14 @@ class TestErcot(BaseTestISO):
 
     @pytest.mark.integration
     def test_get_temperature_forecast_by_weather_zone_today(self):
-        df = self.iso.get_temperature_forecast_by_weather_zone("today")
+        # Published at 5 AM
+        with self.travel_to_yesterday(hours=12):
+            df = self.iso.get_temperature_forecast_by_weather_zone("today")
+            today = self.local_today()
         self._check_temperature_forecast_by_weather_zone(df)
 
-        assert df["Publish Time"].nunique() == 1
-        self._assert_temperature_forecast_window(df, self.local_today())
+        assert df["Publish Time"].dt.date.unique().tolist() == [today]
+        self._assert_temperature_forecast_window(df, today)
 
     @pytest.mark.integration
     def test_get_temperature_forecast_by_weather_zone_historical_date(self):
@@ -4055,8 +4153,8 @@ class TestErcot(BaseTestISO):
         assert df.dtypes["Price"] == "float64"
 
     def test_get_as_demand_curves_dam_and_sced_date_range(self):
-        date = pd.Timestamp.now().normalize() - pd.Timedelta(days=2)
-        end = date + pd.Timedelta(days=1)
+        date = self._days_ago(2)
+        end = self._days_ago(1)
 
         with api_vcr.use_cassette(
             f"test_get_as_demand_curves_dam_and_sced_date_range_{date}_{end}.yaml",
@@ -4065,13 +4163,11 @@ class TestErcot(BaseTestISO):
 
         self._check_get_as_demand_curves_dam_and_sced(df)
 
-        assert df["Interval Start"].min() == date.tz_localize(
-            self.iso.default_timezone,
-        )
+        assert df["Interval Start"].min() == date
         # Data extends into the future one day
         assert df["Interval Start"].max() == (
             end + pd.DateOffset(days=1) - pd.Timedelta(hours=1)
-        ).tz_localize(self.iso.default_timezone)
+        )
 
     """get_dam_asdc_aggregated"""
 
@@ -4111,8 +4207,8 @@ class TestErcot(BaseTestISO):
         )
 
     def test_get_dam_asdc_aggregated_date_range(self):
-        date = pd.Timestamp.now().normalize() - pd.Timedelta(days=2)
-        end = date + pd.Timedelta(days=1)
+        date = self._days_ago(2)
+        end = self._days_ago(1)
 
         with api_vcr.use_cassette(
             f"test_get_dam_asdc_aggregated_date_range_{date}_{end}.yaml",
@@ -4121,12 +4217,8 @@ class TestErcot(BaseTestISO):
 
         self._check_get_dam_asdc_aggregated(df)
 
-        assert df["Interval Start"].min() == date.tz_localize(
-            self.iso.default_timezone,
-        )
-        assert df["Interval End"].max() == end.tz_localize(
-            self.iso.default_timezone,
-        )
+        assert df["Interval Start"].min() == date
+        assert df["Interval End"].max() == end
 
     """get_as_deployment_factors_projected"""
 
@@ -4143,8 +4235,8 @@ class TestErcot(BaseTestISO):
         assert df.dtypes["AS Deployment Factors"] == "float64"
 
     def test_get_as_deployment_factors_projected_date_range(self):
-        date = self.local_start_of_today() - pd.Timedelta(days=2)
-        end = date + pd.Timedelta(days=1)
+        date = self._days_ago(2)
+        end = self._days_ago(1)
 
         with api_vcr.use_cassette(
             f"test_get_as_deployment_factors_projected_date_range_{date}_{end}.yaml",
@@ -4396,7 +4488,9 @@ class TestErcot(BaseTestISO):
         )
 
         # Total of 2 days
-        assert df["Interval Start"].nunique() == 48
+        assert df["Interval Start"].nunique() == (
+            df["Interval End"].max() - df["Interval Start"].min()
+        ) // pd.Timedelta(hours=1)
 
     """get_as_deployment_factors_hourly_ruc"""
 
@@ -4508,8 +4602,8 @@ class TestErcot(BaseTestISO):
         assert df.dtypes["Price"] == "float64"
 
     def test_get_as_demand_curves_daily_ruc_date_range(self):
-        date = self.local_start_of_today() - pd.Timedelta(days=2)
-        end = date + pd.Timedelta(days=2)
+        date = self._days_ago(2)
+        end = self.local_start_of_today()
 
         with api_vcr.use_cassette(
             f"test_get_as_demand_curves_daily_ruc_date_range_{date}_{end}.yaml",
@@ -4519,8 +4613,8 @@ class TestErcot(BaseTestISO):
         self._check_daily_ruc_as_demand_curves(df)
 
         assert df["RUC Timestamp"].nunique() == 2
-        assert df["Interval Start"].min() == date + pd.Timedelta(days=1)
-        assert df["Interval Start"].max() == end + pd.Timedelta(hours=23)
+        assert df["Interval Start"].min() == date + pd.DateOffset(days=1)
+        assert df["Interval End"].max() == end + pd.DateOffset(days=1)
 
     """get_as_demand_curves_weekly_ruc"""
 

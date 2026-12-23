@@ -1,4 +1,7 @@
 import json
+import threading
+import urllib.error
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from typing import ClassVar
 from unittest.mock import patch
@@ -6,6 +9,7 @@ from unittest.mock import patch
 import numpy as np
 import pandas as pd
 import pytest
+import requests
 import time_machine
 
 from gridstatus import SPP, Markets, NoDataFoundException, NotSupported
@@ -16,6 +20,7 @@ from gridstatus.spp import (
     BASE_RESERVE_ZONE_FORECAST_URL,
     BASE_SOLAR_AND_WIND_MID_TERM_URL,
     BASE_SOLAR_AND_WIND_SHORT_TERM_URL,
+    FILE_BROWSER_API_URL,
     FILE_BROWSER_DOWNLOAD_URL,
     LOCATION_TYPE_BUS,
     LOCATION_TYPE_HUB,
@@ -64,13 +69,23 @@ class TestSPP(BaseTestISO):
     def now(self):
         return pd.Timestamp.now(tz=self.iso.default_timezone)
 
-    def travel_to_yesterday(self, hours: int, minutes: int = 0):
-        """Set the clock to a time yesterday, so that requests for "today" read a few
-        files that SPP has already published, whatever time the test runs."""
-        yesterday = self.local_start_of_today() - pd.DateOffset(days=1)
-        return time_machine.travel(
-            yesterday + pd.DateOffset(hours=hours, minutes=minutes),
+    def latest_daily_file_date(self, file_system: str) -> pd.Timestamp:
+        """The last day last month with a daily file. Listed, because SPP publishes
+        them about 6 days later and some days never get one, such as 2026-12-10."""
+        last_month = self.local_start_of_today().replace(day=1) - pd.DateOffset(days=1)
+        response = requests.get(
+            FILE_BROWSER_API_URL,
+            params={
+                "fsName": file_system,
+                "type": "folder",
+                "path": last_month.strftime("/%Y/%m/By_Day"),
+            },
+            timeout=60,
         )
+        response.raise_for_status()
+        latest_name = max(file["name"] for file in response.json())
+        date = latest_name.removesuffix(".csv").split("-")[-1]
+        return pd.Timestamp(date, tz=self.iso.default_timezone)
 
     def latest_dst_end(self) -> pd.Timestamp:
         """The start of the most recent second 1am hour. A computed date, because SPP
@@ -334,7 +349,7 @@ class TestSPP(BaseTestISO):
     def test_get_fuel_mix_historical_recent(self):
         yesterday = pd.Timestamp.now(
             tz=self.iso.default_timezone,
-        ).normalize() - pd.Timedelta(days=1)
+        ).normalize() - pd.DateOffset(days=1)
         with api_vcr.use_cassette("test_get_fuel_mix_historical_recent.yaml"):
             fm = self.iso.get_fuel_mix(date=yesterday)
 
@@ -382,7 +397,7 @@ class TestSPP(BaseTestISO):
     def test_get_fuel_mix_by_baa_historical_recent(self):
         yesterday = pd.Timestamp.now(
             tz=self.iso.default_timezone,
-        ).normalize() - pd.Timedelta(days=1)
+        ).normalize() - pd.DateOffset(days=1)
         with api_vcr.use_cassette(
             "test_get_fuel_mix_by_baa_historical_recent.yaml",
         ):
@@ -455,25 +470,27 @@ class TestSPP(BaseTestISO):
         assert df["Interval Start"].nunique() == 1
         # Check that the max interval is relatively recent (within last 24 hours)
         max_interval = df["Interval Start"].max()
-        assert max_interval >= self.local_start_of_today() - pd.Timedelta(days=1)
+        assert max_interval >= self.local_start_of_today() - pd.DateOffset(days=1)
         assert max_interval <= self.local_now() + pd.Timedelta(hours=1)
 
     @pytest.mark.slow
     def test_get_lmp_real_time_5_min_by_location_today(self):
-        with api_vcr.use_cassette(
-            "test_get_lmp_real_time_5_min_by_location_today.yaml",
+        with (
+            self.travel_to_yesterday(hours=12),
+            api_vcr.use_cassette(
+                "test_get_lmp_real_time_5_min_by_location_today.yaml",
+            ),
         ):
             df = self.iso.get_lmp_real_time_5_min_by_location(
                 date="today",
                 verbose=True,
             )
+            start_of_day = self.local_start_of_today()
 
         self._check_lmp_real_time_5_min_by_location(df)
 
-        assert df["Interval Start"].min() >= self.local_start_of_today()
-        assert df["Interval End"].max() >= self.local_now().floor(
-            "5min",
-        ) - pd.DateOffset(minutes=10)
+        assert df["Interval Start"].min() == start_of_day
+        assert df["Interval End"].max() == start_of_day + pd.DateOffset(days=1)
 
     def test_get_lmp_real_time_5_min_by_location_date_range(self):
         three_days_ago = self.local_start_of_today() - pd.DateOffset(days=3)
@@ -559,7 +576,7 @@ class TestSPP(BaseTestISO):
 
     def test_get_lmp_real_time_5_min_by_location_with_daily_files(self):
         """Test that we can get LMP data using daily files."""
-        date = self.local_start_of_today() - pd.DateOffset(days=14)
+        date = self.latest_daily_file_date("rtbm-lmp-by-location")
         with api_vcr.use_cassette(
             f"test_get_lmp_real_time_5_min_by_location_with_daily_files_{date.strftime('%Y%m%d')}.yaml",
         ):
@@ -609,22 +626,24 @@ class TestSPP(BaseTestISO):
         assert df["Interval Start"].nunique() == 1
         # Check that the max interval is relatively recent (within last 24 hours)
         max_interval = df["Interval Start"].max()
-        assert max_interval >= self.local_start_of_today() - pd.Timedelta(days=1)
+        assert max_interval >= self.local_start_of_today() - pd.DateOffset(days=1)
         assert max_interval <= self.local_now() + pd.Timedelta(hours=1)
 
     @pytest.mark.slow
     def test_get_lmp_real_time_5_min_by_bus_today(self):
-        with api_vcr.use_cassette(
-            "test_get_lmp_real_time_5_min_by_bus_today.yaml",
+        with (
+            self.travel_to_yesterday(hours=12),
+            api_vcr.use_cassette(
+                "test_get_lmp_real_time_5_min_by_bus_today.yaml",
+            ),
         ):
             df = self.iso.get_lmp_real_time_5_min_by_bus(date="today", verbose=True)
+            start_of_day = self.local_start_of_today()
 
         self._check_lmp_real_time_5_min_by_bus(df)
 
-        assert df["Interval Start"].min() >= self.local_start_of_today()
-        assert df["Interval End"].max() >= self.local_now().floor(
-            "5min",
-        ) - pd.DateOffset(minutes=10)
+        assert df["Interval Start"].min() == start_of_day
+        assert df["Interval End"].max() == start_of_day + pd.DateOffset(days=1)
 
     def test_get_lmp_real_time_5_min_by_bus_date_range(self):
         three_days_ago = self.local_start_of_today() - pd.DateOffset(days=3)
@@ -849,9 +868,7 @@ class TestSPP(BaseTestISO):
     def test_get_operating_reserves(self):
         yesterday = pd.Timestamp.now(
             tz=self.iso.default_timezone,
-        ).normalize() - pd.Timedelta(
-            days=1,
-        )
+        ).normalize() - pd.DateOffset(days=1)
         yesterday_1210am = yesterday + pd.Timedelta(minutes=10)
         with api_vcr.use_cassette(
             f"test_get_operating_reserves_{yesterday.strftime('%Y%m%d')}_{yesterday_1210am.strftime('%Y%m%d')}.yaml",
@@ -871,9 +888,7 @@ class TestSPP(BaseTestISO):
     def test_get_operative_reserves_last_interval_of_day(self):
         two_days_ago = pd.Timestamp.now(
             tz=self.iso.default_timezone,
-        ).normalize() - pd.Timedelta(
-            days=2,
-        )
+        ).normalize() - pd.DateOffset(days=2)
         two_days_ago_2355 = two_days_ago + pd.Timedelta(hours=23, minutes=55)
 
         with api_vcr.use_cassette(
@@ -1010,7 +1025,7 @@ class TestSPP(BaseTestISO):
 
     def test_get_as_prices_real_time_5_min_with_daily_files(self):
         """Test that we can get AS prices data using daily files."""
-        target_date = self.local_start_of_today() - pd.DateOffset(days=14)
+        target_date = self.latest_daily_file_date("rtbm-mcp")
 
         cassette_name = f"test_get_as_prices_real_time_5_min_daily_files_{target_date.strftime('%Y%m%d')}.yaml"
 
@@ -1584,7 +1599,7 @@ class TestSPP(BaseTestISO):
     def test_get_load_forecast_short_term_historical(self):
         now = self.iso.now()
 
-        three_days_ago = now.normalize() - pd.Timedelta(days=3)
+        three_days_ago = now.normalize() - pd.DateOffset(days=3)
 
         with api_vcr.use_cassette(
             f"test_get_load_forecast_short_term_historical_{three_days_ago.strftime('%Y%m%d')}.yaml",
@@ -1602,11 +1617,8 @@ class TestSPP(BaseTestISO):
     def test_get_load_forecast_short_term_hour_24_handling(self):
         # This test checks we can successfully retrieve the 24th hour of the day
         # which has a 00 ((23 + 1) % 24 = 0) for the hour in the file name.
-        two_days_ago_2350 = (
-            pd.Timestamp.now(tz=self.iso.default_timezone).normalize()
-            - pd.Timedelta(days=2)
-            + pd.Timedelta(hours=23, minutes=50)
-        )
+        two_days_ago = self.local_start_of_today() - pd.DateOffset(days=2)
+        two_days_ago_2350 = two_days_ago.replace(hour=23, minute=50)
 
         one_day_ago_0005 = two_days_ago_2350 + pd.Timedelta(minutes=15)
 
@@ -1625,7 +1637,7 @@ class TestSPP(BaseTestISO):
 
     def test_get_load_forecast_short_term_historical_with_date_range(self):
         now = self.iso.now()
-        three_days_ago = now.normalize() - pd.Timedelta(days=3)
+        three_days_ago = now.normalize() - pd.DateOffset(days=3)
         three_days_ago_0010 = three_days_ago + pd.Timedelta(minutes=10)
 
         with api_vcr.use_cassette(
@@ -1880,7 +1892,7 @@ class TestSPP(BaseTestISO):
     def test_get_load_forecast_mid_term_historical(self):
         now = self.iso.now()
 
-        three_days_ago = now.normalize() - pd.Timedelta(days=3)
+        three_days_ago = now.normalize() - pd.DateOffset(days=3)
 
         with api_vcr.use_cassette(
             f"test_get_load_forecast_mid_term_historical_{three_days_ago.strftime('%Y%m%d')}.yaml",
@@ -1891,13 +1903,13 @@ class TestSPP(BaseTestISO):
 
         # Each file contains data going back into the past
         assert df["Interval Start"].min() <= three_days_ago
-        assert df["Interval Start"].max() >= three_days_ago + pd.Timedelta(days=6)
+        assert df["Interval Start"].max() >= three_days_ago + pd.DateOffset(days=6)
 
         self._check_load_forecast(df, "MID_TERM")
 
     def test_get_load_forecast_mid_term_historical_with_date_range(self):
         now = self.iso.now()
-        three_days_ago = now.normalize() - pd.Timedelta(days=3)
+        three_days_ago = now.normalize() - pd.DateOffset(days=3)
         three_days_ago_0145 = three_days_ago + pd.Timedelta(hours=1, minutes=45)
 
         with api_vcr.use_cassette(
@@ -1973,7 +1985,7 @@ class TestSPP(BaseTestISO):
     def test_get_solar_and_wind_forecast_short_term_historical(self):
         now = self.iso.now()
 
-        three_days_ago = now.normalize() - pd.Timedelta(days=3)
+        three_days_ago = now.normalize() - pd.DateOffset(days=3)
 
         with api_vcr.use_cassette(
             f"test_get_solar_and_wind_forecast_short_term_historical_{three_days_ago.strftime('%Y%m%d')}.yaml",
@@ -1991,11 +2003,8 @@ class TestSPP(BaseTestISO):
     def test_get_solar_and_wind_forecast_short_term_hour_24_handling(self):
         # This test checks we can successfully retrieve the 24th hour of the day
         # which has a 00 ((23 + 1) % 24 = 0) for the hour in the file name.
-        two_days_ago_2350 = (
-            pd.Timestamp.now(tz=self.iso.default_timezone).normalize()
-            - pd.Timedelta(days=2)
-            + pd.Timedelta(hours=23, minutes=50)
-        )
+        two_days_ago = self.local_start_of_today() - pd.DateOffset(days=2)
+        two_days_ago_2350 = two_days_ago.replace(hour=23, minute=50)
 
         one_day_ago_0005 = two_days_ago_2350 + pd.Timedelta(minutes=15)
 
@@ -2014,7 +2023,7 @@ class TestSPP(BaseTestISO):
 
     def test_get_solar_and_wind_forecast_short_term_historical_with_date_range(self):
         now = self.iso.now()
-        three_days_ago = now.normalize() - pd.Timedelta(days=3)
+        three_days_ago = now.normalize() - pd.DateOffset(days=3)
         three_days_ago_0010 = three_days_ago + pd.Timedelta(minutes=10)
 
         with api_vcr.use_cassette(
@@ -2086,7 +2095,7 @@ class TestSPP(BaseTestISO):
         self._check_solar_and_wind_forecast(latest, "MID_TERM")
 
     def test_get_solar_and_wind_forecast_by_reserve_zone_historical(self):
-        publish_time = self.iso.now().normalize() - pd.Timedelta(days=3)
+        publish_time = self.iso.now().normalize() - pd.DateOffset(days=3)
         publish_time = publish_time.replace(hour=10, minute=0, second=0, microsecond=0)
 
         with api_vcr.use_cassette(
@@ -2110,12 +2119,12 @@ class TestSPP(BaseTestISO):
         ]
         assert (df["Publish Time"].unique() == publish_time).all()
         assert df["Reserve Zone"].nunique() > 1
-        assert df["Interval Start"].max() >= publish_time + pd.Timedelta(days=5)
+        assert df["Interval Start"].max() >= publish_time + pd.DateOffset(days=5)
 
     def test_get_solar_and_wind_forecast_mid_term_historical(self):
         now = self.iso.now()
 
-        three_days_ago = now.normalize() - pd.Timedelta(days=3)
+        three_days_ago = now.normalize() - pd.DateOffset(days=3)
 
         with api_vcr.use_cassette(
             f"test_get_solar_and_wind_forecast_mid_term_historical_{three_days_ago.strftime('%Y%m%d')}.yaml",
@@ -2126,13 +2135,13 @@ class TestSPP(BaseTestISO):
 
         # Each file contains data going back into the past
         assert df["Interval Start"].min() <= three_days_ago
-        assert df["Interval Start"].max() >= three_days_ago + pd.Timedelta(days=6)
+        assert df["Interval Start"].max() >= three_days_ago + pd.DateOffset(days=6)
 
         self._check_solar_and_wind_forecast(df, "MID_TERM")
 
     def test_get_solar_and_wind_forecast_mid_term_historical_with_date_range(self):
         now = self.iso.now()
-        three_days_ago = now.normalize() - pd.Timedelta(days=3)
+        three_days_ago = now.normalize() - pd.DateOffset(days=3)
         three_days_ago_0145 = three_days_ago + pd.Timedelta(hours=1, minutes=45)
 
         with api_vcr.use_cassette(
@@ -2954,6 +2963,28 @@ class TestSPP(BaseTestISO):
 
         self._check_market_clearing_real_time(df)
 
+    def test_market_clearing_real_time_latest_before_recent_files_are_published(self):
+        """Just after midnight, the files for today and yesterday are both missing."""
+        published = self.local_start_of_today() - pd.DateOffset(days=3)
+        read_csv = pd.read_csv
+
+        def read_published_csv(url):
+            if published.strftime("%Y%m%d") not in url:
+                raise urllib.error.HTTPError(url, 404, "Not Found", None, None)
+            return read_csv(url)
+
+        with patch("gridstatus.spp.pd.read_csv", side_effect=read_published_csv):
+            df = self.iso.get_market_clearing_real_time(date="latest")
+
+        self._check_market_clearing_real_time(df)
+        assert df["Interval Start"].min() == published
+
+    def test_market_clearing_real_time_latest_no_data(self):
+        not_found = urllib.error.HTTPError("url", 404, "Not Found", None, None)
+        with patch("gridstatus.spp.pd.read_csv", side_effect=not_found):
+            with pytest.raises(NoDataFoundException):
+                self.iso.get_market_clearing_real_time(date="latest")
+
     def test_market_clearing_real_time_date_range(self):
         start = self.local_start_of_today() - pd.DateOffset(days=5)
         end = start + pd.DateOffset(days=2)
@@ -3327,6 +3358,37 @@ class TestSPP(BaseTestISO):
         url = mock_read_csv.call_args[0][0]
         assert url.endswith(f"/historical-tie-flow?path=/{expected_filename}")
         self._check_interchange_real_time(df)
+
+    @pytest.mark.parametrize(
+        "method",
+        ["get_interchange_real_time", "get_west_interchange_real_time"],
+    )
+    def test_interchange_latest_retries_incomplete_download(self, method):
+        """SPP sometimes sends fewer bytes than its Content-Length header states."""
+        body = self._fake_tie_flow_csv("GMTTime").to_csv(index=False).encode()
+        requested_paths = []
+
+        class IncompleteFirstResponse(BaseHTTPRequestHandler):
+            def do_GET(self):
+                requested_paths.append(self.path)
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body[:-20] if len(requested_paths) == 1 else body)
+
+        server = HTTPServer(("127.0.0.1", 0), IncompleteFirstResponse)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        with patch(
+            "gridstatus.spp.MARKETPLACE_BASE_URL",
+            f"http://127.0.0.1:{server.server_port}",
+        ):
+            df = getattr(self.iso, method)("latest")
+        server.shutdown()
+        server.server_close()
+
+        assert len(requested_paths) == 2
+        assert df["Time"].nunique() == 2
+        assert df["Interchange"].notna().all()
 
     """get_west_interchange_real_time"""
 

@@ -139,15 +139,36 @@ class TestPJM(BaseTestISO):
     def test_get_lmp_today(self, market: Markets):
         with pjm_vcr.use_cassette(f"test_get_lmp_today_{market}.yaml"):
             if market in [Markets.REAL_TIME_HOURLY]:
+                # PJM posts these prices on the next business day
                 with pytest.raises(
                     NoDataFoundException,
                     match="No data found for rt_hrl_lmps",
                 ):
                     self.iso.get_lmp("today", market=market)
             else:
-                df = self.iso.get_lmp("today", market=market)
+                with self.travel_to_yesterday(hours=12):
+                    df = self.iso.get_lmp("today", market=market)
+                    today = self.local_today()
                 assert isinstance(df, pd.DataFrame)
                 self._check_lmp_columns(df, market)
+                assert (df["Interval Start"].dt.date == today).all()
+
+    def test_get_lmp_real_time_5_min_last_two_hours(self):
+        # PJM posts verified prices on the next business day, so the last two hours
+        # come from the unverified feed at any time of day
+        end = self.local_now()
+        start = end - pd.Timedelta(hours=2)
+        with pjm_vcr.use_cassette("test_get_lmp_real_time_5_min_last_two_hours.yaml"):
+            df = self.iso.get_lmp(
+                start=start,
+                end=end,
+                market=Markets.REAL_TIME_5_MIN,
+            )
+
+        self._check_lmp_columns(df, Markets.REAL_TIME_5_MIN)
+        assert set(df["Location Id"]) == set(map(int, self.iso.hub_node_ids))
+        assert df["Interval Start"].min() >= start.floor("5min")
+        assert end - pd.Timedelta(hours=1) <= df["Interval Start"].max() < end
 
     @pytest.mark.parametrize(
         "date",
@@ -283,7 +304,10 @@ class TestPJM(BaseTestISO):
         ],
     )
     def test_get_it_sced_lmp_5_min_today(self, date: str):
-        with pjm_vcr.use_cassette(f"test_get_it_sced_lmp_5_min_{date}.yaml"):
+        with (
+            self.travel_to_yesterday(hours=12),
+            pjm_vcr.use_cassette(f"test_get_it_sced_lmp_5_min_{date}.yaml"),
+        ):
             df = self.iso.get_it_sced_lmp_5_min(date)
 
             self._check_it_sced_lmp_5_min(df)
@@ -327,7 +351,10 @@ class TestPJM(BaseTestISO):
         ],
     )
     def test_get_load_today(self, date: str):
-        with pjm_vcr.use_cassette("test_get_load_today.yaml"):
+        with (
+            self.travel_to_yesterday(hours=12),
+            pjm_vcr.use_cassette("test_get_load_today.yaml"),
+        ):
             df = self.iso.get_load(date)
             self._check_load(df)
             today = pd.Timestamp.now(tz=self.iso.default_timezone).date()
@@ -409,14 +436,20 @@ class TestPJM(BaseTestISO):
         with pjm_vcr.use_cassette("test_get_load_forecast_today.yaml"):
             df = self.iso.get_load_forecast("today")
             assert df.columns.tolist() == self.load_forecast_columns
-            assert df["Interval Start"].min() == self.local_start_of_today()
-            assert df[
-                "Interval End"
-            ].max() == self.local_start_of_today() + pd.DateOffset(
+            assert df["Publish Time"].dt.floor("min").nunique() == 1
+
+            # The feed holds only the newest forecast, which starts on the day it was
+            # published. Until about 12:20 AM that is the day before.
+            publish_time = df["Publish Time"].max()
+            assert (
+                self.local_now() - pd.Timedelta(days=1)
+                < publish_time
+                <= self.local_now()
+            )
+            assert df["Interval Start"].min() == publish_time.normalize()
+            assert df["Interval End"].max() == publish_time.normalize() + pd.DateOffset(
                 days=7,
             )
-
-            assert df["Publish Time"].dt.floor("min").nunique() == 1
 
     def test_get_load_forecast_in_past_raises_error(self):
         start_date = self.local_today() - pd.Timedelta(days=1)
@@ -700,7 +733,10 @@ class TestPJM(BaseTestISO):
 
     @pytest.mark.parametrize("date", ["today"])
     def test_get_solar_forecast_hourly_today(self, date):
-        with pjm_vcr.use_cassette(f"test_get_solar_forecast_hourly_{date}.yaml"):
+        with (
+            self.travel_to_yesterday(hours=12),
+            pjm_vcr.use_cassette(f"test_get_solar_forecast_hourly_{date}.yaml"),
+        ):
             df = self.iso.get_solar_forecast_hourly(date)
 
             self._check_solar_forecast(df)
@@ -744,17 +780,21 @@ class TestPJM(BaseTestISO):
             # doesn't include forecast on the next day
             assert df["Publish Time"].max() < self.local_start_of_day(
                 past_date,
-            ) + pd.Timedelta(days=1)
+            ) + pd.DateOffset(days=1)
 
     @pytest.mark.parametrize("date", ["today"])
     def test_get_solar_forecast_5_min_today(self, date):
-        with pjm_vcr.use_cassette(f"test_get_solar_forecast_5_min_{date}.yaml"):
+        with (
+            self.travel_to_yesterday(hours=12),
+            pjm_vcr.use_cassette(f"test_get_solar_forecast_5_min_{date}.yaml"),
+        ):
             df = self.iso.get_solar_forecast_5_min(date)
             self._check_solar_forecast(df)
             assert df["Interval Start"].min() == self.local_start_of_today()
-            assert df["Interval End"].max() >= pd.Timestamp.now(
-                tz=self.iso.default_timezone,
-            ) + pd.Timedelta(hours=2)
+            assert df["Interval End"].max() >= df["Publish Time"].max() + pd.Timedelta(
+                hours=2,
+            )
+            assert (df["Publish Time"].dt.date == self.local_today()).all()
 
     def test_get_solar_forecast_5_min_historical_date(self):
         past_date = self.local_today() - pd.Timedelta(days=10)
@@ -775,7 +815,7 @@ class TestPJM(BaseTestISO):
             # doesn't include forecast on the next day
             assert df["Publish Time"].max() < self.local_start_of_day(
                 past_date,
-            ) + pd.Timedelta(days=1)
+            ) + pd.DateOffset(days=1)
 
     def test_get_solar_forecast_5_min_historical_range(self):
         past_date = self.local_today() - pd.Timedelta(days=5)
@@ -813,7 +853,10 @@ class TestPJM(BaseTestISO):
 
     @pytest.mark.parametrize("date", ["today"])
     def test_get_wind_forecast_hourly_today(self, date):
-        with pjm_vcr.use_cassette(f"test_get_wind_forecast_hourly_{date}.yaml"):
+        with (
+            self.travel_to_yesterday(hours=12),
+            pjm_vcr.use_cassette(f"test_get_wind_forecast_hourly_{date}.yaml"),
+        ):
             df = self.iso.get_wind_forecast_hourly(date)
 
             self._check_wind_forecast(df)
@@ -857,7 +900,10 @@ class TestPJM(BaseTestISO):
 
     @pytest.mark.parametrize("date", ["today"])
     def test_get_wind_forecast_5_min_today(self, date):
-        with pjm_vcr.use_cassette(f"test_get_wind_forecast_5_min_{date}.yaml"):
+        with (
+            self.travel_to_yesterday(hours=12),
+            pjm_vcr.use_cassette(f"test_get_wind_forecast_5_min_{date}.yaml"),
+        ):
             df = self.iso.get_wind_forecast_5_min(date)
             self._check_wind_forecast(df)
             assert df["Interval Start"].min() == self.local_start_of_today()
@@ -892,7 +938,7 @@ class TestPJM(BaseTestISO):
             # doesn't include forecast on the next day
             assert df["Publish Time"].max() < self.local_start_of_day(
                 past_date,
-            ) + pd.Timedelta(days=1)
+            ) + pd.DateOffset(days=1)
 
     def test_get_wind_forecast_5_min_historical_range(self):
         past_date = self.local_today() - pd.Timedelta(days=5)
@@ -954,8 +1000,11 @@ class TestPJM(BaseTestISO):
 
     @pytest.mark.parametrize("date", ["today"])
     def test_get_gen_outages_by_type_with_latest(self, date):
-        start_date_local = self.local_today()
-        with pjm_vcr.use_cassette(f"test_get_gen_outages_by_type_{date}.yaml"):
+        with (
+            self.travel_to_yesterday(hours=12),
+            pjm_vcr.use_cassette(f"test_get_gen_outages_by_type_{date}.yaml"),
+        ):
+            start_date_local = self.local_today()
             df = self.iso.get_gen_outages_by_type(date)
             self._check_gen_outages_by_type(df)
 
@@ -1103,7 +1152,10 @@ class TestPJM(BaseTestISO):
 
     @pytest.mark.parametrize("date", ["today"])
     def test_projected_rto_statistics_at_peak_today(self, date):
-        with pjm_vcr.use_cassette(f"test_projected_rto_statistics_at_peak_{date}.yaml"):
+        with (
+            self.travel_to_yesterday(hours=12),
+            pjm_vcr.use_cassette(f"test_projected_rto_statistics_at_peak_{date}.yaml"),
+        ):
             df = self.iso.get_projected_rto_statistics_at_peak(date)
 
             self._check_projected_rto_statistics_at_peak(df)
@@ -1170,8 +1222,11 @@ class TestPJM(BaseTestISO):
 
     @pytest.mark.parametrize("date", ["today"])
     def test_projected_area_statistics_at_peak_today(self, date):
-        with pjm_vcr.use_cassette(
-            f"test_projected_area_statistics_at_peak_{date}.yaml",
+        with (
+            self.travel_to_yesterday(hours=12),
+            pjm_vcr.use_cassette(
+                f"test_projected_area_statistics_at_peak_{date}.yaml",
+            ),
         ):
             df = self.iso.get_projected_area_statistics_at_peak(date)
 
@@ -1227,11 +1282,14 @@ class TestPJM(BaseTestISO):
 
     @pytest.mark.parametrize("date", ["today"])
     def test_get_solar_generation_5_min_today(self, date):
-        with pjm_vcr.use_cassette(f"test_get_solar_generation_5_min_{date}.yaml"):
+        with (
+            self.travel_to_yesterday(hours=12),
+            pjm_vcr.use_cassette(f"test_get_solar_generation_5_min_{date}.yaml"),
+        ):
             df = self.iso.get_solar_generation_5_min(date)
 
             range_start = self.local_start_of_today()
-            range_end = self.local_start_of_today() + pd.Timedelta(days=1)
+            range_end = self.local_start_of_today() + pd.DateOffset(days=1)
             self._check_pjm_response(
                 df=df,
                 expected_cols=self.expected_five_min_solar_gen_cols,
@@ -1242,7 +1300,7 @@ class TestPJM(BaseTestISO):
     def test_get_solar_generation_5_min_historical_date(self):
         past_date = self.local_today() - pd.Timedelta(days=10)
         range_start = self.local_start_of_day(past_date)
-        range_end = self.local_start_of_day(past_date) + pd.Timedelta(days=1)
+        range_end = self.local_start_of_day(past_date) + pd.DateOffset(days=1)
         with pjm_vcr.use_cassette(
             f"test_get_solar_generation_5_min_{past_date.strftime('%Y-%m-%d')}.yaml",
         ):
@@ -1282,11 +1340,14 @@ class TestPJM(BaseTestISO):
 
     @pytest.mark.parametrize("date", ["today"])
     def test_get_wind_generation_instantaneous_today(self, date):
-        range_start = self.local_start_of_today()
-        range_end = self.local_start_of_today() + pd.Timedelta(days=1)
-        with pjm_vcr.use_cassette(
-            f"test_get_wind_generation_instantaneous_{date}.yaml",
+        with (
+            self.travel_to_yesterday(hours=12),
+            pjm_vcr.use_cassette(
+                f"test_get_wind_generation_instantaneous_{date}.yaml",
+            ),
         ):
+            range_start = self.local_start_of_today()
+            range_end = self.local_start_of_today() + pd.DateOffset(days=1)
             df = self.iso.get_wind_generation_instantaneous(date)
 
             self._check_pjm_response(
@@ -1299,7 +1360,7 @@ class TestPJM(BaseTestISO):
     def test_get_wind_generation_instantaneous_historical_date(self):
         past_date = self.local_today() - pd.Timedelta(days=10)
         range_start = self.local_start_of_day(past_date)
-        range_end = self.local_start_of_day(past_date) + pd.Timedelta(days=1)
+        range_end = self.local_start_of_day(past_date) + pd.DateOffset(days=1)
         with pjm_vcr.use_cassette(
             f"test_get_wind_generation_instantaneous_{past_date.strftime('%Y-%m-%d')}.yaml",
         ):
@@ -1340,10 +1401,13 @@ class TestPJM(BaseTestISO):
 
     @pytest.mark.parametrize("date", ["today"])
     def test_get_operational_reserves_today(self, date):
-        with pjm_vcr.use_cassette(f"test_get_operational_reserves_{date}.yaml"):
+        with (
+            self.travel_to_yesterday(hours=12),
+            pjm_vcr.use_cassette(f"test_get_operational_reserves_{date}.yaml"),
+        ):
             df = self.iso.get_operational_reserves(date)
             range_start = self.local_start_of_today()
-            range_end = self.local_start_of_today() + pd.Timedelta(days=1)
+            range_end = self.local_start_of_today() + pd.DateOffset(days=1)
 
             self._check_pjm_response(
                 df=df,
@@ -1355,7 +1419,7 @@ class TestPJM(BaseTestISO):
     def test_get_operational_reserves_historical_date(self):
         past_date = self.local_today() - pd.Timedelta(days=10)
         range_start = self.local_start_of_day(past_date)
-        range_end = self.local_start_of_day(past_date) + pd.Timedelta(days=1)
+        range_end = self.local_start_of_day(past_date) + pd.DateOffset(days=1)
 
         with pjm_vcr.use_cassette(
             f"test_get_operational_reserves_historical_date_{past_date.strftime('%Y-%m-%d')}.yaml",
@@ -1398,12 +1462,15 @@ class TestPJM(BaseTestISO):
 
     @pytest.mark.parametrize("date", ["today"])
     def test_get_transfer_interface_information_5_min_today(self, date):
-        with pjm_vcr.use_cassette(
-            f"test_get_transfer_interface_information_5_min_{date}.yaml",
+        with (
+            self.travel_to_yesterday(hours=12),
+            pjm_vcr.use_cassette(
+                f"test_get_transfer_interface_information_5_min_{date}.yaml",
+            ),
         ):
             df = self.iso.get_transfer_interface_information_5_min(date)
             range_start = self.local_start_of_today()
-            range_end = self.local_start_of_today() + pd.Timedelta(days=1)
+            range_end = self.local_start_of_today() + pd.DateOffset(days=1)
 
             self._check_pjm_response(
                 df=df,
@@ -1415,7 +1482,7 @@ class TestPJM(BaseTestISO):
     def test_get_transfer_interface_information_5_min_historical_date(self):
         past_date = self.local_today() - pd.Timedelta(days=10)
         range_start = self.local_start_of_day(past_date)
-        range_end = self.local_start_of_day(past_date) + pd.Timedelta(days=1)
+        range_end = self.local_start_of_day(past_date) + pd.DateOffset(days=1)
 
         with pjm_vcr.use_cassette(
             f"test_get_transfer_interface_information_5_min_historical_date_{past_date.strftime('%Y-%m-%d')}.yaml",
@@ -1463,10 +1530,13 @@ class TestPJM(BaseTestISO):
 
     @pytest.mark.parametrize("date", ["today"])
     def test_get_transmission_limits_today(self, date):
-        with pjm_vcr.use_cassette(f"test_get_transmission_limits_{date}.yaml"):
+        with (
+            self.travel_to_yesterday(hours=12),
+            pjm_vcr.use_cassette(f"test_get_transmission_limits_{date}.yaml"),
+        ):
             df = self.iso.get_transmission_limits(date)
             range_start = self.local_start_of_today()
-            range_end = self.local_start_of_today() + pd.Timedelta(days=1)
+            range_end = self.local_start_of_today() + pd.DateOffset(days=1)
 
             self._check_pjm_response(
                 df=df,
@@ -1480,7 +1550,7 @@ class TestPJM(BaseTestISO):
     def test_get_transmission_limits_historical_date(self):
         past_date = self.local_today() - pd.Timedelta(days=10)
         range_start = self.local_start_of_day(past_date)
-        range_end = self.local_start_of_day(past_date) + pd.Timedelta(days=1)
+        range_end = self.local_start_of_day(past_date) + pd.DateOffset(days=1)
 
         with pjm_vcr.use_cassette(
             f"test_get_transmission_limits_historical_date_{past_date.strftime('%Y-%m-%d')}.yaml",
@@ -1531,10 +1601,13 @@ class TestPJM(BaseTestISO):
 
     @pytest.mark.parametrize("date", ["today"])
     def test_get_solar_generation_by_area_today(self, date):
-        with pjm_vcr.use_cassette(f"test_get_solar_generation_by_area_{date}.yaml"):
+        with (
+            self.travel_to_yesterday(hours=12),
+            pjm_vcr.use_cassette(f"test_get_solar_generation_by_area_{date}.yaml"),
+        ):
             df = self.iso.get_solar_generation_by_area(date)
             range_start = self.local_start_of_today()
-            range_end = self.local_start_of_today() + pd.Timedelta(days=1)
+            range_end = self.local_start_of_today() + pd.DateOffset(days=1)
 
             self._check_pjm_response(
                 df=df,
@@ -1546,7 +1619,7 @@ class TestPJM(BaseTestISO):
     def test_get_solar_generation_by_area_historical_date(self):
         past_date = self.local_today() - pd.Timedelta(days=10)
         range_start = self.local_start_of_day(past_date)
-        range_end = self.local_start_of_day(past_date) + pd.Timedelta(days=1)
+        range_end = self.local_start_of_day(past_date) + pd.DateOffset(days=1)
 
         with pjm_vcr.use_cassette(
             f"test_get_solar_generation_by_area_historical_date_{past_date.strftime('%Y-%m-%d')}.yaml",
@@ -1580,10 +1653,13 @@ class TestPJM(BaseTestISO):
 
     @pytest.mark.parametrize("date", ["today"])
     def test_get_wind_generation_by_area_today(self, date):
-        with pjm_vcr.use_cassette(f"test_get_wind_generation_by_area_{date}.yaml"):
+        with (
+            self.travel_to_yesterday(hours=12),
+            pjm_vcr.use_cassette(f"test_get_wind_generation_by_area_{date}.yaml"),
+        ):
             df = self.iso.get_wind_generation_by_area(date)
             range_start = self.local_start_of_today()
-            range_end = self.local_start_of_today() + pd.Timedelta(days=1)
+            range_end = self.local_start_of_today() + pd.DateOffset(days=1)
 
             self._check_pjm_response(
                 df=df,
@@ -1595,7 +1671,7 @@ class TestPJM(BaseTestISO):
     def test_get_wind_generation_by_area_historical_date(self):
         past_date = self.local_today() - pd.Timedelta(days=10)
         range_start = self.local_start_of_day(past_date)
-        range_end = self.local_start_of_day(past_date) + pd.Timedelta(days=1)
+        range_end = self.local_start_of_day(past_date) + pd.DateOffset(days=1)
 
         with pjm_vcr.use_cassette(
             f"test_get_wind_generation_by_area_historical_date_{past_date.strftime('%Y-%m-%d')}.yaml",
@@ -1646,13 +1722,13 @@ class TestPJM(BaseTestISO):
 
     @pytest.mark.parametrize("date", ["today"])
     def test_get_dam_as_market_results_today(self, date):
-        range_start = self.local_start_of_today()
-        range_end = self.local_start_of_today() + pd.Timedelta(days=1)
-        with pjm_vcr.use_cassette(f"test_get_dam_as_market_results_{date}.yaml"):
-            try:
-                df = self.iso.get_dam_as_market_results(date)
-            except NoDataFoundException:
-                pytest.skip("No data found for DAM AS Market Results")
+        with (
+            self.travel_to_yesterday(hours=12),
+            pjm_vcr.use_cassette(f"test_get_dam_as_market_results_{date}.yaml"),
+        ):
+            range_start = self.local_start_of_today()
+            range_end = self.local_start_of_today() + pd.DateOffset(days=1)
+            df = self.iso.get_dam_as_market_results(date)
 
             self._check_pjm_response(
                 df=df,
@@ -1664,7 +1740,7 @@ class TestPJM(BaseTestISO):
     def test_get_dam_as_market_results_historical_date(self):
         past_date = self.local_today() - pd.Timedelta(days=10)
         range_start = self.local_start_of_day(past_date)
-        range_end = self.local_start_of_day(past_date) + pd.Timedelta(days=1)
+        range_end = self.local_start_of_day(past_date) + pd.DateOffset(days=1)
         with pjm_vcr.use_cassette(
             f"test_get_dam_as_market_results_historical_date_{past_date.strftime('%Y-%m-%d')}.yaml",
         ):
@@ -1735,7 +1811,7 @@ class TestPJM(BaseTestISO):
     def test_get_real_time_as_market_results_historical_date(self: "TestPJM") -> None:
         past_date = pd.Timestamp("2026-11-30")
         range_start = self.local_start_of_day(past_date)
-        range_end = self.local_start_of_day(past_date) + pd.Timedelta(days=1)
+        range_end = self.local_start_of_day(past_date) + pd.DateOffset(days=1)
 
         with pjm_vcr.use_cassette(
             f"test_get_real_time_as_market_results_historical_date_{past_date.strftime('%Y-%m-%d')}.yaml",
@@ -1919,7 +1995,7 @@ class TestPJM(BaseTestISO):
         # Test a date before Sep 1, 2022
         past_date = pd.Timestamp("2022-08-15")
         range_start = self.local_start_of_day(past_date)
-        range_end = self.local_start_of_day(past_date) + pd.Timedelta(days=1)
+        range_end = self.local_start_of_day(past_date) + pd.DateOffset(days=1)
 
         with pjm_vcr.use_cassette(
             "test_get_as_market_results_real_time_hourly_historical_date_2022-08-15.yaml",
@@ -2063,12 +2139,14 @@ class TestPJM(BaseTestISO):
 
     @pytest.mark.parametrize("date", ["today"])
     def test_get_forecasted_generation_outages_today(self, date):
-        start_date_local = self.local_today()
-        expected_date = self.to_local_datetime(start_date_local)
-
-        with pjm_vcr.use_cassette(
-            f"test_get_forecasted_generation_outages_{date}.yaml",
+        with (
+            self.travel_to_yesterday(hours=12),
+            pjm_vcr.use_cassette(
+                f"test_get_forecasted_generation_outages_{date}.yaml",
+            ),
         ):
+            start_date_local = self.local_today()
+            expected_date = self.to_local_datetime(start_date_local)
             df = self.iso.get_forecasted_generation_outages(date)
             self._check_forecasted_gen_outages(df)
             assert (df["Publish Time"] == expected_date).all()
@@ -2230,8 +2308,8 @@ class TestPJM(BaseTestISO):
             )
 
     def test_get_settlements_verified_lmp_hourly_date_range(self):
-        # Data is only available more than 30 days in the past
-        start = self.local_start_of_today() - pd.DateOffset(days=32)
+        # PJM posts each month on the fifth business day of the next month
+        start = self.local_start_of_today() - pd.DateOffset(days=45)
         end = start + pd.Timedelta(hours=4)
         with pjm_vcr.use_cassette(
             f"test_get_settlements_verified_lmp_hourly_date_range_{start.strftime('%Y-%m-%d')}_{end.strftime('%Y-%m-%d')}.yaml",
@@ -2306,7 +2384,10 @@ class TestPJM(BaseTestISO):
     @pytest.mark.parametrize("date", ["today"])
     def test_get_area_control_error_today(self, date: str):
         """Test getting area control error data for today"""
-        with pjm_vcr.use_cassette(f"test_get_area_control_error_{date}.yaml"):
+        with (
+            self.travel_to_yesterday(hours=12),
+            pjm_vcr.use_cassette(f"test_get_area_control_error_{date}.yaml"),
+        ):
             df = self.iso.get_area_control_error(date)
 
             assert isinstance(df, pd.DataFrame)
@@ -2319,7 +2400,7 @@ class TestPJM(BaseTestISO):
             assert df["Time"].min() <= self.local_start_of_today() + pd.Timedelta(
                 seconds=15,
             )
-            assert df["Time"].max() <= self.local_start_of_today() + pd.Timedelta(
+            assert df["Time"].max() <= self.local_start_of_today() + pd.DateOffset(
                 days=1,
             )
 
@@ -2354,8 +2435,11 @@ class TestPJM(BaseTestISO):
 
     @pytest.mark.parametrize("date", ["today"])
     def test_get_dispatched_reserves_prelim_today(self, date):
-        with pjm_vcr.use_cassette(
-            f"test_get_dispatched_reserves_prelim_today_{date}.yaml",
+        with (
+            self.travel_to_yesterday(hours=12),
+            pjm_vcr.use_cassette(
+                f"test_get_dispatched_reserves_prelim_today_{date}.yaml",
+            ),
         ):
             df = self.iso.get_dispatched_reserves_prelim(date)
 
@@ -2365,18 +2449,12 @@ class TestPJM(BaseTestISO):
             assert df["Interval Start"].min() >= self.local_start_of_today()
             assert df[
                 "Interval End"
-            ].max() <= self.local_start_of_today() + pd.Timedelta(days=1)
+            ].max() <= self.local_start_of_today() + pd.DateOffset(days=1)
 
             assert df["Ancillary Service"].dtype == object
             assert df["Area"].dtype == object
-            assert (
-                df["Area"].unique().tolist().sort()
-                == self.expected_reserve_areas.sort()
-            )
-            assert (
-                df["Ancillary Service"].unique().tolist().sort()
-                == self.expected_ancillary_services.sort()
-            )
+            assert set(df["Area"]) == set(self.expected_reserve_areas)
+            assert set(df["Ancillary Service"]) == set(self.expected_ancillary_services)
             assert df["Reserve Type"].dtype == object
             assert df["Reserve Quantity"].dtype in [np.float64, np.int64]
             assert df["Reserve Requirement"].dtype in [np.float64, np.int64]
@@ -2400,18 +2478,12 @@ class TestPJM(BaseTestISO):
             assert df["Interval Start"].min() >= self.local_start_of_day(past_date)
             assert df["Interval End"].max() <= self.local_start_of_day(
                 past_end_date,
-            ) + pd.Timedelta(days=1)
+            ) + pd.DateOffset(days=1)
 
             assert df["Ancillary Service"].dtype == object
             assert df["Area"].dtype == object
-            assert (
-                df["Area"].unique().tolist().sort()
-                == self.expected_reserve_areas.sort()
-            )
-            assert (
-                df["Ancillary Service"].unique().tolist().sort()
-                == self.expected_ancillary_services.sort()
-            )
+            assert set(df["Area"]) == set(self.expected_reserve_areas)
+            assert set(df["Ancillary Service"]) == set(self.expected_ancillary_services)
             assert df["Reserve Type"].dtype == object
             assert df["Reserve Quantity"].dtype in [np.float64, np.int64]
             assert df["Reserve Requirement"].dtype in [np.float64, np.int64]
@@ -2438,7 +2510,8 @@ class TestPJM(BaseTestISO):
     ]
 
     def test_get_dispatched_reserves_verified_historical_range(self):
-        past_date = self.local_today() - pd.Timedelta(days=5)
+        # PJM posts these on business days, so a long weekend delays them
+        past_date = self.local_today() - pd.Timedelta(days=10)
         past_end_date = past_date + pd.Timedelta(days=2)
         with pjm_vcr.use_cassette(
             f"test_get_dispatched_reserves_verified_historical_range_{past_date.strftime('%Y-%m-%d')}_{past_end_date.strftime('%Y-%m-%d')}.yaml",
@@ -2453,18 +2526,12 @@ class TestPJM(BaseTestISO):
             assert df["Interval Start"].min() >= self.local_start_of_day(past_date)
             assert df["Interval End"].max() <= self.local_start_of_day(
                 past_end_date,
-            ) + pd.Timedelta(days=1)
+            ) + pd.DateOffset(days=1)
 
             assert df["Ancillary Service"].dtype == object
             assert df["Area"].dtype == object
-            assert (
-                df["Area"].unique().tolist().sort()
-                == self.expected_reserve_areas.sort()
-            )
-            assert (
-                df["Ancillary Service"].unique().tolist().sort()
-                == self.expected_ancillary_services.sort()
-            )
+            assert set(df["Area"]) == set(self.expected_reserve_areas)
+            assert set(df["Ancillary Service"]) == set(self.expected_ancillary_services)
             assert df["Reserve Type"].dtype == object
             assert df["Total Reserve"].dtype in [np.float64, np.int64]
             assert df["Reserve Requirement"].dtype in [np.float64, np.int64]
@@ -2548,8 +2615,11 @@ class TestPJM(BaseTestISO):
 
     @pytest.mark.parametrize("date", ["today"])
     def test_get_lmp_real_time_unverified_hourly_latest(self, date):
-        with pjm_vcr.use_cassette(
-            f"test_get_lmp_real_time_unverified_hourly_{date}.yaml",
+        with (
+            self.travel_to_yesterday(hours=12),
+            pjm_vcr.use_cassette(
+                f"test_get_lmp_real_time_unverified_hourly_{date}.yaml",
+            ),
         ):
             df = self.iso.get_lmp_real_time_unverified_hourly(
                 date,
@@ -2702,13 +2772,16 @@ class TestPJM(BaseTestISO):
 
     @pytest.mark.parametrize("date", ["today"])
     def test_get_tie_flows_5_min_today(self, date):
-        with pjm_vcr.use_cassette(f"test_get_tie_flows_5_min_{date}.yaml"):
+        with (
+            self.travel_to_yesterday(hours=12),
+            pjm_vcr.use_cassette(f"test_get_tie_flows_5_min_{date}.yaml"),
+        ):
             df = self.iso.get_tie_flows_5_min(date)
             self._check_tie_flows_5_min(df)
             assert df["Interval Start"].min() == self.local_start_of_today()
             assert df[
                 "Interval End"
-            ].max() <= self.local_start_of_today() + pd.Timedelta(days=1)
+            ].max() <= self.local_start_of_today() + pd.DateOffset(days=1)
 
     def test_get_tie_flows_5_min_historical_date(self):
         past_date = self.local_today() - pd.Timedelta(days=10)
@@ -2720,7 +2793,7 @@ class TestPJM(BaseTestISO):
             assert df["Interval Start"].min() == self.local_start_of_day(past_date)
             assert df["Interval End"].max() == self.local_start_of_day(
                 past_date,
-            ) + pd.Timedelta(days=1)
+            ) + pd.DateOffset(days=1)
 
     def test_get_tie_flows_5_min_historical_range(self):
         past_date = self.local_today() - pd.Timedelta(days=5)
@@ -2750,7 +2823,10 @@ class TestPJM(BaseTestISO):
         assert df["Instantaneous Dispatch Rate"].dtype == np.float64
 
     def test_get_instantaneous_dispatch_rates_today(self):
-        with pjm_vcr.use_cassette("test_get_instantaneous_dispatch_rates_today.yaml"):
+        with (
+            self.travel_to_yesterday(hours=12),
+            pjm_vcr.use_cassette("test_get_instantaneous_dispatch_rates_today.yaml"),
+        ):
             df = self.iso.get_instantaneous_dispatch_rates("today")
             self._check_instantaneous_dispatch_rates(df)
 
@@ -2762,15 +2838,22 @@ class TestPJM(BaseTestISO):
                 <= self.local_start_of_today() + pd.Timedelta(seconds=15)
             )
 
-            # The maximum interval start should be within 30 seconds of the current time
-            assert (
-                self.local_now()
-                - pd.Timedelta(
-                    seconds=30,
-                )
-                <= df["Interval Start"].max()
-                <= self.local_now()
-            )
+            assert df[
+                "Interval Start"
+            ].max() < self.local_start_of_today() + pd.DateOffset(days=1)
+
+    def test_get_instantaneous_dispatch_rates_last_ten_minutes(self):
+        end = self.local_now()
+        start = end - pd.Timedelta(minutes=10)
+        with pjm_vcr.use_cassette(
+            "test_get_instantaneous_dispatch_rates_last_ten_minutes.yaml",
+        ):
+            df = self.iso.get_instantaneous_dispatch_rates(start, end)
+
+        self._check_instantaneous_dispatch_rates(df)
+        assert df["Interval Start"].min() >= start.floor("min")
+        # The newest rate should be within 30 seconds of the requested end
+        assert end - pd.Timedelta(seconds=30) <= df["Interval Start"].max() < end
 
     def test_get_instantaneous_dispatch_rates_date_range(self):
         start = self.local_start_of_today() - pd.DateOffset(days=2)
@@ -3200,7 +3283,7 @@ class TestPJM(BaseTestISO):
             assert df["Interval Start"].min() >= self.local_start_of_day(past_date)
             assert df["Interval End"].max() <= self.local_start_of_day(
                 past_end_date,
-            ) + pd.Timedelta(days=1)
+            ) + pd.DateOffset(days=1)
 
     """get_cleared_virtuals_daily"""
 
@@ -3219,11 +3302,16 @@ class TestPJM(BaseTestISO):
         assert df["Dec MW"].dtype in [np.float64, np.int64]
         assert df["Inc MW"].dtype in [np.float64, np.int64]
         assert df["UTC MW"].dtype in [np.float64, np.int64]
-        assert (df["Interval End"] - df["Interval Start"] == pd.Timedelta(days=1)).all()
+        assert (
+            df["Interval End"] == df["Interval Start"] + pd.DateOffset(days=1)
+        ).all()
 
     @pytest.mark.parametrize("date", ["today"])
     def test_get_cleared_virtuals_daily_latest(self, date):
-        with pjm_vcr.use_cassette(f"test_get_cleared_virtuals_daily_{date}.yaml"):
+        with (
+            self.travel_to_yesterday(hours=12),
+            pjm_vcr.use_cassette(f"test_get_cleared_virtuals_daily_{date}.yaml"),
+        ):
             df = self.iso.get_cleared_virtuals_daily(date)
             self._check_cleared_virtuals_daily(df)
             assert df["Interval Start"].min() >= self.local_start_of_today()
@@ -3239,7 +3327,7 @@ class TestPJM(BaseTestISO):
             assert df["Interval Start"].min() >= self.local_start_of_day(past_date)
             assert df["Interval End"].max() <= self.local_start_of_day(
                 past_end_date,
-            ) + pd.Timedelta(days=1)
+            ) + pd.DateOffset(days=1)
 
     """get_inc_and_dec_bids_day_ahead_hourly"""
 
@@ -3280,7 +3368,7 @@ class TestPJM(BaseTestISO):
             assert df["Interval Start"].min() >= self.local_start_of_day(past_date)
             assert df["Interval End"].max() <= self.local_start_of_day(
                 past_end_date,
-            ) + pd.Timedelta(days=1)
+            ) + pd.DateOffset(days=1)
 
     """get_sync_reserve_events"""
 

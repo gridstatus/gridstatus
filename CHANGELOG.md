@@ -39,6 +39,7 @@
 
 #### AESO
 * Transmission outage reports can be read back to the earliest one. The search stopped after 100 publications, about a year.
+* `"latest"` load and prices return the previous day until AESO publishes the new one, and price methods raise `NoDataFoundException` instead of `KeyError` when there is no data.
 
 #### CAISO
 * `get_curtailment`, `get_caiso_renewables_report` and the nine daily energy storage methods (`get_storage_awards_fmm`, `get_storage_awards_ifm`, `get_storage_awards_rtd`, `get_storage_energy_awards_ruc`, `get_storage_energy_bids_fmm`, `get_storage_energy_bids_ifm`, `get_storage_soc_fmm`, `get_storage_soc_hourly`, `get_storage_soc_rtd`) place values on the right hour on DST change days. CAISO's daily reports always hold a 24-hour wall clock (288 five-minute values), but the values were laid out as consecutive intervals from midnight. On a DST end day every value after 1 AM was stamped one hour early and the last hour of the day was missing; on a DST start day every value after 2 AM was stamped one hour late and the last hour spilled into the next day. The report's single 1 AM hour on a DST end day is placed in the first (daylight time) hour, and the 2 AM slots of a DST start day, which CAISO leaves empty, are dropped.
@@ -48,6 +49,9 @@
 * `get_price_corrections` logs why each failed attempt failed: the HTTP status, or the OASIS error code and description, such as `1015` while OASIS is still building the summary. Failed attempts were retried without a log, so a trade date that returned nothing gave no reason.
 * `get_renewables_forecast_rtd("latest")` and `get_renewables_forecast_hasp("latest")` no longer raise `KeyError` when the next interval isn't published yet. The RTD result can include the current interval.
 * Daily energy storage methods raise `NotSupported` for `"latest"` instead of a date parsing error.
+* `get_load`, `get_fuel_mix` and `get_storage` keep the newest interval between midnight and 1 AM Pacific, which was always dropped. Just after midnight, `get_load("today")` could return the whole previous day's load labeled as today, because the previous day's file ends with a midnight row.
+* `get_seven_day_resource_adequacy_outlook("today")` raises `NoDataFoundException` while CAISO still serves the previous day's file, instead of giving it today's `Publish Time`.
+* `"latest"` returns the previous day's newest data until CAISO publishes the first of the new day, for LMPs, load, fuel mix, storage and the seven-day outlook.
 
 #### EIA
 * `get_dataset` returns `MW` as floats for `electricity/rto/interchange-data` and `electricity/rto/region-sub-ba-data`. The EIA API sends values as strings, and these two datasets passed them through, so `df["MW"].sum()` joined the strings (`'-433-96'`) instead of adding them.
@@ -70,13 +74,25 @@
 * Disclosure curves with the default list output are built from whole arrays, about 6 times faster with the same output.
 * `ErcotAPI` never waits less than its backoff delay when rate limited, retries rate-limited AS report downloads, and reports the HTTP status when it can't get a token.
 * `ErcotAPI.get_system_load_charging_4_seconds` drops the duplicate rows ERCOT publishes when DST ends.
+* `get_fuel_mix` and `get_fuel_mix_detailed` raise `NoDataFoundException` for a date with no readings instead of returning an empty frame.
+* `ErcotAPI` `"latest"` returns the previous day until ERCOT publishes today's data for the AS plan, settlement point LMPs, 15-minute settlement point prices, hourly outage capacity and SCED shadow prices, and the newest report for hourly wind and solar.
+* `ErcotAPI` `"latest"` no longer raises `AttributeError` for the DAM and SCED ancillary service reports and 15-minute settlement point prices.
+* `ErcotAPI.get_lmp_by_settlement_point` raises `NoDataFoundException` when ERCOT returns no rows.
+* `ErcotAPI` bulk downloads wait up to 90 seconds for ERCOT to start sending, which takes over 20 seconds for hundreds of documents.
 
 #### IESO
 * Requests to `www.ieso.ca` (`get_forecast_surplus_baseload_generation`) verify against certifi's roots plus the bundled DigiCert Global G2 TLS RSA SHA256 2020 CA1 intermediate, instead of a bundled chain that replaced certifi. The intermediate still covers the server leaving it out of its chain, and a move to another root that certifi trusts no longer breaks these requests.
+* Requests are tried up to 3 times when IESO drops the connection.
+* `get_forecast_surplus_baseload_generation` raises `NoDataFoundException` for a day IESO skipped, such as December 14, 2026, instead of an XML parsing error, and `"latest"` returns the newest forecast of the last week.
 
 #### ISONE
 * `ISONEAPI.get_lmp_real_time_5_min_prelim` and `get_lmp_real_time_5_min_final` return both 1 AM hours on the DST end day. The API serves the daylight-time 1 AM hour under `starthour/00` and the standard-time one under `starthour/01`, so a request for the daylight-time hour returned the standard-time hour instead, and a range covering both hours returned the standard-time hour twice. On November 1, 2026, real-time runs that started after 1:00 EDT never received 1:05 to 1:55 EDT. Each request now returns only its own hour.
 * `ISONEAPI` errors give the HTTP status and leave out the query parameters.
+* `"latest"` works just after midnight, and days without data raise `NoDataFoundException`. Fuel mix, load, solar and wind forecasts use the previous day until ISO-NE publishes the new one, and final reserve zone prices look back a week.
+* `Publish Time` of `get_solar_forecast` and `get_wind_forecast` is 10:00 on the days the clocks change, instead of 9:00 or 11:00.
+* `get_fuel_mix`, `get_load` and the LMP methods localize the repeated 1 AM hour when the data has only one of the two hours.
+* `ISONEAPI.get_lmp_real_time_hourly_final("latest")` returns final prices instead of preliminary ones. The hourly and 5-minute final `"latest"` methods use the newest day ISO-NE has published.
+* `ISONEAPI` day-ahead ancillary service strike prices no longer fail when ISO-NE leaves out the closeout charge override.
 
 #### MISO
 * `MISOAPI` requests now time out (10 seconds to connect, 120 seconds without a response) and raise `requests.Timeout`. They previously had no timeout, so a connection the API stopped answering could block a call indefinitely.
@@ -85,6 +101,9 @@
 * `get_fuel_mix` for yesterday returns only yesterday, and the latest zonal load uses EST.
 * `MISOAPI` waits as long as a rate limit's `Retry-After` header asks.
 * Final five-minute LMP files are read about 10 times faster.
+* `"latest"` for load, solar and wind forecasts, look-ahead and zonal load returns the newest published file instead of failing until the day's file is out.
+* Yesterday's fuel mix and 5-minute LMPs no longer return the day before just after midnight.
+* Missing load forecast and look-ahead files raise `NoDataFoundException` instead of `HTTPError`.
 
 #### NYISO
 * `NYISO.get_interconnection_queue` returns real withdrawn projects. The `Withdrawn` sheet's blank padding rows, which have only `State` filled in, were returned as about 1,060 empty Withdrawn projects, and a title row added above the `Cluster Projects-Withdrawn` header made all of its 312 projects come back with empty values. Blank rows are now dropped and the header row is found by its `Queue Pos.` cell, so on November 26, 2026 the queue held 2,148 projects instead of 3,215, and `Interconnection Location` was missing for 11 of them instead of 1,386.
@@ -108,6 +127,8 @@
 * The short-term and mid-term load and solar and wind forecast methods, `get_solar_and_wind_forecast_by_reserve_zone`, `get_load_forecast`, `get_load_forecast_by_baa`, `get_load`, and `get_load_by_baa` read the right file for each 1am hour when DST ends, every year, not only November 2, 2025. On November 1, 2026 SPP posted the first 1am hour's 5-minute files without a suffix and the second hour's with a "d" (`0100d` through `0155d`), and named the hourly file published in the second 1am hour `0200` and the 2am one `0200d`. Both 1am hours read the same file, so ranges returned duplicate rows and missed the second hour. `Publish Time` now comes from the requested time instead of the file name.
 * `get_interchange_real_time` returns historical data again. The cutoff for SPP's March 2026 file rename (`TieFlows_SPP_` prefix) was a timezone-naive timestamp compared with the timezone-aware start date, so every date more than two days old, such as `get_interchange_real_time("2025-01-01")`, raised `TypeError: Cannot compare tz-naive and tz-aware timestamps`, and date ranges raised `ValueError: No objects to concatenate`. The cutoff is now in Central time, and the start of a date range goes through the same date handling as a single date.
 * `get_west_interchange_real_time` reads SWPW historical files from April 2026 on. Since `TieFlows_SWPW_Apr2026.csv`, SPP names the time column `#GMTTIME` instead of `GMTTIME`, so `get_west_interchange_real_time("2026-04-01")` raised `KeyError: 'GMTTime'` and a March to May 2026 range returned only March. A leading `#` is now stripped from column names in both interchange methods.
+* `get_market_clearing_real_time("latest")` looks back up to three days for the newest published file.
+* `get_interchange_real_time` and `get_west_interchange_real_time` retry a download that SPP interrupts while it rewrites the file.
 
 #### All ISOs
 * Methods that split requests by hour or 5 minutes return the whole day for `"today"` on DST days. The range was 24 hours, so it stopped at 23:00 on the 25 hour fall-back day and ran into the next day on the 23 hour spring-forward day.

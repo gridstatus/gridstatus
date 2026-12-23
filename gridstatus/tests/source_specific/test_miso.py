@@ -6,6 +6,7 @@ import numpy as np
 import pandas as pd
 import pytest
 import requests
+import time_machine
 
 from gridstatus import MISO, NotSupported
 from gridstatus.base import Markets, NoDataFoundException
@@ -30,6 +31,27 @@ class TestMISO(BaseTestISO):
     constraint_dates = [
         ("2024-11-08", "2024-11-10"),
     ]
+
+    public_api_url = "https://public-api.misoenergy.org/api"
+
+    def _fuel_mix_feed_day(self, feed: str) -> pd.Timestamp:
+        """The first day in a fuel mix feed. MISO moves the feeds to the new day some
+        minutes after midnight, so tests set the clock by the feed they read."""
+        feed_json = self.iso._get_json(f"{self.public_api_url}/FuelMix/{feed}")
+        return self.iso._parse_fuel_mix(feed_json)["Interval Start"].min().normalize()
+
+    def _lmp_feed_day(self, feed: str) -> pd.Timestamp:
+        """The day in a 5-minute LMP feed, which labels intervals by their end."""
+        feed_json = self.iso._get_json(
+            f"{self.public_api_url}/MarketPricing/GetRealTimeFiveMinExPost/{feed}",
+        )
+        interval = feed_json["data"][0][feed_json["headers"].index("INTERVAL")]
+        return self.local_start_of_day(interval)
+
+    def _check_five_minute_intervals(self, intervals: pd.Series, day: pd.Timestamp):
+        """Every interval is on the day. MISO leaves some out: 2026-12-16 had 273 of
+        288 in the fuel mix."""
+        assert set(intervals) <= set(pd.date_range(day, periods=288, freq="5min"))
 
     """get_fuel_mix"""
 
@@ -81,9 +103,12 @@ class TestMISO(BaseTestISO):
 
     def test_get_fuel_mix_today(self):
         with miso_vcr.use_cassette("test_get_fuel_mix_today.yaml"):
-            df = self.iso.get_fuel_mix("today")
+            day = self._fuel_mix_feed_day("Today")
+            with time_machine.travel(day + pd.Timedelta(hours=12)):
+                df = self.iso.get_fuel_mix("today")
 
         self._check_fuel_mix(df)
+        self._check_five_minute_intervals(df["Interval Start"], day)
 
     def test_get_fuel_mix_latest(self):
         with miso_vcr.use_cassette("test_get_fuel_mix_latest.yaml"):
@@ -93,14 +118,34 @@ class TestMISO(BaseTestISO):
         assert len(df) == 1
 
     def test_get_fuel_mix_yesterdays_date(self):
-        date = self.local_start_of_today() - pd.DateOffset(days=1)
-        with miso_vcr.use_cassette(
-            f"test_get_fuel_mix_{date.strftime('%Y-%m-%d')}.yaml",
-        ):
-            df = self.iso.get_fuel_mix(date)
+        with miso_vcr.use_cassette("test_get_fuel_mix_yesterday.yaml"):
+            day = self._fuel_mix_feed_day("Yesterday")
+            with time_machine.travel(day + pd.Timedelta(days=1, hours=12)):
+                df = self.iso.get_fuel_mix(day)
 
         self._check_fuel_mix(df)
-        assert len(df) == 288
+        self._check_five_minute_intervals(df["Interval Start"], day)
+        assert df["Interval Start"].is_unique
+        assert len(df) >= 240
+
+    def test_get_fuel_mix_before_feeds_move_to_new_day(self):
+        with miso_vcr.use_cassette("test_get_fuel_mix_before_feeds_move.yaml"):
+            day = self._fuel_mix_feed_day("Today")
+            with time_machine.travel(day + pd.Timedelta(days=1, minutes=1)):
+                # Yesterday still holds the day before, and Today holds this day
+                frames = [self.iso.get_fuel_mix(date) for date in ("today", day)]
+
+        for df in frames:
+            self._check_fuel_mix(df)
+            assert not df.empty
+            self._check_five_minute_intervals(df["Interval Start"], day)
+
+    def test_get_fuel_mix_neither_feed_has_yesterday(self):
+        with miso_vcr.use_cassette("test_get_fuel_mix_neither_feed.yaml"):
+            day = self._fuel_mix_feed_day("Today") + pd.Timedelta(days=1)
+            with time_machine.travel(day + pd.Timedelta(days=1, minutes=1)):
+                with pytest.raises(NoDataFoundException):
+                    self.iso.get_fuel_mix(day)
 
     def test_get_interconnection_queue(self):
         with miso_vcr.use_cassette("test_get_interconnection_queue.yaml"):
@@ -324,7 +369,9 @@ class TestMISO(BaseTestISO):
     @with_markets(Markets.REAL_TIME_HOURLY_FINAL, Markets.REAL_TIME_HOURLY_PRELIM)
     def test_lmp_date_range(self, market):
         with miso_vcr.use_cassette(f"test_lmp_date_range_{market.value}.yaml"):
-            offset_from_today = 5 if market == Markets.REAL_TIME_HOURLY_FINAL else 1
+            # MISO posts final prices up to 8 days after the day they cover. The two
+            # days before today always include one with preliminary prices.
+            offset_from_today = 8 if market == Markets.REAL_TIME_HOURLY_FINAL else 0
             super().test_lmp_date_range(market, offset_from_today)
 
     @with_markets(
@@ -333,9 +380,10 @@ class TestMISO(BaseTestISO):
         Markets.REAL_TIME_HOURLY_PRELIM,
     )
     def test_get_lmp_historical(self, market):
-        # Prelim data only goes back 4 days
+        # MISO posts a day's preliminary prices at 06:19 the next day and removes them
+        # when it posts the final prices, as early as two days later
         if market == Markets.REAL_TIME_HOURLY_PRELIM:
-            date = self.local_today() - pd.Timedelta(days=2)
+            date = (self.local_now() - pd.Timedelta(days=1, hours=6, minutes=20)).date()
         else:
             date = self.local_today() - pd.Timedelta(days=100)
 
@@ -359,33 +407,67 @@ class TestMISO(BaseTestISO):
     def test_get_lmp_today(self, market):
         cassette_name = f"test_get_lmp_today_{market.value}.yaml"
         with miso_vcr.use_cassette(cassette_name):
-            super().test_get_lmp_today(market=market)
+            if market == Markets.REAL_TIME_5_MIN:
+                day = self._lmp_feed_day("Rolling")
+                with time_machine.travel(day + pd.Timedelta(hours=12)):
+                    df = self.iso.get_lmp("today", market=market)
+                self._check_lmp_columns(df, market)
+                self._check_five_minute_intervals(df["Interval End"], day)
+            else:
+                super().test_get_lmp_today(market=market)
 
-    @pytest.mark.current_data
     def test_get_lmp_real_time_5_min_yesterday(self):
-        date = self.local_today() - pd.DateOffset(days=1)
-        cassette_name = (
-            f"test_get_lmp_real_time_5_min_yesterday_{date.strftime('%Y-%m-%d')}.yaml"
-        )
+        with miso_vcr.use_cassette("test_get_lmp_real_time_5_min_yesterday.yaml"):
+            day = self._lmp_feed_day("Previous")
+            with time_machine.travel(day + pd.Timedelta(days=1, hours=12)):
+                df = self.iso.get_lmp(date=day, market=Markets.REAL_TIME_5_MIN)
+
+        self._check_five_minute_intervals(df["Interval End"], day)
+        assert df["Interval End"].nunique() >= 240
+        assert sorted(df["Location Type"].unique()) == [
+            "Gennode",
+            "Hub",
+            "Interface",
+            "Loadzone",
+        ]
+
+    def test_get_lmp_real_time_5_min_before_feeds_move_to_new_day(self):
+        cassette_name = "test_get_lmp_real_time_5_min_before_feeds_move.yaml"
         with miso_vcr.use_cassette(cassette_name):
-            df = self.iso.get_lmp(
-                date=date,
-                market=Markets.REAL_TIME_5_MIN,
-            )
-            assert df["Interval Start"].min() == (
-                self.local_start_of_day(date) - pd.Timedelta(minutes=5)
-            )
-            assert df["Interval End"].max() == (
-                self.local_start_of_day(date)
-                + pd.DateOffset(days=1)
-                - pd.Timedelta(minutes=5)
-            )
-            assert sorted(df["Location Type"].unique()) == [
-                "Gennode",
-                "Hub",
-                "Interface",
-                "Loadzone",
-            ]
+            day = self._lmp_feed_day("Rolling")
+            node_types = self.iso._get_node_to_type_mapping()
+            with (
+                time_machine.travel(day + pd.Timedelta(days=1, minutes=1)),
+                patch.object(
+                    MISO,
+                    "_get_node_to_type_mapping",
+                    return_value=node_types,
+                ),
+            ):
+                # Previous still holds the day before, and Rolling holds this day
+                frames = [
+                    self.iso.get_lmp_real_time_5_min(date) for date in ("today", day)
+                ]
+
+        for df in frames:
+            self._check_lmp_columns(df, Markets.REAL_TIME_5_MIN)
+            assert not df.empty
+            self._check_five_minute_intervals(df["Interval End"], day)
+
+    def test_get_lmp_real_time_5_min_neither_feed_has_yesterday(self):
+        cassette_name = "test_get_lmp_real_time_5_min_neither_feed.yaml"
+        with miso_vcr.use_cassette(cassette_name):
+            day = self._lmp_feed_day("Rolling") + pd.Timedelta(days=1)
+            node_types = self.iso._get_node_to_type_mapping()
+            with (
+                time_machine.travel(day + pd.Timedelta(days=1, minutes=1)),
+                patch.object(
+                    MISO,
+                    "_get_node_to_type_mapping",
+                    return_value=node_types,
+                ),
+            ):
+                assert self.iso.get_lmp_real_time_5_min(day).empty
 
     def test_get_lmp_locations(self):
         cassette_name = "test_get_lmp_locations.yaml"
@@ -409,6 +491,31 @@ class TestMISO(BaseTestISO):
     def test_get_load_historical_with_date_range(self):
         pass
 
+    def _check_load_source_day(self, date: str):
+        """MISO holds yesterday until some minutes after midnight. Its rows keep their
+        own day, and stay available until MISO moves to the new day."""
+        response = self.iso._get_load_data()
+        reference_day = response["LoadInfo"]["RefId"].split(" ")[0]
+        day = self.local_start_of_day(pd.to_datetime(reference_day))
+
+        with patch.object(self.iso, "_get_load_data", return_value=response):
+            df = self.iso.get_load(date)
+            with time_machine.travel(day + pd.Timedelta(days=1, minutes=1)):
+                pd.testing.assert_frame_equal(self.iso.get_load(date), df)
+
+        self._check_load(df)
+        assert len(df) == len(response["LoadInfo"]["FiveMinTotalLoad"])
+        self._check_five_minute_intervals(df["Interval Start"], day)
+        assert df["Interval End"].max() >= self.local_now() - pd.Timedelta(minutes=30)
+
+    def test_get_load_latest(self):
+        with miso_vcr.use_cassette("test_get_load_latest.yaml"):
+            self._check_load_source_day("latest")
+
+    def test_get_load_today(self):
+        with miso_vcr.use_cassette("test_get_load_today.yaml"):
+            self._check_load_source_day("today")
+
     """get_load_forecast"""
 
     load_forecast_cols = [
@@ -427,22 +534,46 @@ class TestMISO(BaseTestISO):
     def test_get_load_forecast_today(self):
         cassette_name = "test_get_load_forecast_today.yaml"
         with miso_vcr.use_cassette(cassette_name):
-            df = self.iso.get_load_forecast("today")
+            with self.travel_to_yesterday(hours=12):
+                df = self.iso.get_load_forecast("today")
+                today = self.local_start_of_today()
 
         assert df.columns.tolist() == self.load_forecast_cols
 
-        assert (df["Publish Time"] == self.local_start_of_today()).all()
-        assert df["Interval Start"].min() == self.local_start_of_today()
-        assert df["Interval End"].max() == self.local_start_of_today() + pd.Timedelta(
-            days=6,
-        )
+        assert (df["Publish Time"] == today).all()
+        assert df["Interval Start"].min() == today
+        assert df["Interval End"].max() == today + pd.Timedelta(days=6)
+
+    def _check_latest_until_next_file(self, method, get_file_day):
+        """The newest file is today's or, until MISO publishes that, yesterday's. It
+        stays the latest just after the next midnight."""
+        df = method("latest")
+        file_day = get_file_day(df)
+        assert file_day in [
+            self.local_start_of_today(),
+            self.local_start_of_today() - pd.DateOffset(days=1),
+        ]
+        with time_machine.travel(file_day + pd.Timedelta(days=1, minutes=5)):
+            pd.testing.assert_frame_equal(method("latest"), df)
+        return df
 
     def test_get_load_forecast_latest(self):
         cassette_name = "test_get_load_forecast_latest.yaml"
         with miso_vcr.use_cassette(cassette_name):
-            assert self.iso.get_load_forecast("latest").equals(
-                self.iso.get_load_forecast("today"),
+            df = self._check_latest_until_next_file(
+                self.iso.get_load_forecast,
+                lambda df: df["Publish Time"].iloc[0],
             )
+
+        assert df.columns.tolist() == self.load_forecast_cols
+
+    def test_get_load_forecast_unpublished_raises_no_data_found(self):
+        cassette_name = "test_get_load_forecast_unpublished.yaml"
+        with miso_vcr.use_cassette(cassette_name):
+            with pytest.raises(NoDataFoundException):
+                self.iso.get_load_forecast(
+                    self.local_start_of_today() + pd.DateOffset(days=2),
+                )
 
     def test_get_load_forecast_historical(self):
         past_date = self.local_today() - pd.Timedelta(days=30)
@@ -560,6 +691,15 @@ class TestMISO(BaseTestISO):
             "1h",
         )
 
+    def test_get_solar_forecast_latest(self):
+        with miso_vcr.use_cassette("test_get_solar_forecast_latest.yaml"):
+            df = self._check_latest_until_next_file(
+                self.iso.get_solar_forecast,
+                lambda df: df["Interval Start"].min(),
+            )
+
+        self._check_solar_and_wind_forecast(df)
+
     def test_get_solar_forecast_historical(self):
         past_date = self.local_today() - pd.Timedelta(days=30)
         cassette_name = (
@@ -600,6 +740,15 @@ class TestMISO(BaseTestISO):
             )
 
     """get_wind_forecast"""
+
+    def test_get_wind_forecast_latest(self):
+        with miso_vcr.use_cassette("test_get_wind_forecast_latest.yaml"):
+            df = self._check_latest_until_next_file(
+                self.iso.get_wind_forecast,
+                lambda df: df["Interval Start"].min(),
+            )
+
+        self._check_solar_and_wind_forecast(df)
 
     def test_get_wind_forecast_historical(self):
         past_date = self.local_today() - pd.Timedelta(days=30)
@@ -1228,6 +1377,16 @@ class TestMISO(BaseTestISO):
 
     """get_look_ahead_hourly"""
 
+    def test_get_look_ahead_hourly_latest(self):
+        with miso_vcr.use_cassette("test_get_look_ahead_hourly_latest.yaml"):
+            df = self._check_latest_until_next_file(
+                self.iso.get_look_ahead_hourly,
+                lambda df: df["Publish Time"].iloc[0],
+            )
+
+        # 24 hours, 7 days of forecast, and 4 regions
+        assert len(df) == 24 * 7 * 4
+
     @pytest.mark.parametrize(
         "date,end",
         test_dates,
@@ -1293,14 +1452,16 @@ class TestMISO(BaseTestISO):
     def test_get_zonal_load_hourly_latest(self):
         cassette_name = "test_get_zonal_load_hourly_latest.yaml"
         with miso_vcr.use_cassette(cassette_name):
-            df = self.iso.get_zonal_load_hourly("latest")
+            # A day's load is in the next day's file
+            df = self._check_latest_until_next_file(
+                self.iso.get_zonal_load_hourly,
+                lambda df: df["Interval End"].max(),
+            )
             self._check_zonal_load_hourly(df)
 
-            expected_start_date = self.local_start_of_today() - pd.DateOffset(days=1)
-            assert df["Interval Start"].min() == expected_start_date
-            assert df["Interval End"].max() == expected_start_date + pd.DateOffset(
-                days=1,
-            )
+            assert df["Interval End"].max() - df[
+                "Interval Start"
+            ].min() == pd.Timedelta(days=1)
 
     @pytest.mark.parametrize(
         "date,end",

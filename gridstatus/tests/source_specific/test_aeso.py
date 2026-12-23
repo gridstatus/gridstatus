@@ -3,6 +3,7 @@ from types import SimpleNamespace
 
 import pandas as pd
 import pytest
+import time_machine
 from requests.exceptions import RequestException
 
 from gridstatus.aeso.aeso import AESO
@@ -12,7 +13,7 @@ from gridstatus.aeso.aeso_constants import (
     RESERVES_COLUMN_MAPPING,
     SUPPLY_DEMAND_COLUMN_MAPPING,
 )
-from gridstatus.base import NotSupported
+from gridstatus.base import NoDataFoundException, NotSupported
 from gridstatus.tests.base_test_iso import TestHelperMixin
 from gridstatus.tests.vcr_utils import RECORD_MODE, setup_vcr
 
@@ -217,9 +218,19 @@ class TestAESO(TestHelperMixin):
             self._check_pool_price(df)
             assert len(df) == expected_hours
 
+    def freeze_time(self):
+        """Stop the clock, because publish times are derived from the request time."""
+        return time_machine.travel(
+            pd.Timestamp.now(tz=self.iso.default_timezone),
+            tick=False,
+        )
+
     def test_get_forecast_pool_price_latest(self):
         """Test getting latest forecast pool price data."""
-        with api_vcr.use_cassette("test_get_forecast_pool_price_latest.yaml"):
+        with (
+            api_vcr.use_cassette("test_get_forecast_pool_price_latest.yaml"),
+            self.freeze_time(),
+        ):
             df = self.iso.get_forecast_pool_price(date="latest")
             self._check_forecast_pool_price(df)
             assert len(df) > 0
@@ -426,7 +437,10 @@ class TestAESO(TestHelperMixin):
 
     def test_get_load_forecast_latest(self):
         """Test getting latest load forecast data."""
-        with api_vcr.use_cassette("test_get_load_forecast_latest.yaml"):
+        with (
+            api_vcr.use_cassette("test_get_load_forecast_latest.yaml"),
+            self.freeze_time(),
+        ):
             df = self.iso.get_load_forecast(date="latest")
             self._check_load_forecast(df)
             assert len(df) > 0
@@ -460,7 +474,10 @@ class TestAESO(TestHelperMixin):
 
     def test_get_load_forecast_future_publish_times(self):
         """Test that future intervals have correct publish times."""
-        with api_vcr.use_cassette("test_get_load_forecast_future_publish_times.yaml"):
+        with (
+            api_vcr.use_cassette("test_get_load_forecast_future_publish_times.yaml"),
+            self.freeze_time(),
+        ):
             future_date = pd.Timestamp.now(tz=self.iso.default_timezone) + pd.Timedelta(
                 days=1,
             )
@@ -940,6 +957,75 @@ class TestAESO(TestHelperMixin):
             df = self.iso.get_daily_average_pool_price(date=start_date, end=end_date)
             self._check_daily_average_pool_price(df)
             assert len(df) == expected_days
+
+    @pytest.mark.parametrize(
+        "method, unpublished_day",
+        [
+            (
+                "get_load",
+                {
+                    "return": {
+                        "Actual Forecast Report": [
+                            {
+                                "begin_datetime_utc": "2026-12-24 06:00",
+                                "alberta_internal_load": "",
+                                "forecast_alberta_internal_load": "11109",
+                            },
+                        ],
+                    },
+                },
+            ),
+            (
+                "get_pool_price",
+                {
+                    "return": {
+                        "Pool Price Report": [
+                            {
+                                "begin_datetime_utc": "2026-12-24 06:00",
+                                "pool_price": "",
+                                "forecast_pool_price": "34.60",
+                                "rolling_30day_avg": "",
+                            },
+                        ],
+                    },
+                },
+            ),
+            ("get_daily_average_pool_price", {"return": {"Pool Price Report": []}}),
+            ("get_forecast_pool_price", {"return": {"Pool Price Report": []}}),
+            ("get_system_marginal_price", {"responseCode": "200"}),
+        ],
+    )
+    def test_latest_returns_previous_day_until_today_is_published(
+        self,
+        method,
+        unpublished_day,
+        monkeypatch,
+    ):
+        """Replays what AESO answers for a day with no data yet. The previous day comes
+        from AESO."""
+        make_request = self.iso._make_request
+
+        def answer_as_after_midnight(endpoint):
+            if f"startDate={midnight:%Y-%m-%d}" in endpoint:
+                return unpublished_day
+            return make_request(endpoint)
+
+        monkeypatch.setattr(self.iso, "_make_request", answer_as_after_midnight)
+        with self.travel_to_yesterday(hours=0, minutes=5):
+            midnight = self.local_start_of_today()
+            df = getattr(self.iso, method)(date="latest")
+
+        assert df["Interval Start"].min() == midnight - pd.DateOffset(days=1)
+        # The marginal price holds until it changes, so it runs up to the current minute
+        minutes = 5 if method == "get_system_marginal_price" else 0
+        assert df["Interval End"].max() == midnight + pd.Timedelta(minutes=minutes)
+
+    @pytest.mark.parametrize("method", ["get_pool_price", "get_system_marginal_price"])
+    def test_unpublished_day_raises_no_data_found(self, method):
+        with pytest.raises(NoDataFoundException):
+            getattr(self.iso, method)(
+                date=self.local_start_of_today() + pd.DateOffset(days=2),
+            )
 
     def _check_wind_solar(self, df: pd.DataFrame, generation_type: str) -> None:
         """Check wind/solar actual generation DataFrame structure and types."""

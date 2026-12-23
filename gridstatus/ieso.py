@@ -6,7 +6,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from enum import Enum
 from io import BytesIO, StringIO
 from typing import Literal
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 from urllib.request import urlopen
 from warnings import warn
 from xml.etree import ElementTree
@@ -42,6 +42,8 @@ from gridstatus.public_certificates import ca_bundle
 # Longest wait to connect, and between bytes of a response. Without a limit, a
 # connection the server stops answering holds its thread forever.
 REQUEST_TIMEOUT_SECONDS = 30
+MAXIMUM_REQUEST_ATTEMPTS = 3
+MAXIMUM_DAYS_TO_FIND_LATEST_SURPLUS_BASELOAD = 7
 
 # Date when IESO switched to new market and retired several datasets
 RETIRED_DATE = datetime.date(2025, 5, 1)
@@ -849,7 +851,7 @@ class IESO(ISOBase):
     def _request(self, url: str, verbose: bool = False):
         logger.info(f"Fetching URL: {url}")
 
-        max_retries = 3
+        max_retries = MAXIMUM_REQUEST_ATTEMPTS
         retry_num = 0
         sleep = 5
 
@@ -861,11 +863,21 @@ class IESO(ISOBase):
             tls_verify = True
 
         while retry_num < max_retries:
-            r = requests.get(
-                url,
-                verify=tls_verify,
-                timeout=REQUEST_TIMEOUT_SECONDS,
-            )
+            try:
+                r = requests.get(
+                    url,
+                    verify=tls_verify,
+                    timeout=REQUEST_TIMEOUT_SECONDS,
+                )
+            except requests.Timeout:
+                raise
+            except requests.ConnectionError as error:
+                retry_num += 1
+                if retry_num == max_retries:
+                    raise
+                logger.info(f"Request failed. Error: {error}. Retrying {retry_num}...")
+                time.sleep(retry_num)
+                continue
 
             if r.ok:
                 break
@@ -891,13 +903,24 @@ class IESO(ISOBase):
         return r
 
     def _read_csv(self, url: str, **read_csv_kwargs) -> pd.DataFrame:
-        """Read a CSV report, giving up when the server stops responding.
+        """Read a CSV report, giving up when the server stops responding and trying
+        again when it drops the connection.
 
         ``pd.read_csv(url)`` opens the URL with no timeout. This raises the same
         ``urllib.error.HTTPError`` for a missing file.
         """
-        with urlopen(url, timeout=REQUEST_TIMEOUT_SECONDS) as response:
-            content = response.read()
+        for attempt in range(1, MAXIMUM_REQUEST_ATTEMPTS + 1):
+            try:
+                with urlopen(url, timeout=REQUEST_TIMEOUT_SECONDS) as response:
+                    content = response.read()
+                break
+            except (ConnectionError, URLError) as error:
+                # A connection dropped while it opens is the reason of a URLError
+                dropped = isinstance(getattr(error, "reason", error), ConnectionError)
+                if not dropped or attempt == MAXIMUM_REQUEST_ATTEMPTS:
+                    raise
+                logger.info(f"Request failed. Error: {error}. Retrying {attempt}...")
+                time.sleep(attempt)
         return pd.read_csv(BytesIO(content), **read_csv_kwargs)
 
     @support_date_range(frequency="DAY_START")
@@ -1590,10 +1613,19 @@ class IESO(ISOBase):
                 - Minimum Generation Status: The minimum generation status
         """
         if date == "latest":
-            yesterday = pd.Timestamp.now(
-                tz=self.default_timezone,
-            ).normalize() - pd.Timedelta(days=1)
-            return self.get_forecast_surplus_baseload_generation(yesterday)
+            today = pd.Timestamp.now(tz=self.default_timezone).normalize()
+            # IESO sometimes skips a day
+            for days_ago in range(MAXIMUM_DAYS_TO_FIND_LATEST_SURPLUS_BASELOAD + 1):
+                try:
+                    return self.get_forecast_surplus_baseload_generation(
+                        today - pd.DateOffset(days=days_ago),
+                    )
+                except NoDataFoundException:
+                    continue
+            raise NoDataFoundException(
+                "No surplus baseload forecast in the last "
+                f"{MAXIMUM_DAYS_TO_FIND_LATEST_SURPLUS_BASELOAD} days",
+            )
 
         if isinstance(date, tuple):
             publish_date_str = pd.Timestamp(date[0]).strftime("%Y%m%d")
@@ -1605,6 +1637,9 @@ class IESO(ISOBase):
         )
         url = f"https://www.ieso.ca/-/media/Files/IESO/uploaded/sbg/PUB_SurplusBaseloadGen_{publish_date_str}_v1"
         r = self._request(url)
+        # www.ieso.ca redirects a missing file to an error page with status 200
+        if r.url.endswith("/Error-404"):
+            raise NoDataFoundException(f"File not found at {url}")
         json_data = xmltodict.parse(r.text)
 
         publish_time = pd.Timestamp(

@@ -43,6 +43,11 @@ class TestMISOAPI(TestHelperMixin):
         assert list(df["Market"].unique()) == [market_value]
         assert df["Location Type"].notna().all()
 
+    def _newest_preliminary_day(self) -> pd.Timestamp:
+        """MISO releases a day's preliminary prices at 07:00 the next day, and stops
+        serving them when it releases the final prices, as early as two days later."""
+        return (self.local_now() - pd.Timedelta(days=1, hours=8)).normalize()
+
     """get_lmp_day_ahead_hourly_ex_ante"""
 
     @pytest.mark.integration
@@ -96,7 +101,7 @@ class TestMISOAPI(TestHelperMixin):
     @pytest.mark.integration
     @api_vcr.use_cassette("test_get_lmp_real_time_hourly_ex_post_prelim")
     def test_get_lmp_real_time_hourly_ex_post_prelim_date_range(self):
-        start = (self.local_now() - pd.DateOffset(days=2)).floor("h")
+        start = self._newest_preliminary_day()
         end = start + pd.Timedelta(hours=2)
         df = self.iso.get_lmp_real_time_hourly_ex_post_prelim(start, end)
 
@@ -110,7 +115,8 @@ class TestMISOAPI(TestHelperMixin):
     @pytest.mark.integration
     @api_vcr.use_cassette("test_get_lmp_real_time_hourly_ex_post_final")
     def test_get_lmp_real_time_hourly_ex_post_final_date_range(self):
-        start = (self.local_now() - pd.DateOffset(days=7)).floor("h")
+        # MISO releases final prices up to 7.3 days after their day starts
+        start = (self.local_now() - pd.DateOffset(days=9)).floor("h")
         end = start + pd.Timedelta(hours=2)
         df = self.iso.get_lmp_real_time_hourly_ex_post_final(start, end)
 
@@ -138,7 +144,7 @@ class TestMISOAPI(TestHelperMixin):
     @pytest.mark.integration
     @api_vcr.use_cassette("test_get_lmp_real_time_5_min_ex_post_prelim")
     def test_get_lmp_real_time_5_min_ex_post_prelim_date_range(self):
-        start = (self.local_now() - pd.DateOffset(days=2)).floor("5min")
+        start = self._newest_preliminary_day()
         end = start + pd.Timedelta(minutes=10)
         df = self.iso.get_lmp_real_time_5_min_ex_post_prelim(start, end)
 
@@ -152,7 +158,8 @@ class TestMISOAPI(TestHelperMixin):
     @pytest.mark.integration
     @api_vcr.use_cassette("test_get_lmp_real_time_5_min_ex_post_final")
     def test_get_lmp_real_time_5_min_ex_post_final_date_range(self):
-        start = (self.local_now() - pd.DateOffset(days=7)).floor("5min")
+        # MISO releases final prices up to 7.3 days after their day starts
+        start = (self.local_now() - pd.DateOffset(days=9)).floor("5min")
         end = start + pd.Timedelta(minutes=10)
         df = self.iso.get_lmp_real_time_5_min_ex_post_final(start, end)
 
@@ -289,7 +296,7 @@ class TestMISOAPI(TestHelperMixin):
 
     @pytest.mark.integration
     def test_get_as_mcp_real_time_5_min_ex_post_prelim_date_range(self):
-        start = (self.local_now() - pd.DateOffset(days=2)).floor("5min")
+        start = self._newest_preliminary_day()
         end = start + pd.Timedelta(minutes=10)
 
         with api_vcr.use_cassette(
@@ -307,7 +314,7 @@ class TestMISOAPI(TestHelperMixin):
 
     @pytest.mark.integration
     def test_get_as_mcp_real_time_hourly_ex_post_prelim_date_range(self):
-        start = (self.local_now() - pd.DateOffset(days=3)).floor("h")
+        start = self._newest_preliminary_day()
         end = start + pd.Timedelta(hours=1)
 
         with api_vcr.use_cassette(
@@ -417,7 +424,7 @@ class TestMISOAPI(TestHelperMixin):
 
     @pytest.mark.integration
     def test_get_as_mcp_use_daily_requests_real_time_5_min_ex_post_prelim(self):
-        date = (self.local_now() - pd.DateOffset(days=2)).floor("d")
+        date = self._newest_preliminary_day()
 
         with api_vcr.use_cassette(
             f"test_get_as_mcp_use_daily_requests_real_time_5_min_ex_post_prelim_{date.date()}",
@@ -437,7 +444,7 @@ class TestMISOAPI(TestHelperMixin):
 
     @pytest.mark.integration
     def test_get_as_mcp_use_daily_requests_real_time_hourly_ex_post_prelim(self):
-        date = (self.local_now() - pd.DateOffset(days=3)).floor("d")
+        date = self._newest_preliminary_day()
 
         with api_vcr.use_cassette(
             f"test_get_as_mcp_use_daily_requests_real_time_hourly_ex_post_prelim_{date.date()}",
