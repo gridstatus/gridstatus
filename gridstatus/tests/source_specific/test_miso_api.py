@@ -5,8 +5,9 @@ from unittest.mock import Mock, patch
 import pandas as pd
 import pytest
 import requests
+import time_machine
 
-from gridstatus.base import Markets, NotSupported
+from gridstatus.base import Markets, NoDataFoundException, NotSupported
 from gridstatus.miso import MISO
 from gridstatus.miso_api import MISOAPI
 from gridstatus.tests.base_test_iso import TestHelperMixin
@@ -203,6 +204,43 @@ class TestMISOAPI(TestHelperMixin):
         for col in data.columns:
             if col not in ["Interval Start", "Interval End"]:
                 assert data[col].dtype == "float64"
+
+    def test_get_interchange_hourly_latest(self):
+        with api_vcr.use_cassette("test_get_interchange_hourly_latest"):
+            df = self.iso.get_interchange_hourly("latest")
+
+        self._check_interchange_hourly(df)
+
+        # MISO publishes a day at 7:00 EST the next morning
+        day = df["Interval Start"].min()
+        assert day in [
+            self.local_start_of_today() - pd.DateOffset(days=1),
+            self.local_start_of_today() - pd.DateOffset(days=2),
+        ]
+        assert df["Interval Start"].tolist() == list(
+            pd.date_range(day, periods=24, freq="h"),
+        )
+
+    def test_get_interchange_hourly_latest_before_yesterday_is_published(self):
+        today = self.local_start_of_today()
+        with time_machine.travel(today + pd.DateOffset(days=1, minutes=5), tick=True):
+            df = self.iso.get_interchange_hourly("latest")
+
+        self._check_interchange_hourly(df)
+        assert df["Interval End"].max() <= today
+
+    def test_get_interchange_hourly_today_is_not_published(self):
+        with pytest.raises(NoDataFoundException, match="No data yet"):
+            self.iso.get_interchange_hourly("today")
+
+    def test_get_interchange_hourly_raises_other_errors(self):
+        response = Mock(ok=False, status_code=400, text="Invalid subscription")
+        response.raise_for_status.side_effect = requests.HTTPError(response=response)
+        with (
+            patch("gridstatus.miso_api.requests.get", return_value=response),
+            pytest.raises(requests.HTTPError),
+        ):
+            self.iso.get_interchange_hourly("latest")
 
     def test_get_interchange_hourly_date_range(self):
         start = (

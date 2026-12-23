@@ -16,6 +16,8 @@ import requests
 import tqdm
 from bs4 import BeautifulSoup
 from pytz.exceptions import NonExistentTimeError
+from requests.adapters import HTTPAdapter
+from urllib3.util.retry import Retry
 
 from gridstatus import utils
 from gridstatus.base import (
@@ -168,14 +170,10 @@ SYSTEM_WIDE_ACTUALS_RTID = 12340
 SHORT_TERM_SYSTEM_ADEQUACY_REPORT_RTID = 12315
 
 
-# Real-Time ORDC and Reliability Deployment Price Adders and Reserves by SCED Interval
-# (ORDC = Operating Reserve Demand Curve)
-# Adders and reserves stopped being published on December 5
-# https://www.ercot.com/mp/data-products/data-product-details?id=NP6-323-CD
-REAL_TIME_ADDERS_AND_RESERVES_RTID = 13221
-
 # Real-Time ORDC and Reliability Deployment Price Adders
-# Adders only started being published on December 5
+# (ORDC = Operating Reserve Demand Curve)
+# https://www.ercot.com/mp/data-products/data-product-details?id=NP6-323-CD
+# The report also had reserves until December 5, 2025
 REAL_TIME_ADDERS_RTID = 13221
 
 # https://www.ercot.com/mp/data-products/data-product-details?id=NP4-722-CD
@@ -541,6 +539,14 @@ def parse_timestamp_from_friendly_name(friendly_name: str) -> pd.Timestamp:
     return timestamp
 
 
+# Only for dropped connections. Error statuses are raised without another request.
+DROPPED_CONNECTION_RETRIES = Retry(
+    total=3,
+    status=0,
+    backoff_factor=0.5,
+    respect_retry_after_header=False,
+)
+
 # The session read_doc downloads with while share_document_session is open. A context
 # variable instead of an argument, so subclasses that override read_doc still see
 # whether the caller chose a session.
@@ -553,8 +559,11 @@ _shared_document_session: ContextVar[requests.Session | None] = ContextVar(
 @contextmanager
 def share_document_session() -> Iterator[None]:
     """Download every document read inside the block over one connection, which is
-    several times faster than opening one per document."""
+    several times faster than opening one per document. ERCOT sometimes closes the
+    connection between two documents, so a dropped request is sent again."""
     with requests.Session() as session:
+        session.mount("https://", HTTPAdapter(max_retries=DROPPED_CONNECTION_RETRIES))
+        session.mount("http://", HTTPAdapter(max_retries=DROPPED_CONNECTION_RETRIES))
         token = _shared_document_session.set(session)
         try:
             yield
@@ -3914,25 +3923,12 @@ class Ercot(ISOBase):
         date: str = "latest",
         verbose: bool = False,
     ) -> pd.DataFrame:
-        """Get Ancillary Service Capacity Monitor.
-
-        Parses table from
-        https://www.ercot.com/content/cdr/html/as_capacity_monitor.html
-
-        Arguments:
-            date (str): only supports "latest"
-            verbose (bool, optional): print verbose output. Defaults to False.
-
-        Returns:
-            pandas.DataFrame: A DataFrame with ancillary service capacity monitor data
-        """
-
-        url = "https://www.ercot.com/content/cdr/html/as_capacity_monitor.html"
-        logger.info(f"Getting Ancillary Service Capacity Monitor from {url}")
-        html_content = requests.get(url).content
-        df = self._parse_html_table(html_content)
-
-        return df
+        """ERCOT has removed the page this read. Use
+        ``get_system_as_capacity_monitor``."""
+        raise NotSupported(
+            "ERCOT removed the Ancillary Service Capacity Monitor page. "
+            "Use get_system_as_capacity_monitor.",
+        )
 
     def get_system_as_capacity_monitor(
         self,
@@ -4961,7 +4957,7 @@ class Ercot(ISOBase):
             tz=self.default_timezone,
         ):
             raise ValueError(
-                "This method is not supported starting with the file published on 2025-12-08 (with data for 2025-12-06) because the data significantly changed with the launch of ERCOT RTC+B. Please use get_reports_as_dam on or after this date.",
+                "This method is not supported starting with the file published on 2025-12-08 (with data for 2025-12-06) because the data significantly changed with the launch of ERCOT RTC+B. Please use get_as_reports_dam on or after this date.",
             )
 
         report_date = date.normalize() + pd.DateOffset(days=2)
@@ -7148,57 +7144,18 @@ class Ercot(ISOBase):
 
         return df
 
-    @support_date_range(frequency=None)
     def get_real_time_adders_and_reserves(
         self,
         date: str | pd.Timestamp | tuple[pd.Timestamp, pd.Timestamp],
         end: str | pd.Timestamp | tuple[pd.Timestamp, pd.Timestamp] | None = None,
         verbose: bool = False,
     ) -> pd.DataFrame:
-        """Get Real-Time ORDC and Reliability Deployment Price Adders and
-            Reserves by SCED Interval
-
-        At: https://www.ercot.com/mp/data-products/data-product-details?id=NP6-323-CD
-
-        Arguments:
-            date (str, datetime): date to get data for
-            end (str, datetime): end date to get data for
-            verbose (bool, optional): print verbose output. Defaults to False.
-        Returns:
-            pandas.DataFrame: A DataFrame with ORDC data
-
-        NOTE: data only goes back 5 days
-        """
-        # Set date to get a full day of published data
-        if not end:
-            end = date + pd.DateOffset(days=1)
-
-        docs = self._get_documents(
-            report_type_id=REAL_TIME_ADDERS_AND_RESERVES_RTID,
-            published_after=date,
-            published_before=end,
-            extension="csv",
-            verbose=verbose,
+        """ERCOT stopped publishing the reserves on December 5, 2025, and lists only
+        the last few days of reports. Use ``get_real_time_adders``."""
+        raise NotSupported(
+            "ERCOT stopped publishing real-time reserves with the adders on "
+            "December 5, 2025. Use get_real_time_adders.",
         )
-
-        return self._handle_real_time_adders_and_reserves_docs(docs, verbose=verbose)
-
-    def _handle_real_time_adders_and_reserves_docs(
-        self,
-        docs: list[Document],
-        verbose: bool = False,
-    ) -> pd.DataFrame:
-        df = self.read_docs(docs, parse=False, verbose=verbose)
-        df = self._handle_sced_timestamp(df)
-
-        df = utils.move_cols_to_front(
-            df,
-            ["SCED Timestamp", "Interval Start", "Interval End", "BatchID"],
-        )
-
-        df = df.rename(columns={"SystemLambda": "System Lambda"})
-
-        return df.sort_values("SCED Timestamp")
 
     @support_date_range(frequency=None)
     def get_temperature_forecast_by_weather_zone(

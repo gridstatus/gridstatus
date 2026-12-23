@@ -71,7 +71,7 @@
 * `ErcotAPI.get_shadow_prices_sced`, `get_lmp_by_settlement_point` and `get_lmp_by_bus` place SCED runs from the first 1am hour on DST end days in daylight time. The public API returns `RepeatedHourFlag` as a boolean rather than `Y`/`N`, so every run from 1:00 to 1:59 was localized to standard time, an hour late, and runs from both hours could share a timestamp.
 * `get_indicative_lmp_by_settlement_point`, `ErcotAPI.get_indicative_lmp_by_settlement_point` and `get_indicative_mcpc_rtd` place the interval that ends at the change from daylight to standard time on DST end days. ERCOT labels both boundaries of the repeated hour `02:00` and tells them apart with the interval's repeated-hour flag, which was ignored because pandas reads 02:00 as unambiguous. On November 1, 2026 the 1:55 CDT run returned two intervals starting at 1:55 CST, with different prices, and none at 1:55 CDT. `get_indicative_mcpc_rtd` also drops rows that appear unchanged in more than one file.
 * `get_hourly_load_post_settlements` returns only the requested dates. It ignored `end` and returned every hour of the year `date` falls in, so a request for July 2023 returned all of 2023. Intervals starting from `date` up to `end` are returned, and a range spanning several years downloads each year's file. With no `end`, it still returns the whole year.
-* Methods that read many MIS documents reuse one connection, about 10 times faster on 20 small files. A failed download in these methods raises `requests.HTTPError` instead of `urllib.error.HTTPError`.
+* Methods that read many MIS documents reuse one connection, about 10 times faster on 20 small files, and send a request again when ERCOT drops the connection. A failed download in these methods raises `requests.HTTPError` instead of `urllib.error.HTTPError`.
 * Disclosure curves with the default list output are built from whole arrays, about 6 times faster with the same output.
 * `ErcotAPI` never waits less than its backoff delay when rate limited, retries rate-limited AS report downloads, and reports the HTTP status when it can't get a token.
 * `ErcotAPI.get_system_load_charging_4_seconds` drops the duplicate rows ERCOT publishes when DST ends.
@@ -80,15 +80,18 @@
 * `ErcotAPI` `"latest"` no longer raises `AttributeError` for the DAM and SCED ancillary service reports and 15-minute settlement point prices.
 * `ErcotAPI.get_lmp_by_settlement_point` raises `NoDataFoundException` when ERCOT returns no rows.
 * `ErcotAPI` bulk downloads wait up to 90 seconds for ERCOT to start sending, which takes over 20 seconds for hundreds of documents.
+* `get_as_monitor` and `get_real_time_adders_and_reserves` raise `NotSupported` and name the method that replaces them, `get_system_as_capacity_monitor` and `get_real_time_adders`. ERCOT removed the page the first one read, and the reserves the second one returned ended when real-time co-optimization started on December 5, 2025.
 
 #### IESO
 * Requests to `www.ieso.ca` (`get_forecast_surplus_baseload_generation`) verify against certifi's roots plus the bundled DigiCert Global G2 TLS RSA SHA256 2020 CA1 intermediate, instead of a bundled chain that replaced certifi. The intermediate still covers the server leaving it out of its chain, and a move to another root that certifi trusts no longer breaks these requests.
 * Requests are tried up to 3 times when IESO drops the connection.
 * `get_forecast_surplus_baseload_generation` raises `NoDataFoundException` for a day IESO skipped, such as December 14, 2026, instead of an XML parsing error, and `"latest"` returns the newest forecast of the last week.
+* `get_load_zonal_5_min` and `get_load_zonal_hourly` raise `NoDataFoundException` for a year IESO doesn't serve instead of leaving it out of the result. IESO serves the 5-minute file only for the current year.
 
 #### ISONE
 * `ISONEAPI.get_lmp_real_time_5_min_prelim` and `get_lmp_real_time_5_min_final` return both 1 AM hours on the DST end day. The API serves the daylight-time 1 AM hour under `starthour/00` and the standard-time one under `starthour/01`, so a request for the daylight-time hour returned the standard-time hour instead, and a range covering both hours returned the standard-time hour twice. On November 1, 2026, real-time runs that started after 1:00 EDT never received 1:05 to 1:55 EDT. Each request now returns only its own hour.
 * `ISONEAPI` errors give the HTTP status and leave out the query parameters.
+* `ISONEAPI.get_realtime_hourly_demand("latest")` raises the same `ValueError` as a dated request for the two locations without hourly demand, `NEPOOL AREA` and `.H.INTERNALHUB`.
 * `"latest"` works just after midnight, and days without data raise `NoDataFoundException`. Fuel mix, load, solar and wind forecasts use the previous day until ISO-NE publishes the new one, and final reserve zone prices look back a week.
 * `Publish Time` of `get_solar_forecast` and `get_wind_forecast` is 10:00 on the days the clocks change, instead of 9:00 or 11:00.
 * `get_fuel_mix`, `get_load` and the LMP methods localize the repeated 1 AM hour when the data has only one of the two hours.
@@ -105,6 +108,7 @@
 * `"latest"` for load, solar and wind forecasts, look-ahead and zonal load returns the newest published file instead of failing until the day's file is out.
 * Yesterday's fuel mix and 5-minute LMPs no longer return the day before just after midnight.
 * Missing load forecast and look-ahead files raise `NoDataFoundException` instead of `HTTPError`.
+* `MISOAPI.get_interchange_hourly("latest")` returns the newest published day instead of failing, and a day MISO hasn't published raises `NoDataFoundException`. MISO publishes a day's interchange the next morning.
 
 #### NYISO
 * `NYISO.get_interconnection_queue` returns real withdrawn projects. The `Withdrawn` sheet's blank padding rows, which have only `State` filled in, were returned as about 1,060 empty Withdrawn projects, and a title row added above the `Cluster Projects-Withdrawn` header made all of its 312 projects come back with empty values. Blank rows are now dropped and the header row is found by its `Queue Pos.` cell, so on November 26, 2026 the queue held 2,148 projects instead of 3,215, and `Interconnection Location` was missing for 11 of them instead of 1,386.

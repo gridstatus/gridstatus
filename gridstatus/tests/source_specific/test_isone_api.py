@@ -5,7 +5,11 @@ import pandas as pd
 import pytest
 
 from gridstatus.base import NoDataFoundException
-from gridstatus.isone_api.isone_api import ISONEAPI, ZONE_LOCATIONID_MAP
+from gridstatus.isone_api.isone_api import (
+    EXCLUDE_FROM_REALTIME_HOURLY_DEMAND,
+    ISONEAPI,
+    ZONE_LOCATIONID_MAP,
+)
 from gridstatus.isone_api.isone_api_constants import (
     ISONE_CAPACITY_FORECAST_7_DAY_COLUMNS,
     ISONE_FCM_RECONFIGURATION_COLUMNS,
@@ -163,6 +167,34 @@ class TestISONEAPI(TestHelperMixin):
                 ZONE_LOCATIONID_MAP[loc] for loc in locations
             }
             assert all(isinstance(load, (int, float)) for load in result["Load"])
+
+    def test_get_realtime_hourly_demand_latest_all_zones(self):
+        with api_vcr.use_cassette(
+            "test_get_realtime_hourly_demand_latest_all_zones.yaml",
+        ):
+            result = self.iso.get_realtime_hourly_demand(date="latest")
+
+        zones = {
+            location: location_id
+            for location, location_id in ZONE_LOCATIONID_MAP.items()
+            if location not in EXCLUDE_FROM_REALTIME_HOURLY_DEMAND
+        }
+        assert dict(zip(result["Location"], result["Location Id"])) == zones
+        assert len(result) == len(zones)
+        assert result["Interval Start"].nunique() == 1
+        assert (
+            result["Interval End"] - result["Interval Start"] == pd.Timedelta(hours=1)
+        ).all()
+        assert (result["Load"] > 0).all()
+
+    @pytest.mark.parametrize("date", ["latest", "2026-12-01"])
+    @pytest.mark.parametrize(
+        "location",
+        [*EXCLUDE_FROM_REALTIME_HOURLY_DEMAND, "NOT A ZONE"],
+    )
+    def test_get_realtime_hourly_demand_location_without_data(self, date, location):
+        with pytest.raises(ValueError, match="Not a known ISO NE Hub or Zone"):
+            self.iso.get_realtime_hourly_demand(date=date, locations=[location])
 
     @pytest.mark.parametrize(
         "date,end,locations",

@@ -1,6 +1,6 @@
 import datetime
 import threading
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
 from unittest import mock
 
 import pandas as pd
@@ -99,6 +99,36 @@ class TestErcotAPI(TestHelperMixin):
             server.shutdown()
 
         assert len(requests_received) == expected_requests
+
+    def test_make_api_call_retries_when_no_answer_arrives(self):
+        requests_received = []
+        answered = threading.Event()
+
+        class AnswersTheSecondRequest(BaseHTTPRequestHandler):
+            def do_GET(self):
+                requests_received.append(self.path)
+                if len(requests_received) == 1:
+                    answered.wait(timeout=10)
+                    return
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b'{"status": "ok"}')
+
+            def log_message(self, *args):
+                pass
+
+        iso = ErcotAPI(sleep_seconds=0.1, max_retries=2)
+        with (
+            ThreadingHTTPServer(("127.0.0.1", 0), AnswersTheSecondRequest) as server,
+            mock.patch.object(iso, "headers", return_value={}),
+        ):
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            url = f"http://127.0.0.1:{server.server_port}/"
+            assert iso.make_api_call(url, read_timeout=0.5) == {"status": "ok"}
+            answered.set()
+            server.shutdown()
+
+        assert len(requests_received) == 2
 
     def test_handle_end_date(self):
         dst_start = self.local_start_of_day(datetime.date(2021, 3, 14))

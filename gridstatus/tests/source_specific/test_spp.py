@@ -1124,6 +1124,21 @@ class TestSPP(BaseTestISO):
         assert df["Interval End"].max() == end
         assert df.columns.tolist() == self.WEIS_LMP_COLUMNS
 
+    def test_get_lmp_real_time_weis_dst_end(self):
+        # The hour from 1:00 happens twice, first in daylight saving time
+        start = pd.Timestamp("2025-11-02 00:55:00-05:00")
+        end = pd.Timestamp("2025-11-02 01:10:00-06:00")
+
+        with api_vcr.use_cassette("test_get_lmp_real_time_weis_dst_end.yaml"):
+            df = self.iso.get_lmp_real_time_weis(start, end)
+
+        assert df["Interval End"].drop_duplicates().tolist() == [
+            pd.Timestamp("2025-11-02 01:00:00-05:00"),
+            pd.Timestamp("2025-11-02 01:05:00-05:00"),
+            pd.Timestamp("2025-11-02 01:10:00-06:00"),
+        ]
+        assert df.columns.tolist() == self.WEIS_LMP_COLUMNS
+
     def test_get_lmp_real_time_weis_single_interval(self):
         date = pd.Timestamp("2026-03-30 12:02", tz=self.iso.default_timezone)
         with api_vcr.use_cassette("test_get_lmp_real_time_weis_single_interval.yaml"):

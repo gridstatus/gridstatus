@@ -2,10 +2,12 @@ import datetime
 import functools
 import http.server
 import logging
+import shutil
 import socket
 import threading
 from http.client import RemoteDisconnected
 from io import BytesIO
+from pathlib import Path
 from unittest.mock import Mock
 from urllib.error import HTTPError, URLError
 from xml.etree import ElementTree
@@ -34,6 +36,7 @@ from gridstatus.tests.base_test_iso import BaseTestISO
 from gridstatus.tests.vcr_utils import RECORD_MODE, setup_vcr
 
 TIME_COLUMN = "Interval Start"
+IESO_FIXTURES = Path(__file__).parent.parent / "fixtures" / "ieso"
 
 # Hourly files come out up to an hour and a half after the hour, and IESO sometimes
 # skips one
@@ -1791,6 +1794,42 @@ class TestIESO(BaseTestISO):
         self._check_lmp_ontario_zonal_data(data, interval_minutes=5)
         assert (data[TIME_COLUMN].dt.date == start.date()).all()
 
+    def test_missing_file_raises_no_data_found(self, public_reports):
+        start = pd.Timestamp("2025-09-01 09:00", tz=self.default_timezone)
+        with pytest.raises(NoDataFoundException, match="File not found"):
+            self.iso.get_lmp_real_time_5_min_ontario_zonal(start)
+
+    def test_get_lmp_real_time_5_min_ontario_zonal_old_layout(self, public_reports):
+        """IESO's own file from before it changed the layout in March 2026, published
+        when only the first eight prices of the hour were out."""
+        name = "PUB_RealtimeOntarioZonalPrice_2025090110.xml"
+        directory = public_reports / "RealtimeOntarioZonalPrice"
+        directory.mkdir()
+        shutil.copy(IESO_FIXTURES / name, directory / name)
+        start = pd.Timestamp("2025-09-01 09:00", tz=self.default_timezone)
+
+        data = self.iso.get_lmp_real_time_5_min_ontario_zonal(start)
+
+        self._check_lmp_ontario_zonal_data(data, interval_minutes=5)
+        assert data["Interval Start"].tolist() == list(
+            pd.date_range(start, periods=8, freq="5min"),
+        )
+        assert data["LMP"].tolist() == [
+            29.83,
+            30.61,
+            30.59,
+            29.84,
+            30.34,
+            30.61,
+            30.6,
+            30.6,
+        ]
+        assert np.allclose(
+            data["LMP"],
+            data["Energy"] + data["Congestion"] + data["Loss"],
+        )
+        assert (data["Loss"] != 0).any()
+
     """get_lmp_day_ahead_hourly_ontario_zonal"""
 
     def test_get_lmp_day_ahead_hourly_ontario_zonal_latest(self):
@@ -2024,10 +2063,11 @@ class TestIESO(BaseTestISO):
         self._check_load_zonal(data, 5)
 
     def test_get_load_zonal_5_min_historical_date_range(self):
-        start = (
-            pd.Timestamp.now(tz=self.default_timezone) - pd.DateOffset(days=30)
-        ).floor("5min")
-        end = start + pd.DateOffset(days=2)
+        # IESO adds yesterday at about 7:30, so the day before is always out
+        day = self.local_start_of_today() - pd.DateOffset(days=2)
+        # The file for last year is removed at some point in the new one
+        start = max(day - pd.Timedelta(hours=1), day.replace(month=1, day=1))
+        end = day + pd.Timedelta(hours=1)
 
         with file_vcr.use_cassette(
             f"test_get_load_zonal_5_min_historical_date_range_{start.date()}_{end.date()}.yaml",
@@ -2036,8 +2076,74 @@ class TestIESO(BaseTestISO):
 
         self._check_load_zonal(data, 5)
 
-        assert data["Interval Start"].min() == start
-        assert data["Interval End"].max() == end
+        assert data["Interval Start"].tolist() == list(
+            pd.date_range(start, end, freq="5min", inclusive="left"),
+        )
+
+    def _write_load_zonal_file(self, directory, report: str, year: int) -> None:
+        """The first and last day of a year in IESO's layout, with the year as load."""
+        zones = (
+            "NORTHWEST,NORTHEAST,OTTAWA,EAST,TORONTO,ESSA,BRUCE,SOUTHWEST,NIAGARA,WEST"
+        )
+        load = ",".join([str(year)] * 11)
+        if report == "RealtimeDemandZonal":
+            header = f"Date,Hour,Interval,Ontario Demand,{zones},Zones Total,DIFF"
+            times = [f"{hour},{i}" for hour in range(1, 25) for i in range(1, 13)]
+        else:
+            header = f"Date,Hour,Ontario Demand,{zones.title()},Zone Total,Diff"
+            times = [str(hour) for hour in range(1, 25)]
+        rows = [
+            f"{day},{time},{load},{year},0"
+            for day in (f"{year}-01-01", f"{year}-12-31")
+            for time in times
+        ]
+        (directory / report).mkdir(exist_ok=True)
+        (directory / report / f"PUB_{report}_{year}.csv").write_text(
+            "\n".join(["Title", " CREATED AT ", f"FOR {year}", header, *rows]),
+        )
+
+    @pytest.mark.parametrize(
+        ("method", "report", "minutes"),
+        [
+            ("get_load_zonal_5_min", "RealtimeDemandZonal", 5),
+            ("get_load_zonal_hourly", "DemandZonal", 60),
+        ],
+    )
+    def test_get_load_zonal_across_new_year(
+        self,
+        method,
+        report,
+        minutes,
+        public_reports,
+    ):
+        get_load = getattr(self.iso, method)
+        start = pd.Timestamp("2025-12-31 22:00", tz=self.default_timezone)
+        new_year = pd.Timestamp("2026-01-01", tz=self.default_timezone)
+        end = pd.Timestamp("2026-01-01 02:00", tz=self.default_timezone)
+        intervals = pd.date_range(start, end, freq=f"{minutes}min", inclusive="left")
+
+        self._write_load_zonal_file(public_reports, report, 2025)
+
+        # Early on January 1, IESO has no file for the new year
+        data = get_load(start, end=end)
+        self._check_load_zonal(data, minutes)
+        assert data["Interval Start"].tolist() == list(intervals[intervals < new_year])
+
+        self._write_load_zonal_file(public_reports, report, 2026)
+
+        data = get_load(start, end=end)
+        self._check_load_zonal(data, minutes)
+        assert data["Interval Start"].tolist() == list(intervals)
+        assert (data["Ontario Demand"] == data["Interval Start"].dt.year).all()
+
+        # A range that ends at New Year needs only the old year
+        data = get_load(start, end=new_year)
+        assert data["Interval Start"].tolist() == list(intervals[intervals < new_year])
+
+        # Once IESO removes the old year, the range can't be complete
+        (public_reports / report / f"PUB_{report}_2025.csv").unlink()
+        with pytest.raises(NoDataFoundException, match="2025"):
+            get_load(start, end=end)
 
     """get_load_daily_zonal_hourly"""
 
@@ -2618,6 +2724,24 @@ class TestIESORequestTimeouts:
 
         assert data.to_dict("records") == [{"Hour": 1, "Price": 2.5}]
         assert error.value.code == 404
+
+
+@pytest.fixture
+def public_reports(tmp_path, monkeypatch):
+    """A folder that is served in place of IESO's public reports."""
+    handler = functools.partial(
+        http.server.SimpleHTTPRequestHandler,
+        directory=str(tmp_path),
+    )
+    with http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        monkeypatch.setattr(
+            ieso,
+            "PUBLIC_REPORTS_URL_PREFIX",
+            f"http://127.0.0.1:{server.server_address[1]}",
+        )
+        yield tmp_path
+        server.shutdown()
 
 
 @pytest.fixture

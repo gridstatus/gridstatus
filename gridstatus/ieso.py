@@ -3762,85 +3762,84 @@ class IESO(ISOBase):
 
         return df
 
-    @support_date_range(frequency="YEAR_START")
+    @support_date_range(frequency=None, default_error="raise")
     def get_load_zonal_5_min(
         self,
         date: str | pd.Timestamp | tuple[pd.Timestamp, pd.Timestamp],
         end: pd.Timestamp | None = None,
         verbose: bool = False,
     ) -> pd.DataFrame:
-        if date == "latest":
-            url = f"{PUBLIC_REPORTS_URL_PREFIX}/RealtimeDemandZonal/PUB_RealtimeDemandZonal.csv"
-        else:
-            url = f"{PUBLIC_REPORTS_URL_PREFIX}/RealtimeDemandZonal/PUB_RealtimeDemandZonal_{date.year}.csv"
+        """Get the 5-minute load of each zone.
 
-        return self._parse_load_zonal_data(url, date, end)
+        IESO keeps one file per year and serves only the current one, so a range that
+        starts in a year it has removed raises NoDataFoundException.
+        """
+        return self._get_load_zonal("RealtimeDemandZonal", date, end)
 
-    @support_date_range(frequency="YEAR_START")
+    @support_date_range(frequency=None, default_error="raise")
     def get_load_zonal_hourly(
         self,
         date: str | pd.Timestamp | tuple[pd.Timestamp, pd.Timestamp],
         end: pd.Timestamp | None = None,
         verbose: bool = False,
     ) -> pd.DataFrame:
-        if date == "latest":
-            url = f"{PUBLIC_REPORTS_URL_PREFIX}/DemandZonal/PUB_DemandZonal.csv"
-        else:
-            url = f"{PUBLIC_REPORTS_URL_PREFIX}/DemandZonal/PUB_DemandZonal_{date.year}.csv"
+        """Get the hourly load of each zone. IESO keeps one file per year."""
+        return self._get_load_zonal("DemandZonal", date, end)
 
-        return self._parse_load_zonal_data(url, date, end)
-
-    def _parse_load_zonal_data(
+    def _get_load_zonal(
         self,
-        url: str,
-        date: str | pd.Timestamp | tuple[pd.Timestamp, pd.Timestamp],
+        report: str,
+        date: str | pd.Timestamp,
         end: pd.Timestamp | None = None,
     ) -> pd.DataFrame:
+        report_url = f"{PUBLIC_REPORTS_URL_PREFIX}/{report}/PUB_{report}"
+
+        if date == "latest":
+            df = self._read_load_zonal_file(f"{report_url}.csv")
+            newest_day = df["Interval Start"].dt.normalize().max()
+            return df[df["Interval Start"] >= newest_day].reset_index(drop=True)
+
+        if end is None:
+            end = date + pd.DateOffset(days=1)
+
+        # The end is exclusive, so a range ending at New Year needs only the old year
+        last_year = (end - pd.Timedelta(nanoseconds=1)).year
+        years = []
+        for year in range(date.year, last_year + 1):
+            try:
+                years.append(self._read_load_zonal_file(f"{report_url}_{year}.csv"))
+            except HTTPError as error:
+                if error.code != 404:
+                    raise
+                # A new year's file doesn't exist until IESO has load to put in it
+                if years and year == last_year:
+                    logger.info(f"IESO has no {report} file for {year} yet")
+                    continue
+                raise NoDataFoundException(
+                    f"IESO doesn't serve the {report} file for {year}",
+                ) from error
+
+        df = pd.concat(years)
+        in_range = (df["Interval Start"] >= date) & (df["Interval Start"] < end)
+        return df[in_range].reset_index(drop=True)
+
+    def _read_load_zonal_file(self, url: str) -> pd.DataFrame:
         df = self._read_csv(url, skiprows=3, parse_dates=["Date"])
 
+        interval_start = df["Date"] + pd.to_timedelta(df["Hour"] - 1, unit="h")
+        interval_length = pd.Timedelta(hours=1)
         if "Interval" in df.columns:
-            interval_start = (
-                df["Date"]
-                + pd.to_timedelta(df["Hour"] - 1, unit="h")
-                + pd.to_timedelta((df["Interval"] - 1) * 5, unit="m")
-            ).dt.tz_localize(self.default_timezone)
-            df = df.assign(
-                **{
-                    "Interval Start": interval_start,
-                    "Interval End": interval_start + pd.Timedelta(minutes=5),
-                },
-            )
-        else:
-            interval_start = (
-                df["Date"] + pd.to_timedelta(df["Hour"] - 1, unit="h")
-            ).dt.tz_localize(self.default_timezone)
-            df = df.assign(
-                **{
-                    "Interval Start": interval_start,
-                    "Interval End": interval_start + pd.Timedelta(hours=1),
-                },
-            )
-            df.rename(columns={"Zone Total": "Zones Total"}, inplace=True)
+            interval_length = pd.Timedelta(minutes=5)
+            interval_start += (df["Interval"] - 1) * interval_length
+
+        df["Interval Start"] = interval_start.dt.tz_localize(self.default_timezone)
+        df["Interval End"] = df["Interval Start"] + interval_length
+
+        # The hourly file calls it "Zone Total" and the 5-minute file "Zones Total"
+        df = df.rename(columns={"Zone Total": "Zones Total"})
         df.columns = df.columns.str.title()
-        if date == "latest":
-            latest_date = df["Interval Start"].dt.date.max()
-            df = df[df["Interval Start"].dt.date == latest_date]
-        else:
-            if isinstance(date, str):
-                date = pd.Timestamp(date, tz=self.default_timezone)
-            if end is None:
-                mask = (df["Interval Start"] >= date) & (
-                    df["Interval Start"] < (date + pd.DateOffset(days=1))
-                )
-                df = df[mask]
-            else:
-                mask = (df["Interval Start"] >= date) & (df["Interval Start"] < end)
-                df = df[mask]
-        return (
-            df[ZONAL_LOAD_COLUMNS]
-            .sort_values(["Interval Start"])
-            .reset_index(drop=True)
-        )
+
+        return df[ZONAL_LOAD_COLUMNS].sort_values("Interval Start")
 
     @support_date_range(frequency="HOUR_START")
     def get_real_time_totals(

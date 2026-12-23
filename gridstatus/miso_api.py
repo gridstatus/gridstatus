@@ -34,6 +34,12 @@ CONNECT_TIMEOUT_SECONDS = 10
 READ_TIMEOUT_SECONDS = 120
 REQUEST_TIMEOUT = (CONNECT_TIMEOUT_SECONDS, READ_TIMEOUT_SECONDS)
 
+# In the body of the 400 MISO answers for a day it hasn't published
+UNPUBLISHED_DAY_REASON = "data not available yet"
+
+# MISO publishes a day's interchange at 7:00 EST the next morning
+INTERCHANGE_DAYS_TO_TRY = 3
+
 logger = setup_gs_logger()
 
 
@@ -369,8 +375,13 @@ class MISOAPI:
         end: str | pd.Timestamp | tuple[pd.Timestamp, pd.Timestamp] | None = None,
         verbose: bool = False,
     ) -> pd.DataFrame:
+        """Get hourly scheduled and actual interchange with each neighboring area.
+
+        MISO publishes a day at 7:00 EST the next morning, so "latest" returns the
+        newest published day and "today" raises NoDataFoundException.
+        """
         if date == "latest":
-            date = pd.Timestamp.now(tz=self.default_timezone).floor("h")
+            return self._get_latest_interchange_hourly(verbose=verbose)
 
         if isinstance(date, str):
             # This should not happen after the above check, but for type safety
@@ -384,9 +395,8 @@ class MISOAPI:
 
         historical_scheduled_url = f"{BASE_LOAD_GENERATION_AND_INTERCHANGE_URL}/historical/{date_str}/interchange/net-scheduled"
 
-        historical_scheduled_data_list = self._get_url(
+        historical_scheduled_data_list = self._get_interchange_url(
             historical_scheduled_url,
-            product=LOAD_GENERATION_AND_INTERCHANGE_PRODUCT,
             verbose=verbose,
         )
 
@@ -404,9 +414,8 @@ class MISOAPI:
 
         real_time_actual_url = f"{BASE_LOAD_GENERATION_AND_INTERCHANGE_URL}/real-time/{date_str}/interchange/net-actual"
 
-        real_time_actual_data_list = self._get_url(
+        real_time_actual_data_list = self._get_interchange_url(
             real_time_actual_url,
-            product=LOAD_GENERATION_AND_INTERCHANGE_PRODUCT,
             verbose=verbose,
         )
 
@@ -428,9 +437,8 @@ class MISOAPI:
 
         real_time_scheduled_url = f"{BASE_LOAD_GENERATION_AND_INTERCHANGE_URL}/real-time/{date_str}/interchange/net-scheduled"
 
-        real_time_scheduled_data_list = self._get_url(
+        real_time_scheduled_data_list = self._get_interchange_url(
             real_time_scheduled_url,
-            product=LOAD_GENERATION_AND_INTERCHANGE_PRODUCT,
             verbose=verbose,
         )
 
@@ -494,6 +502,36 @@ class MISOAPI:
                 "SPA Actual",
             ]
         ].reset_index(drop=True)
+
+    def _get_latest_interchange_hourly(self, verbose: bool = False) -> pd.DataFrame:
+        today = pd.Timestamp.now(tz=self.default_timezone).normalize()
+        for days_ago in range(1, INTERCHANGE_DAYS_TO_TRY + 1):
+            try:
+                return self.get_interchange_hourly(
+                    today - pd.Timedelta(days=days_ago),
+                    verbose=verbose,
+                )
+            except NoDataFoundException:
+                logger.info(f"No interchange from {days_ago} days ago yet")
+        raise NoDataFoundException(
+            f"No interchange in the last {INTERCHANGE_DAYS_TO_TRY} days",
+        )
+
+    def _get_interchange_url(
+        self,
+        url: str,
+        verbose: bool = False,
+    ) -> list[dict[str, Any]]:
+        try:
+            return self._get_url(
+                url,
+                product=LOAD_GENERATION_AND_INTERCHANGE_PRODUCT,
+                verbose=verbose,
+            )
+        except requests.HTTPError as error:
+            if UNPUBLISHED_DAY_REASON in error.response.text:
+                raise NoDataFoundException(f"No data yet at {url}") from error
+            raise
 
     def _get_day_ahead_cleared_demand(
         self,

@@ -1331,6 +1331,15 @@ class TestCAISO(BaseTestISO):
             assert len(df) == n_unique * 24
 
     @pytest.mark.parametrize("date", ["2022-10-15"])
+    def test_get_gas_prices_single_fuel_region(self, date):
+        with caiso_vcr.use_cassette(
+            f"test_get_gas_prices_single_fuel_region_{date}.yaml",
+        ):
+            df = self.iso.get_gas_prices(date=date, fuel_region_id="FRPGE2GHG")
+            assert df["Fuel Region Id"].unique().tolist() == ["FRPGE2GHG"]
+            assert len(df) == 24
+
+    @pytest.mark.parametrize("date", ["2022-10-15"])
     def test_get_gas_prices_list_of_fuel_regions(self, date):
         with caiso_vcr.use_cassette(
             f"test_get_gas_prices_list_of_fuel_regions_{date}.yaml",
@@ -1426,6 +1435,38 @@ class TestCAISO(BaseTestISO):
         with caiso_vcr.use_cassette(f"test_get_lmp_locations_must_be_list_{date}.yaml"):
             with pytest.raises(AssertionError):
                 self.iso.get_lmp(date, locations="foo", market="REAL_TIME_5_MIN")
+
+    @pytest.mark.parametrize(
+        ("method", "market", "interval_minutes", "fewest_nodes"),
+        [
+            # The day-ahead market covers fewer balancing areas
+            ("get_lmp_day_ahead_hourly", Markets.DAY_AHEAD_HOURLY, 60, 8_000),
+            ("get_lmp_real_time_15_min", Markets.REAL_TIME_15_MIN, 15, 15_000),
+            ("get_lmp_real_time_5_min", Markets.REAL_TIME_5_MIN, 5, 15_000),
+        ],
+    )
+    def test_get_lmp_of_all_nodes(
+        self,
+        method,
+        market,
+        interval_minutes,
+        fewest_nodes,
+    ):
+        # Ask for one interval, because a day of every node takes minutes. CAISO's file
+        # can hold later ones too.
+        start = self.local_start_of_today() - pd.DateOffset(days=3)
+        end = start + pd.Timedelta(minutes=interval_minutes)
+        with caiso_vcr.use_cassette(f"test_{method}_all_nodes_{start.date()}.yaml"):
+            df = getattr(self.iso, method)(start, end=end)
+
+        assert df["Market"].unique().tolist() == [market.value]
+        assert df["Interval Start"].min() == start
+        assert (df["Interval End"] - df["Interval Start"]).unique() == end - start
+        assert not df.duplicated(["Interval Start", "Location"]).any()
+        assert df.groupby("Interval Start")["Location"].nunique().min() > fewest_nodes
+        assert {"Trading Hub", "DLAP", "Node", "AP Node"} >= set(df["Location Type"])
+        components = df["Energy"] + df["Congestion"] + df["Loss"] + df["GHG"]
+        assert np.allclose(df["LMP"], components, atol=0.01)
 
     # all nodes having problems
     # also not working on oasis web portal
@@ -2041,6 +2082,48 @@ class TestCAISO(BaseTestISO):
             ]
             assert df["Groups"].apply(type).eq(list).all()
             assert df["Interval Start"].min() >= self.local_start_of_today()
+
+    @pytest.mark.parametrize(
+        "method",
+        [
+            "get_nomogram_branch_shadow_prices_hasp_hourly",
+            "get_nomogram_branch_shadow_price_forecast_15_min",
+            "get_interval_nomogram_branch_shadow_prices_real_time_5_min",
+            "get_intertie_constraint_shadow_prices_real_time_5_min",
+        ],
+    )
+    def test_latest_shadow_prices_start_now(self, method):
+        # "latest" asks for the 24 hours from now, so set the clock to a time whose next
+        # 24 hours are published
+        now = self.local_start_of_today() - pd.DateOffset(days=2, hours=-12)
+        with (
+            time_machine.travel(now),
+            caiso_vcr.use_cassette(f"test_{method}_latest.yaml"),
+        ):
+            df = getattr(self.iso, method)("latest")
+
+        assert df["Interval End"].min() > now
+        assert df["Interval Start"].max() < now + pd.DateOffset(days=1)
+        assert df["Interval Start"].dt.date.nunique() == 2
+
+    @pytest.mark.parametrize(
+        "method",
+        [
+            "get_system_load_and_resource_schedules_hasp",
+            "get_system_load_and_resource_schedules_real_time_5_min",
+            "get_system_load_and_resource_schedules_ruc",
+            "get_renewables_hourly",
+        ],
+    )
+    def test_latest_is_the_current_day(self, method):
+        with (
+            self.travel_to_yesterday(),
+            caiso_vcr.use_cassette(f"test_{method}_latest.yaml"),
+        ):
+            df = getattr(self.iso, method)("latest")
+            today = self.local_today()
+
+        assert df["Interval Start"].dt.date.unique().tolist() == [today]
 
     @pytest.mark.parametrize(
         "date, end",

@@ -3,6 +3,7 @@ from unittest.mock import call, patch
 from urllib.error import HTTPError
 
 import numpy as np
+import openpyxl
 import pandas as pd
 import pytest
 import requests
@@ -765,6 +766,39 @@ class TestMISO(BaseTestISO):
                 past_date,
             ) + pd.Timedelta(days=7)
             self._check_publish_times(df, [past_date])
+
+    @pytest.mark.parametrize("fuel", ["solar", "wind"])
+    def test_get_solar_and_wind_forecast_old_layout(self, fuel):
+        """MISO no longer serves the files from before June 13, 2022, which had one
+        fewer row above the header and named its first column "Day HE"."""
+        published = self.local_start_of_today() - pd.DateOffset(days=30)
+        report = self.iso._get_mom_forecast_report(published)
+        get_forecast = getattr(self.iso, f"get_{fuel}_forecast")
+
+        with patch.object(self.iso, "_get_mom_forecast_report", return_value=report):
+            expected = get_forecast(published)
+
+        workbook = openpyxl.load_workbook(report.io)
+        sheet = workbook[f"{fuel.upper()} HOURLY"]
+        sheet.delete_rows(1)
+        header = next(cell for cell in sheet[4] if cell.value == "DAY HE")
+        header.value = "Day HE"
+        old_file = BytesIO()
+        workbook.save(old_file)
+
+        with patch.object(
+            self.iso,
+            "_get_mom_forecast_report",
+            return_value=pd.ExcelFile(old_file, engine="openpyxl"),
+        ):
+            old_layout = get_forecast(pd.Timestamp("2022-05-12"))
+
+        self._check_solar_and_wind_forecast(old_layout)
+        # Saving the workbook changes the time it was modified, the Publish Time
+        pd.testing.assert_frame_equal(
+            old_layout.drop(columns="Publish Time"),
+            expected.drop(columns="Publish Time"),
+        )
 
     def test_get_wind_forecast_historical_date_range(self):
         past_date = self.local_today() - pd.Timedelta(days=100)

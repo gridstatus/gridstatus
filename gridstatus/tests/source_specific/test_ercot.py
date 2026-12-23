@@ -1,7 +1,10 @@
 import datetime
 import itertools
+import threading
 import warnings
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from io import BytesIO, StringIO
+from pathlib import Path
 from unittest import mock
 from zipfile import ZipFile
 
@@ -84,6 +87,8 @@ from gridstatus.ercot_constants import (
 )
 from gridstatus.tests.base_test_iso import BaseTestISO
 from gridstatus.tests.vcr_utils import RECORD_MODE, setup_vcr
+
+ERCOT_FIXTURES = Path(__file__).parent.parent / "fixtures" / "ercot"
 
 api_vcr = setup_vcr(
     source="ercot",
@@ -1491,6 +1496,37 @@ class TestErcot(BaseTestISO):
             assert df_dict[key]["Source"].tolist() == ["supplemental 08"], key
         assert df_dict[SCED_SMNE_KEY]["Source"].tolist() == ["disclosure"]
 
+    def test_sced_resource_as_offers_supplemental_data(self):
+        """The first run of three resources in ERCOT's corrected file, which holds two
+        months and is too large to download here."""
+        name = "60d_SCED_Resource_AS_OFFERS-01-APR-26.csv"
+        archive = BytesIO()
+        with ZipFile(archive, "w") as file:
+            file.write(ERCOT_FIXTURES / name, name)
+        date = pd.Timestamp("2026-01-31", tz=self.iso.default_timezone)
+
+        with (
+            mock.patch.object(
+                self.iso,
+                "_get_documents",
+                return_value=[mock.Mock(publish_date=date)],
+            ),
+            mock.patch(
+                "gridstatus.ercot.utils.get_zip_folder",
+                return_value=ZipFile(archive),
+            ),
+        ):
+            df = self.iso._get_sced_resource_as_offers_supplemental_data(
+                date,
+                process=True,
+            )
+
+        assert df.columns.tolist() == SCED_RESOURCE_AS_OFFERS_COLUMNS
+        assert df["Resource Name"].nunique() == 3
+        assert df["SCED Timestamp"].unique().tolist() == [
+            pd.Timestamp("2026-01-31 00:00:18", tz=self.iso.default_timezone),
+        ]
+
     @pytest.mark.parametrize(
         "source_column",
         ["Telemetered Net Output", "Telemetered Net Output "],
@@ -1979,6 +2015,16 @@ class TestErcot(BaseTestISO):
 
         self._check_3_day_highest_price_offered_sced(df)
         assert df["SCED Timestamp"].dt.date.unique() == [date.date()]
+
+    """get_as_reports"""
+
+    def test_get_as_reports_names_its_replacement(self):
+        with pytest.raises(ValueError, match="use get_as_reports_dam"):
+            self.iso.get_as_reports("2025-12-06")
+
+    def test_get_as_reports_earlier_files_are_gone(self):
+        with pytest.raises(NoDataFoundException):
+            self.iso.get_as_reports("2025-12-05")
 
     """get_as_reports_dam"""
 
@@ -2689,6 +2735,43 @@ class TestErcot(BaseTestISO):
         assert not df.duplicated(
             subset=["SCED Timestamp", "AS Type", "Price Correction Time"],
         ).any()
+
+    def test_mcpc_sced_price_corrections_file_layouts(self):
+        """ERCOT lists corrections for a few months and there can be none, so this
+        reads rows of its files from before and after September 1, 2026."""
+        before = pd.DataFrame(
+            {
+                "SCEDTimestamp": ["07/13/2026 09:15:19"],
+                "ASType": ["REGDN"],
+                "MCPCOriginal": [0.05],
+                "MCPCCorrected": [0.03],
+                "PriceCorrectionTime": ["07/15/2026 16:00:00"],
+                "RepeatedHourFlag": ["N"],
+            },
+        )
+        after = pd.DataFrame(
+            {
+                "SCEDTimestamp": ["08/30/2026 09:15:19"],
+                "ASType": ["REGDN"],
+                "CappedMCPCOriginal": [0.05],
+                "UncappedMCPCOriginal": [0.06],
+                "CappedMCPCCorrected": [0.03],
+                "UncappedMCPCCorrected": [0.04],
+                "PriceCorrectionTime": ["09/01/2026 16:00:00"],
+                "RepeatedHourFlag": ["N"],
+            },
+        )
+        with mock.patch.object(self.iso, "read_doc", side_effect=[before, after]):
+            df = self.iso._handle_mcpc_sced_price_corrections([None, None])
+
+        assert df["Interval Start"].tolist() == [
+            pd.Timestamp("2026-07-13 09:15", tz=self.iso.default_timezone),
+            pd.Timestamp("2026-08-30 09:15", tz=self.iso.default_timezone),
+        ]
+        assert df["MCPC Original"].tolist() == [0.05, 0.05]
+        assert df["MCPC Corrected"].tolist() == [0.03, 0.03]
+        assert df["Uncapped MCPC Original"].isna().tolist() == [True, False]
+        assert df["Uncapped MCPC Corrected"].iloc[1] == 0.04
 
     def test_get_mcpc_spp_real_time_price_corrections(self):
         """Test Real Time AS Price Corrections (MCPC) at settlement intervals."""
@@ -3502,6 +3585,42 @@ class TestErcot(BaseTestISO):
         self._check_lmp_by_bus_dam(df)
         assert df["Interval Start"].min() == start
         assert df["Interval End"].max() == end
+
+    def test_read_docs_retries_when_the_connection_is_dropped(self):
+        """ERCOT sometimes closes the shared connection between two documents."""
+        archive = BytesIO()
+        with ZipFile(archive, "w") as file:
+            file.writestr("document.csv", "value\n1\n")
+        content = archive.getvalue()
+        requested = []
+
+        class DropsTheSecondRequest(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def do_GET(self):
+                requested.append(self.path)
+                if len(requested) == 2:
+                    self.close_connection = True
+                    return
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(content)))
+                self.end_headers()
+                self.wfile.write(content)
+
+            def log_message(self, *args):
+                pass
+
+        with ThreadingHTTPServer(("127.0.0.1", 0), DropsTheSecondRequest) as server:
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            docs = [
+                mock.Mock(url=f"http://127.0.0.1:{server.server_port}/{name}")
+                for name in ("first", "second")
+            ]
+            df = self.iso.read_docs(docs, parse=False)
+            server.shutdown()
+
+        assert requested == ["/first", "/second", "/second"]
+        assert df["value"].tolist() == [1, 1]
 
     def test_read_docs_return_empty_df(self):
         df = self.iso.read_docs(docs=[], empty_df=pd.DataFrame(columns=["test"]))
@@ -4844,7 +4963,15 @@ class TestErcot(BaseTestISO):
         # 1 hour / 5 minutes/interval = 12 intervals
         assert df["Interval Start"].nunique() == 12
 
+    def test_get_real_time_adders_and_reserves_names_its_replacement(self):
+        with pytest.raises(NotSupported, match="Use get_real_time_adders"):
+            self.iso.get_real_time_adders_and_reserves("today")
+
     """system_as_capacity_monitor"""
+
+    def test_get_as_monitor_names_its_replacement(self):
+        with pytest.raises(NotSupported, match="Use get_system_as_capacity_monitor"):
+            self.iso.get_as_monitor()
 
     def _check_system_as_capacity_monitor(self, df: pd.DataFrame) -> None:
         assert df.shape[0] == 1
