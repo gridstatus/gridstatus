@@ -102,6 +102,11 @@ HISTORICAL_TWO_DAY_END = (HISTORICAL_DAY + pd.Timedelta(days=2)).strftime("%Y-%m
 class TestCAISO(BaseTestISO):
     iso = CAISO()
 
+    def travel_to_yesterday(self, hours: int = 23, minutes: int = 56):
+        """Always go to the end of yesterday. CAISO's current file has times but no
+        date, and is the real one, so the clock must be later than any time in it."""
+        return super().travel_to_yesterday(hours=23, minutes=56)
+
     trading_hub_locations = CAISO().trading_hub_locations
 
     """get_aggregated_generation_outages"""

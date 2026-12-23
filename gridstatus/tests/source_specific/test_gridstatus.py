@@ -79,11 +79,12 @@ def test_gridstatus_to_dict():
 def test_end_is_today():
     iso = CAISO()
     num_days = 2
-    # CAISO has no data for the current day just after midnight, so make yesterday today
+    # CAISO has no data for the current day just after midnight, so make yesterday today.
+    # The current file is the real one, so the clock must be later than any time in it.
     yesterday = pd.Timestamp.now(
         tz=iso.default_timezone,
     ).normalize() - pd.DateOffset(days=1)
-    with time_machine.travel(yesterday + pd.DateOffset(hours=12)):
+    with time_machine.travel(yesterday.replace(hour=23, minute=56)):
         start = yesterday - pd.DateOffset(days=1)
         data = iso.get_fuel_mix(date=start.date(), end="today")
     # make sure right number of days are returned

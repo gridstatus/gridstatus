@@ -1,3 +1,5 @@
+import contextlib
+import io
 import json
 import threading
 import urllib.error
@@ -458,6 +460,31 @@ class TestSPP(BaseTestISO):
 
         assert np.allclose(df["LMP"], df["Energy"] + df["Congestion"] + df["Loss"])
 
+    @contextlib.contextmanager
+    def _download_only_the_ends_of_the_day(self):
+        """SPP has a file for every 5 minutes, and a day of them takes minutes. Download
+        the first and last, and repeat some of the first one's rows in between."""
+        format_url = SPP._format_5_min_url
+        start_of_day = self.local_start_of_today()
+        last_interval = start_of_day + pd.DateOffset(days=1) - pd.Timedelta(minutes=5)
+        rows = None
+
+        def url_or_file(iso, start, end, *args, **kwargs):
+            nonlocal rows
+            if start in (start_of_day, last_interval):
+                url = format_url(iso, start, end, *args, **kwargs)
+                if rows is None:
+                    rows = pd.read_csv(url, nrows=20)
+                return url
+            interval_end = start.tz_convert("UTC") + pd.Timedelta(minutes=5)
+            file = rows.assign(
+                GMTIntervalEnd=interval_end.strftime("%m/%d/%Y %H:%M:%S"),
+            )
+            return io.StringIO(file.to_csv(index=False))
+
+        with patch.object(SPP, "_format_5_min_url", url_or_file):
+            yield
+
     def test_get_lmp_real_time_5_min_by_location_latest(self):
         with api_vcr.use_cassette(
             "test_get_lmp_real_time_5_min_by_location_latest.yaml",
@@ -473,10 +500,10 @@ class TestSPP(BaseTestISO):
         assert max_interval >= self.local_start_of_today() - pd.DateOffset(days=1)
         assert max_interval <= self.local_now() + pd.Timedelta(hours=1)
 
-    @pytest.mark.slow
     def test_get_lmp_real_time_5_min_by_location_today(self):
         with (
             self.travel_to_yesterday(hours=12),
+            self._download_only_the_ends_of_the_day(),
             api_vcr.use_cassette(
                 "test_get_lmp_real_time_5_min_by_location_today.yaml",
             ),
@@ -489,8 +516,13 @@ class TestSPP(BaseTestISO):
 
         self._check_lmp_real_time_5_min_by_location(df)
 
-        assert df["Interval Start"].min() == start_of_day
-        assert df["Interval End"].max() == start_of_day + pd.DateOffset(days=1)
+        end_of_day = start_of_day + pd.DateOffset(days=1)
+        assert (
+            df["Interval Start"].drop_duplicates().tolist()
+            == (
+                pd.date_range(start_of_day, end_of_day, freq="5min", inclusive="left")
+            ).tolist()
+        )
 
     def test_get_lmp_real_time_5_min_by_location_date_range(self):
         three_days_ago = self.local_start_of_today() - pd.DateOffset(days=3)
@@ -629,10 +661,10 @@ class TestSPP(BaseTestISO):
         assert max_interval >= self.local_start_of_today() - pd.DateOffset(days=1)
         assert max_interval <= self.local_now() + pd.Timedelta(hours=1)
 
-    @pytest.mark.slow
     def test_get_lmp_real_time_5_min_by_bus_today(self):
         with (
             self.travel_to_yesterday(hours=12),
+            self._download_only_the_ends_of_the_day(),
             api_vcr.use_cassette(
                 "test_get_lmp_real_time_5_min_by_bus_today.yaml",
             ),
@@ -642,8 +674,13 @@ class TestSPP(BaseTestISO):
 
         self._check_lmp_real_time_5_min_by_bus(df)
 
-        assert df["Interval Start"].min() == start_of_day
-        assert df["Interval End"].max() == start_of_day + pd.DateOffset(days=1)
+        end_of_day = start_of_day + pd.DateOffset(days=1)
+        assert (
+            df["Interval Start"].drop_duplicates().tolist()
+            == (
+                pd.date_range(start_of_day, end_of_day, freq="5min", inclusive="left")
+            ).tolist()
+        )
 
     def test_get_lmp_real_time_5_min_by_bus_date_range(self):
         three_days_ago = self.local_start_of_today() - pd.DateOffset(days=3)

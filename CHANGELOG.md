@@ -57,6 +57,7 @@
 * `get_dataset` returns `MW` as floats for `electricity/rto/interchange-data` and `electricity/rto/region-sub-ba-data`. The EIA API sends values as strings, and these two datasets passed them through, so `df["MW"].sum()` joined the strings (`'-433-96'`) instead of adding them.
 
 #### ERCOT
+* `ErcotAPI` retries requests that ERCOT answers with a server error (HTTP 5xx), as it does for rate limits, instead of failing or leaving those days out of a date range.
 * 60-day DAM disclosures from before ERCOT split RRS into RRSPFR, RRSFFR and RRSUFR return the single RRS product as `RRS Offer Curve` in the generation resource, load resource and ESR AS offers and `RRS Awarded` in the generation and load resource data. Their `PRICE RRS` and `RRS Awarded` columns were dropped.
 * `ErcotAPI.get_60_day_dam_disclosure` skips archive documents that repost only some of the disclosure files, such as the supplementals posted 2015-03-03 and 2017-05-23, instead of failing with "Missing files" for operating days 2015-01-02 and 2017-03-24.
 * `get_60_day_dam_disclosure` places each hour of the fall-back day, which ERCOT numbers 1 to 25, at its own interval. Hours ending 3 to 25 were an hour late: the second 1 AM hour was missing and hour ending 25 was placed at midnight of the next day, on top of that day's first hour.
@@ -131,6 +132,7 @@
 * `get_interchange_real_time` and `get_west_interchange_real_time` retry a download that SPP interrupts while it rewrites the file.
 
 #### All ISOs
+* `viz.load_over_time` works with load data that has `Interval Start` and `Interval End` columns instead of raising `ValueError`.
 * Methods that split requests by hour or 5 minutes return the whole day for `"today"` on DST days. The range was 24 hours, so it stopped at 23:00 on the 25 hour fall-back day and ran into the next day on the 23 hour spring-forward day.
 
 ## v0.37.0 - October 22, 2026

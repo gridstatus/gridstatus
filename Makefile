@@ -9,7 +9,6 @@ clean:
 # Extra pytest arguments, such as COVERAGE="--cov=gridstatus --cov-report=xml"
 COVERAGE :=
 PYTEST_CMD := uv run pytest -v -n auto --reruns 2 --reruns-delay 3 --durations=25 $(COVERAGE)
-NOT_SLOW := -m "not slow"
 UNIT_ONLY := -m "not integration"
 
 .PHONY: test
@@ -43,12 +42,12 @@ test-caiso:
 
 .PHONY: test-ercot
 test-ercot:
-	$(PYTEST_CMD) $(NOT_SLOW) gridstatus/tests/source_specific/test_ercot.py gridstatus/tests/source_specific/test_ercot_60d_utils.py
+	$(PYTEST_CMD) gridstatus/tests/source_specific/test_ercot.py gridstatus/tests/source_specific/test_ercot_60d_utils.py
 
 # ERCOT allows about 30 requests a minute, so more workers only add rate limit waits
 .PHONY: test-ercot-api
 test-ercot-api:
-	$(PYTEST_CMD) -n 2 $(NOT_SLOW) gridstatus/tests/source_specific/test_ercot_api.py
+	$(PYTEST_CMD) -n 2 gridstatus/tests/source_specific/test_ercot_api.py
 
 .PHONY: test-isone
 test-isone:
@@ -64,11 +63,11 @@ test-nyiso:
 
 .PHONY: test-pjm
 test-pjm:
-	$(PYTEST_CMD) $(NOT_SLOW) gridstatus/tests/source_specific/test_pjm.py
+	$(PYTEST_CMD) gridstatus/tests/source_specific/test_pjm.py
 
 .PHONY: test-spp
 test-spp:
-	$(PYTEST_CMD) $(NOT_SLOW) gridstatus/tests/source_specific/test_spp.py
+	$(PYTEST_CMD) gridstatus/tests/source_specific/test_spp.py
 
 .PHONY: test-eia
 test-eia:
@@ -88,12 +87,7 @@ test-misc:
 
 .PHONY: test-cov
 test-cov:
-	$(PYTEST_CMD) $(NOT_SLOW) --cov=gridstatus --cov-config=./pyproject.toml --cov-report=xml:./coverage.xml
-
-.PHONY: test-slow
-test-slow:
-	uv pip install vcrpy
-	$(PYTEST_CMD) -m "slow"
+	$(PYTEST_CMD) --cov=gridstatus --cov-config=./pyproject.toml --cov-report=xml:./coverage.xml
 
 .PHONY: test-unit
 test-unit:

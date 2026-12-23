@@ -1,8 +1,11 @@
 import datetime
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from unittest import mock
 
 import pandas as pd
 import pytest
+import requests
 
 from gridstatus.base import Markets, NoDataFoundException
 from gridstatus.ercot import ELECTRICAL_BUS_LOCATION_TYPE
@@ -63,6 +66,39 @@ class TestErcotAPI(TestHelperMixin):
         cls.iso = ErcotAPI(sleep_seconds=3, max_retries=5)
 
     """utils"""
+
+    @pytest.mark.parametrize(
+        ("statuses", "expected_requests"),
+        [([502, 500, 200], 3), ([503, 503, 503], 3), ([404], 1)],
+    )
+    def test_make_api_call_retries_server_errors(self, statuses, expected_requests):
+        requests_received = []
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(statuses[len(requests_received)])
+                self.end_headers()
+                requests_received.append(self.path)
+                self.wfile.write(b'{"status": "ok"}')
+
+            def log_message(self, *args):
+                pass
+
+        iso = ErcotAPI(sleep_seconds=0.1, max_retries=2)
+        with (
+            HTTPServer(("127.0.0.1", 0), Handler) as server,
+            mock.patch.object(iso, "headers", return_value={}),
+        ):
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            url = f"http://127.0.0.1:{server.server_port}/"
+            if statuses[-1] == 200:
+                assert iso.make_api_call(url) == {"status": "ok"}
+            else:
+                with pytest.raises(requests.HTTPError, match=str(statuses[-1])):
+                    iso.make_api_call(url)
+            server.shutdown()
+
+        assert len(requests_received) == expected_requests
 
     def test_handle_end_date(self):
         dst_start = self.local_start_of_day(datetime.date(2021, 3, 14))
@@ -1066,32 +1102,17 @@ class TestErcotAPI(TestHelperMixin):
         assert df["Interval Start"].min() == start
         assert df["Interval End"].max() == end
 
-    @pytest.mark.slow
-    @pytest.mark.integration
-    def test_get_lmp_by_settlement_point_historical_date(self):
-        historical_date = datetime.date(2021, 11, 6)
-        df = self.iso.get_lmp_by_settlement_point(historical_date, verbose=True)
-
-        self._check_lmp_by_settlement_point(df)
-
-        assert df["Interval Start"].min() == self.local_start_of_day(historical_date)
-        assert df["Interval End"].max() == self.local_start_of_day(
-            historical_date,
-        ) + pd.DateOffset(
-            days=1,
-        )
-
-    @pytest.mark.slow
     @pytest.mark.integration
     def test_get_lmp_by_settlement_point_historical_date_range(self):
-        start_date = datetime.date(2021, 11, 12)
-        end_date = datetime.date(2021, 11, 14)
-        df = self.iso.get_lmp_by_settlement_point(start_date, end_date, verbose=True)
+        midnight = self.local_start_of_day("2021-11-13")
+        start = midnight - pd.Timedelta(minutes=10)
+        end = midnight + pd.Timedelta(minutes=10)
+        df = self.iso.get_lmp_by_settlement_point(start, end, verbose=True)
 
         self._check_lmp_by_settlement_point(df)
 
-        assert df["Interval Start"].min() == self.local_start_of_day(start_date)
-        assert df["Interval End"].max() == self.local_start_of_day(end_date)
+        assert df["Interval Start"].min() == start
+        assert df["Interval End"].max() == end
 
     """get_hourly_resource_outage_capacity"""
 
@@ -1221,35 +1242,21 @@ class TestErcotAPI(TestHelperMixin):
         assert df["Interval Start"].min() >= self.local_now() - pd.Timedelta(minutes=30)
         assert df["Interval Start"].max() <= self.local_now()
 
-    @pytest.mark.slow
-    @pytest.mark.integration
-    def test_get_lmp_by_bus_historical_date(self):
-        date = self.local_today() - pd.DateOffset(days=HISTORICAL_DAYS_THRESHOLD * 2)
-
-        df = self.iso.get_lmp_by_bus(date, verbose=True)
-
-        self._check_lmp_by_bus(df)
-
-        assert df["Interval Start"].min() == self.local_start_of_day(date)
-        assert df["Interval End"].max() == self.local_start_of_day(
-            date,
-        ) + pd.DateOffset(days=1)
-
-    @pytest.mark.slow
     @pytest.mark.integration
     def test_get_lmp_by_bus_historical_date_range(self):
-        start_date = self.local_today() - pd.DateOffset(
+        midnight = self.local_start_of_today() - pd.DateOffset(
             days=HISTORICAL_DAYS_THRESHOLD * 3,
         )
-        end_date = start_date + pd.DateOffset(days=2)
+        start = midnight - pd.Timedelta(minutes=10)
+        end = midnight + pd.Timedelta(minutes=10)
 
-        df = self.iso.get_lmp_by_bus(start_date, end_date, verbose=True)
+        df = self.iso.get_lmp_by_bus(start, end, verbose=True)
 
         self._check_lmp_by_bus(df)
 
-        assert df["Interval Start"].min() == self.local_start_of_day(start_date)
+        assert df["Interval Start"].min() == start
         # Not inclusive of end date
-        assert df["Interval End"].max() == self.local_start_of_day(end_date)
+        assert df["Interval End"].max() == end
 
     """lmp_by_bus_dam"""
 
@@ -1580,12 +1587,11 @@ class TestErcotAPI(TestHelperMixin):
 
         assert df["Market"].unique().tolist() == ["REAL_TIME_15_MIN"]
 
-    @pytest.mark.slow
     @pytest.mark.integration
     def test_get_spp_real_time_15_min_historical_date_range(self):
-        start_date = self.local_today() - pd.DateOffset(days=100)
-
-        end_date = start_date + pd.DateOffset(days=2)
+        midnight = self.local_start_of_today() - pd.DateOffset(days=100)
+        start_date = midnight - pd.Timedelta(minutes=30)
+        end_date = midnight + pd.Timedelta(minutes=30)
 
         df = self.iso.get_spp_real_time_15_min(
             date=start_date,
@@ -1599,8 +1605,8 @@ class TestErcotAPI(TestHelperMixin):
             df["Interval End"].max() - df["Interval Start"].min()
         ) // pd.Timedelta(minutes=15)
 
-        assert df["Interval Start"].min() == self.local_start_of_day(start_date)
-        assert df["Interval End"].max() == self.local_start_of_day(end_date)
+        assert df["Interval Start"].min() == start_date
+        assert df["Interval End"].max() == end_date
 
     """get_spp_day_ahead_hourly"""
 

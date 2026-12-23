@@ -1,4 +1,3 @@
-import os
 from io import BytesIO
 from pathlib import Path
 from typing import Any
@@ -227,7 +226,6 @@ def test_fixed_reporting_offset_during_historical_zone_change(epa: EPA) -> None:
 
 
 @pytest.mark.integration
-@pytest.mark.skipif(not os.getenv("EPA_API_KEY"), reason="EPA_API_KEY is required")
 def test_clean_air_markets_program_data_live():
     df = EPA().get_clean_air_markets_program_data("2011-01-01", state_codes=["ND"])
     assert not df.empty

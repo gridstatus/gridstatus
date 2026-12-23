@@ -1310,7 +1310,6 @@ class TestErcot(BaseTestISO):
             "Load Zone",
         }
 
-    @pytest.mark.slow
     @pytest.mark.integration
     def test_get_spp_rtm_historical(self):
         rtm = self.iso.get_rtm_spp(2020)
@@ -1393,47 +1392,24 @@ class TestErcot(BaseTestISO):
 
     # Downloads 1.6 GB of corrections to past days, which no longer change. The offline
     # test below covers how they replace the disclosure's own data.
-    @pytest.mark.slow
     @pytest.mark.integration
-    def test_get_60_day_sced_disclosure_supplemental_correction(self):
-        # Data dates Dec 5-20, 2025 (report dates Feb 3-18, 2026) need
-        # supplemental correction for ESR, Gen Resource, and Load Resource.
-        # Data dates Dec 5, 2025 - Feb 2, 2026 (report dates Feb 3 -
-        # April 3, 2026) need supplemental correction for Resource AS Offers.
-        # 2025-12-10 falls in both ranges.
-        date = pd.Timestamp("2025-12-10").date()
+    def test_get_sced_supplemental_data_reads_the_corrected_file(self):
+        # ERCOT's corrected files are 1.5 GB, so read only the smallest. The test below
+        # checks which files replace which data.
+        date = pd.Timestamp("2025-12-10", tz=self.iso.default_timezone)
+        load_resource = [
+            dataset
+            for dataset in Ercot._SCED_SUPPLEMENTAL_DATASETS
+            if dataset[0] == SCED_LOAD_RESOURCE_KEY
+        ]
+        with mock.patch.object(Ercot, "_SCED_SUPPLEMENTAL_DATASETS", load_resource):
+            df = self.iso._get_sced_supplemental_data(date, process=True)[
+                SCED_LOAD_RESOURCE_KEY
+            ]
 
-        with api_vcr.use_cassette(
-            "test_get_60_day_sced_disclosure_supplemental_correction",
-        ):
-            df_dict = self.iso.get_60_day_sced_disclosure(
-                date=date,
-                process=True,
-            )
-
-        check_60_day_sced_disclosure(df_dict)
-
-        # All four corrected datasets should be present
-        assert SCED_ESR_KEY in df_dict
-        assert SCED_GEN_RESOURCE_KEY in df_dict
-        assert SCED_LOAD_RESOURCE_KEY in df_dict
-        assert SCED_RESOURCE_AS_OFFERS_KEY in df_dict
-
-        # Verify data is for the correct date
-        esr = df_dict[SCED_ESR_KEY]
-        gen = df_dict[SCED_GEN_RESOURCE_KEY]
-        load = df_dict[SCED_LOAD_RESOURCE_KEY]
-        resource_as_offers = df_dict[SCED_RESOURCE_AS_OFFERS_KEY]
-
-        assert esr["SCED Timestamp"].dt.date.unique()[0] == date
-        assert gen["SCED Timestamp"].dt.date.unique()[0] == date
-        assert load["SCED Timestamp"].dt.date.unique()[0] == date
-        assert resource_as_offers["SCED Timestamp"].dt.date.unique()[0] == date
-        assert resource_as_offers.columns.tolist() == SCED_RESOURCE_AS_OFFERS_COLUMNS
-
-        # SMNE should still come from the normal disclosure
-        smne = df_dict[SCED_SMNE_KEY]
-        assert len(smne) > 0
+        assert df.columns.tolist() == SCED_LOAD_RESOURCE_COLUMNS
+        assert df["SCED Timestamp"].dt.date.unique().tolist() == [date.date()]
+        assert df["Resource Name"].nunique() > 100
 
     def test_60_day_sced_disclosure_supplemental_files_replace_disclosure(self):
         """For days ERCOT corrected, the ESR, gen, load and AS offer data come from the

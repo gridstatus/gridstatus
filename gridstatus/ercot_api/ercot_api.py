@@ -368,7 +368,8 @@ class ErcotAPI:
         )
 
         # make request with exponential backoff retry strategy
-        # Retries on rate limiting (HTTP 429) and read timeouts.
+        # Retries on rate limiting (HTTP 429), server errors (HTTP 5xx) and read
+        # timeouts.
         # Connect timeouts raise immediately.
         retries = 0
         delay = self.initial_delay
@@ -402,6 +403,11 @@ class ErcotAPI:
                     retry_after = response.headers.get("Retry-After", "")
                     if retry_after.isdigit():
                         wait = min(int(retry_after), MAX_RATE_LIMIT_WAIT_SECONDS)
+                elif (
+                    response.status_code >= status_codes.codes.INTERNAL_SERVER_ERROR
+                    and retries < self.max_retries
+                ):
+                    reason = f"Server error {response.status_code}"
                 else:
                     response.raise_for_status()
 

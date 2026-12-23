@@ -4,6 +4,7 @@ those originals, kept as the oracle."""
 
 import io
 import zipfile
+import zlib
 
 import numpy as np
 import pandas as pd
@@ -395,14 +396,35 @@ def disclosure_zip(report_type_id: int, operating_day: str) -> zipfile.ZipFile:
         if report_type_id == SIXTY_DAY_DAM_DISCLOSURE_REPORTS_RTID
         else "60_Day_SCED_Disclosure",
     )
-    return zipfile.ZipFile(io.BytesIO(requests.get(document.url, timeout=120).content))
+    source = zipfile.ZipFile(
+        io.BytesIO(requests.get(document.url, timeout=120).content),
+    )
+    # The row-by-row version takes minutes for a whole day, so keep about one in twenty
+    # of the resources and settlement points in the large files, with all of their rows.
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as shortened:
+        for member in source.infolist():
+            with source.open(member) as file:
+                frame = pd.read_csv(file, dtype=str, keep_default_na=False)
+            if member.file_size > 1_000_000:
+                name_column = next(
+                    column
+                    for label in ("Resource", "Settlement Point", "QSE")
+                    for column in frame.columns
+                    if column.startswith(label) or column.endswith(f"{label} Name")
+                )
+                is_kept = frame[name_column].map(
+                    lambda name: zlib.crc32(name.encode()) % 20 == 0,
+                )
+                frame = frame[is_kept]
+            shortened.writestr(member.filename, frame.to_csv(index=False))
+    return zipfile.ZipFile(buffer)
 
 
 # Recent days, a spring-forward day and a fall-back day.
 OPERATING_DAYS = ["2026-10-08", "2026-03-08", "2025-11-02"]
 
 
-@pytest.mark.slow
 @pytest.mark.integration
 @pytest.mark.parametrize("output_format", list(CurveOutputFormat))
 @pytest.mark.parametrize("operating_day", OPERATING_DAYS)
