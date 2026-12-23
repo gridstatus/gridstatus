@@ -5,6 +5,11 @@ on: # Run on main branch pushes and pull requests.
       - main
   pull_request:
 
+# A new push to a pull request cancels its older run. Runs on main always finish.
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   test-base:
     runs-on: ubuntu-latest
@@ -32,7 +37,12 @@ jobs:
       matrix:
         python-version: ["3.11"]
         iso: [aeso, caiso, ercot, isone, miso, nyiso, pjm, spp, ieso, eia, epa, misc]
+    timeout-minutes: 20
     env:
+      # Go straight to the sources: CI has no cassettes to replay
+      VCR_RECORD_MODE: "off"
+      # GitHub gives no secrets to these pull requests, so tests that need them are skipped
+      SECRETS_UNAVAILABLE: ${{ github.event.pull_request.head.repo.fork == true || github.actor == 'dependabot[bot]' }}
       EIA_API_KEY: ${{ secrets.EIA_API_KEY }}
       EPA_API_KEY: ${{ secrets.EPA_API_KEY }}
       PJM_API_KEY: ${{ secrets.PJM_API_KEY }}
@@ -54,48 +64,11 @@ jobs:
         uses: astral-sh/setup-uv@v5
       - name: Install dependencies
         run: uv sync
-      - name: Install vcrpy
-        run: uv pip install vcrpy
       - name: Run ISO tests
-        env:
-          # NYISO blocks GitHub Actions IPs; checkout and installs need no proxy.
-          HTTPS_PROXY: ${{ matrix.iso == 'nyiso' && secrets.WEBSHARE_PROXY_URL || '' }}
-          HTTP_PROXY: ${{ matrix.iso == 'nyiso' && secrets.WEBSHARE_PROXY_URL || '' }}
-        run: make test-${{ matrix.iso }}
-
-
-  test-all-coverage:
-    needs: [test-base, test-iso]
-    runs-on: ubuntu-latest
-    env:
-      EIA_API_KEY: ${{ secrets.EIA_API_KEY }}
-      EPA_API_KEY: ${{ secrets.EPA_API_KEY }}
-      PJM_API_KEY: ${{ secrets.PJM_API_KEY }}
-      ERCOT_API_USERNAME: ${{ secrets.ERCOT_API_USERNAME }}
-      ERCOT_API_PASSWORD: ${{ secrets.ERCOT_API_PASSWORD }}
-      ERCOT_PUBLIC_API_SUBSCRIPTION_KEY: ${{ secrets.ERCOT_PUBLIC_API_SUBSCRIPTION_KEY }}
-      ERCOT_ESR_API_SUBSCRIPTION_KEY: ${{ secrets.ERCOT_ESR_API_SUBSCRIPTION_KEY }}
-      ISONE_API_USERNAME: ${{ secrets.ISONE_API_USERNAME }}
-      ISONE_API_PASSWORD: ${{ secrets.ISONE_API_PASSWORD }}
-      MISO_API_PRICING_SUBSCRIPTION_KEY: ${{ secrets.MISO_API_PRICING_SUBSCRIPTION_KEY }}
-      MISO_API_LOAD_GENERATION_AND_INTERCHANGE_SUBSCRIPTION_KEY: ${{ secrets.MISO_API_LOAD_GENERATION_AND_INTERCHANGE_SUBSCRIPTION_KEY }}
-    steps:
-      - uses: actions/checkout@v3
-      - name: Set up Python 3.11
-        uses: actions/setup-python@v4
-        with:
-          python-version: "3.11"
-      - name: Install uv
-        uses: astral-sh/setup-uv@v5
-      - name: Install dependencies
-        run: uv sync
-      - name: Install vcrpy
-        run: uv pip install --no-deps vcrpy pytest-cov
-      - name: Run all tests with coverage
-        run: make test-cov
+        run: make test-${{ matrix.iso }} COVERAGE="--cov=gridstatus --cov-report=xml"
       - name: Upload coverage
         uses: codecov/codecov-action@v3
         with:
           files: ${{ github.workspace }}/coverage.xml
+          flags: ${{ matrix.iso }}
           fail_ci_if_error: false
-          verbose: true

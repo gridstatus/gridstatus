@@ -6,7 +6,9 @@ clean:
 	find . -name '*~' -delete
 	find . -name '.coverage.*' -delete
 
-PYTEST_CMD := uv run pytest -s -vv -n auto --reruns 5 --reruns-delay 3 --durations=25
+# Extra pytest arguments, such as COVERAGE="--cov=gridstatus --cov-report=xml"
+COVERAGE :=
+PYTEST_CMD := uv run pytest -v -n auto --reruns 2 --reruns-delay 3 --durations=25 $(COVERAGE)
 NOT_SLOW := -m "not slow"
 UNIT_ONLY := -m "not integration"
 
