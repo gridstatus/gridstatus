@@ -132,6 +132,7 @@ build-backend = "hatchling.build"
 testpaths = ["gridstatus/tests/*"]
 markers = [
     "slow: marks tests as slow (deselect with '-m \"not slow\"')",
+    "current_data: reads today's data, so it may fail overnight in the ISO's time zone",
     "integration: marks tests as integration tests that pull from an external API (deselect with '-m \"not integration\"')",
 ]
 

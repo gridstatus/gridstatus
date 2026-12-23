@@ -361,6 +361,7 @@ class TestMISO(BaseTestISO):
         with miso_vcr.use_cassette(cassette_name):
             super().test_get_lmp_today(market=market)
 
+    @pytest.mark.current_data
     def test_get_lmp_real_time_5_min_yesterday(self):
         date = self.local_today() - pd.DateOffset(days=1)
         cassette_name = (

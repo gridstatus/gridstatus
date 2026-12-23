@@ -761,7 +761,7 @@ class TestMISOAPI(TestHelperMixin):
 
     @pytest.mark.integration
     def test_get_real_time_cleared_demand_daily(self):
-        date = self.local_start_of_today() - pd.Timedelta(days=1)
+        date = self.local_start_of_today() - pd.Timedelta(days=2)
 
         with api_vcr.use_cassette(f"get_real_time_cleared_demand_daily_{date.date()}"):
             df = self.iso.get_real_time_cleared_demand_daily(date)
@@ -776,7 +776,7 @@ class TestMISOAPI(TestHelperMixin):
 
     @pytest.mark.integration
     def test_get_real_time_cleared_demand_hourly(self):
-        date = self.local_start_of_today() - pd.Timedelta(days=1)
+        date = self.local_start_of_today() - pd.Timedelta(days=2)
 
         with api_vcr.use_cassette(f"get_real_time_cleared_demand_hourly_{date.date()}"):
             df = self.iso.get_real_time_cleared_demand_hourly(date)
@@ -823,7 +823,7 @@ class TestMISOAPI(TestHelperMixin):
 
     @pytest.mark.integration
     def test_get_real_time_offered_generation_ecomax_hourly(self):
-        date = self.local_start_of_today() - pd.Timedelta(days=1)
+        date = self.local_start_of_today() - pd.Timedelta(days=2)
 
         with api_vcr.use_cassette(
             f"get_real_time_offered_generation_ecomax_hourly_{date.date()}",
@@ -887,7 +887,7 @@ class TestMISOAPI(TestHelperMixin):
 
     @pytest.mark.integration
     def test_get_generation_fuel_mix_by_region_real_time(self):
-        date = self.local_start_of_today() - pd.Timedelta(days=1)
+        date = self.local_start_of_today() - pd.Timedelta(days=2)
 
         with api_vcr.use_cassette(
             f"get_generation_fuel_mix_by_region_real_time_{date.date()}",
@@ -969,7 +969,7 @@ class TestMISOAPI(TestHelperMixin):
 
     @pytest.mark.integration
     def test_get_actual_load_hourly(self):
-        date = self.local_start_of_today() - pd.Timedelta(days=1)
+        date = self.local_start_of_today() - pd.Timedelta(days=2)
 
         with api_vcr.use_cassette(f"get_actual_load_hourly_{date.date()}"):
             df = self.iso.get_actual_load_hourly(date)
@@ -986,7 +986,7 @@ class TestMISOAPI(TestHelperMixin):
 
     @pytest.mark.integration
     def test_get_actual_load_daily(self):
-        date = self.local_start_of_today() - pd.Timedelta(days=1)
+        date = self.local_start_of_today() - pd.Timedelta(days=2)
 
         with api_vcr.use_cassette(f"get_actual_load_daily_{date.date()}"):
             df = self.iso.get_actual_load_daily(date)
@@ -1018,7 +1018,7 @@ class TestMISOAPI(TestHelperMixin):
                 assert df[col].dtype == "float64"
 
     def test_get_actual_load_hourly_local_resource_zone(self):
-        date = self.local_start_of_today() - pd.Timedelta(days=1)
+        date = self.local_start_of_today() - pd.Timedelta(days=2)
 
         with api_vcr.use_cassette(
             f"get_actual_load_hourly_local_resource_zone_{date.date()}",
@@ -1039,7 +1039,7 @@ class TestMISOAPI(TestHelperMixin):
         )
 
     def test_get_actual_load_daily_local_resource_zone(self):
-        date = self.local_start_of_today() - pd.Timedelta(days=1)
+        date = self.local_start_of_today() - pd.Timedelta(days=2)
 
         with api_vcr.use_cassette(
             f"get_actual_load_daily_local_resource_zone_{date.date()}",
@@ -1154,7 +1154,7 @@ class TestMISOAPI(TestHelperMixin):
             assert df[col].dtype == "float64"
 
     def test_get_actual_load_hourly_pivoted(self):
-        date = self.local_start_of_today() - pd.Timedelta(days=1)
+        date = self.local_start_of_today() - pd.Timedelta(days=2)
 
         with api_vcr.use_cassette(
             f"get_actual_load_hourly_pivoted_{date.date()}",

@@ -832,6 +832,7 @@ class TestIESO(BaseTestISO):
 
     """get_forecast_surplus_baseload"""
 
+    @pytest.mark.current_data
     def test_get_forecast_surplus_baseload_generation_single_date(self):
         today = pd.Timestamp.now(tz=self.default_timezone).normalize()
         yesterday = today - pd.Timedelta(days=1)
@@ -846,6 +847,7 @@ class TestIESO(BaseTestISO):
         assert df["Interval Start"].min().date() == today.date()
         assert df["Interval End"].max().date() == today.date() + pd.Timedelta(days=10)
 
+    @pytest.mark.current_data
     def test_get_forecast_surplus_baseload_generation_date_range(self):
         today = pd.Timestamp.now(tz=self.default_timezone).normalize()
         start = today - pd.Timedelta(days=3)
@@ -1898,6 +1900,7 @@ class TestIESO(BaseTestISO):
             ).any()
         )
 
+    @pytest.mark.current_data
     def test_get_transmission_outages_planned_historical_date_range(self):
         start = pd.Timestamp.now(tz=self.default_timezone) - pd.Timedelta(days=3)
         end = start + pd.DateOffset(days=1)
@@ -2156,6 +2159,7 @@ class TestIESO(BaseTestISO):
 
         self._check_variable_generation_forecast(df)
 
+    @pytest.mark.current_data
     def test_get_solar_embedded_forecast_historical_date_range(self):
         start = pd.Timestamp.now(tz=self.default_timezone).normalize() - pd.DateOffset(
             days=3,
@@ -2192,6 +2196,7 @@ class TestIESO(BaseTestISO):
 
         self._check_variable_generation_forecast(df)
 
+    @pytest.mark.current_data
     def test_get_wind_embedded_forecast_historical_date_range(self):
         start = pd.Timestamp.now(tz=self.default_timezone).normalize() - pd.DateOffset(
             days=3,
@@ -2215,6 +2220,7 @@ class TestIESO(BaseTestISO):
 
         self._check_variable_generation_forecast(df)
 
+    @pytest.mark.current_data
     def test_get_wind_market_participant_forecast_historical_date_range(self):
         start = pd.Timestamp.now(tz=self.default_timezone).normalize() - pd.DateOffset(
             days=3,
@@ -2238,6 +2244,7 @@ class TestIESO(BaseTestISO):
 
         self._check_variable_generation_forecast(df)
 
+    @pytest.mark.current_data
     def test_get_solar_market_participant_forecast_historical_date_range(self):
         start = pd.Timestamp.now(tz=self.default_timezone).normalize() - pd.DateOffset(
             days=3,

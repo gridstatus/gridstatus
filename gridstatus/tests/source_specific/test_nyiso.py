@@ -162,6 +162,7 @@ class TestNYISO(BaseTestISO):
     def test_get_load_latest(self):
         super().test_get_load_latest()
 
+    @pytest.mark.current_data
     def test_get_load_contains_zones(self):
         with nyiso_vcr.use_cassette(
             "test_get_load_contains_zones.yaml",
