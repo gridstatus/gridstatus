@@ -339,11 +339,11 @@ class TestNYISO(BaseTestISO):
                 == pd.Timedelta(minutes=interval_duration_minutes)
             ).all()
 
-            diffs = df["Interval End"].diff()
-            assert diffs[diffs > pd.Timedelta(minutes=0)].min() <= pd.Timedelta(
-                minutes=interval_duration_minutes,
-            )
-            assert diffs.max() == pd.Timedelta(minutes=interval_duration_minutes)
+            # The 15 minute data only covers upcoming intervals, so near midnight a
+            # single one is left and there are no gaps to check
+            assert len(df) > 0
+            gaps = df["Interval End"].drop_duplicates().sort_values().diff().dropna()
+            assert (gaps <= pd.Timedelta(minutes=interval_duration_minutes)).all()
 
     @pytest.mark.parametrize(
         "market, interval_duration_minutes",
