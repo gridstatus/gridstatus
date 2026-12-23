@@ -2,6 +2,7 @@ import fcntl
 import io
 import math
 import tempfile
+import time
 from pathlib import Path
 
 # The tests replace time.sleep, so keep the real one.
@@ -46,19 +47,25 @@ SECONDS_BETWEEN_OASIS_REQUESTS = 5.2
 LAST_OASIS_REQUEST_FILE = Path(tempfile.gettempdir()) / "gridstatus_last_oasis_request"
 
 
+def _real_time() -> float:
+    """The real time, also in a test that sets the clock to another day."""
+    # Reading the escape hatch before any test has set the clock crashes Python
+    if time_machine.escape_hatch.is_travelling():
+        return time_machine.escape_hatch.time.time()
+    return time.time()
+
+
 def _wait_for_oasis_turn() -> None:
-    """Wait until OASIS accepts another request, across all test workers. Some tests
-    set the clock to another day, so this reads the real one."""
-    real_time = time_machine.escape_hatch.time.time
+    """Wait until OASIS accepts another request, across all test workers."""
     with LAST_OASIS_REQUEST_FILE.open("a+") as file:
         fcntl.flock(file, fcntl.LOCK_EX)
         file.seek(0)
         last_request_time = float(file.read() or 0)
-        wait = last_request_time + SECONDS_BETWEEN_OASIS_REQUESTS - real_time()
+        wait = last_request_time + SECONDS_BETWEEN_OASIS_REQUESTS - _real_time()
         if wait > 0:
             real_sleep(wait)
         file.truncate(0)
-        file.write(str(real_time()))
+        file.write(str(_real_time()))
 
 
 @pytest.fixture(autouse=True)
