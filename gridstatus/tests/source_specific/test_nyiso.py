@@ -6,6 +6,7 @@ from zipfile import ZipFile, ZipInfo
 import numpy as np
 import pandas as pd
 import pytest
+import requests
 from openpyxl import Workbook
 
 import gridstatus
@@ -241,7 +242,7 @@ class TestNYISO(BaseTestISO):
         # mislabeled rows.
         iso = NYISO()
         fake = _FakeExcelFile({"ICAP Market Report": pd.DataFrame()})
-        iso._download_capacity_report = lambda date, verbose=False: (
+        iso._download_capacity_report = lambda date, verbose=False, url=None: (
             fake,
             "local",
             pd.NaT,
@@ -249,42 +250,113 @@ class TestNYISO(BaseTestISO):
         with pytest.raises(ValueError, match="MCP Table"):
             iso.get_capacity_market_results("June 1, 2016", auction_type="spot")
 
-    def test_latest_capacity_month_falls_back_when_not_posted(self):
-        # Early in a month (or in January, before the new year's document folder
-        # exists) the current report can't be resolved yet; "latest" should use
-        # the previous month instead of raising.
-        iso = NYISO()
-        tried = []
+    @staticmethod
+    def _capacity_head(posted=(), status=404, content_type="text/html"):
+        """Fake requests.head: a workbook for URLs containing a posted month,
+        and the given response for everything else."""
 
-        def resolve(date, verbose=False):
-            tried.append(date)
-            if date.month == 1:
-                raise ValueError("Year 2027 is not currently supported")
-            return "url"
+        def head(url, **kwargs):
+            response = requests.Response()
+            response.url = url
+            response._content = b""
+            if any(f"-{month}.xlsx" in url for month in posted):
+                response.status_code = 200
+                response.headers["Content-Type"] = "application/vnd.ms-excel"
+            else:
+                response.status_code = status
+                response.headers["Content-Type"] = content_type
+            return response
 
-        iso._resolve_capacity_report_url = resolve
-        now = pd.Timestamp("2027-01-05 10:00", tz=iso.default_timezone)
-        assert iso._resolve_latest_capacity_month(now) == pd.Timestamp(
-            "2026-12-01",
-            tz=iso.default_timezone,
-        )
-        assert len(tried) == 1
+        return head
 
-    def test_latest_capacity_month_uses_current_month_when_posted(self):
-        iso = NYISO()
-        iso._resolve_capacity_report_url = lambda date, verbose=False: "url"
-        now = pd.Timestamp("2026-10-20 10:00", tz=iso.default_timezone)
-        assert iso._resolve_latest_capacity_month(now) == pd.Timestamp(
-            "2026-10-01",
-            tz=iso.default_timezone,
-        )
+    def test_latest_capacity_report_uses_current_month_when_posted(self):
+        now = pd.Timestamp("2026-10-20 10:00", tz=self.iso.default_timezone)
+        head = self._capacity_head(posted=["October-2026", "September-2026"])
+        with patch("gridstatus.nyiso.requests.head", side_effect=head):
+            month, url = self.iso._resolve_latest_capacity_report(now)
+        assert month == pd.Timestamp("2026-10-01", tz=self.iso.default_timezone)
+        assert url.endswith("/ICAP-Market-Report-October-2026.xlsx")
+
+    def test_latest_capacity_report_falls_back_when_not_posted(self):
+        now = pd.Timestamp("2026-10-02 10:00", tz=self.iso.default_timezone)
+        head = self._capacity_head(posted=["September-2026"])
+        with patch("gridstatus.nyiso.requests.head", side_effect=head):
+            month, url = self.iso._resolve_latest_capacity_report(now)
+        assert month == pd.Timestamp("2026-09-01", tz=self.iso.default_timezone)
+        assert url.endswith("/ICAP-Market-Report-September-2026.xlsx")
+
+    @pytest.mark.parametrize(
+        "method", ["get_capacity_prices", "get_capacity_market_results"]
+    )
+    @pytest.mark.parametrize(
+        "status, content_type",
+        [(503, "text/html"), (403, "text/html"), (200, "text/html")],
+    )
+    def test_latest_capacity_raises_when_request_fails(
+        self,
+        method,
+        status,
+        content_type,
+    ):
+        # The previous month is posted, but a failed check of the current month
+        # must not return it as "latest".
+        now = pd.Timestamp("2026-10-20 10:00", tz=self.iso.default_timezone)
+        head = self._capacity_head(["September-2026"], status, content_type)
+        with (
+            patch("gridstatus.nyiso.pd.Timestamp.now", return_value=now),
+            patch("gridstatus.nyiso.requests.head", side_effect=head),
+            pytest.raises(requests.RequestException),
+        ):
+            getattr(self.iso, method)("latest")
+
+    def test_latest_capacity_report_raises_on_timeout(self):
+        now = pd.Timestamp("2026-10-20 10:00", tz=self.iso.default_timezone)
+        with (
+            patch(
+                "gridstatus.nyiso.requests.head",
+                side_effect=requests.Timeout,
+            ) as mock_head,
+            pytest.raises(requests.Timeout),
+        ):
+            self.iso._resolve_latest_capacity_report(now)
+        assert mock_head.call_count == 1
+
+    def test_latest_capacity_report_raises_for_unknown_year(self):
+        # Without the year's folder id we can't tell whether its report is posted.
+        now = pd.Timestamp("2099-01-20 10:00", tz=self.iso.default_timezone)
+        with pytest.raises(ValueError, match="Year 2099"):
+            self.iso._resolve_latest_capacity_report(now)
+
+    @pytest.mark.parametrize(
+        "method", ["get_capacity_prices", "get_capacity_market_results"]
+    )
+    def test_latest_capacity_resolves_url_once(self, method):
+        month = pd.Timestamp("2026-10-01", tz=self.iso.default_timezone)
+        response = Mock(content=b"", headers={})
+        with (
+            patch.object(
+                self.iso,
+                "_resolve_latest_capacity_report",
+                return_value=(month, "resolved-url"),
+            ),
+            patch.object(self.iso, "_resolve_capacity_report_url") as mock_resolve,
+            patch("gridstatus.nyiso.requests.get", return_value=response) as mock_get,
+            patch(
+                "gridstatus.nyiso.pd.ExcelFile",
+                return_value=_FakeExcelFile({"ICAP Market Report": pd.DataFrame()}),
+            ),
+            pytest.raises(ValueError, match="October 2026"),
+        ):
+            getattr(self.iso, method)("latest")
+        mock_resolve.assert_not_called()
+        assert mock_get.call_args.args == ("resolved-url",)
 
     def test_get_capacity_prices_unsupported_vintage_raises(self):
         # Pre-~2019 reports (e.g. the 2017/2018 single-sheet .xls files) lack the
         # "MCP Table" sheet; get_capacity_prices must raise clearly.
         iso = NYISO()
         fake = _FakeExcelFile({"ICAP Market Report": pd.DataFrame()})
-        iso._download_capacity_report = lambda date, verbose=False: (
+        iso._download_capacity_report = lambda date, verbose=False, url=None: (
             fake,
             "local",
             pd.NaT,

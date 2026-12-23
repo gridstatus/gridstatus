@@ -2206,61 +2206,82 @@ class NYISO(ISOBase):
         Candidates are probed with cheap ``HEAD`` requests (no body download) so
         the wide version scan stays polite to NYISO's servers; only the resolved
         URL is fetched in full by :meth:`_download_capacity_report`.
+
+        Only a ``404`` counts as "this file doesn't exist". Any other failure
+        (timeout, ``5xx``, an unexpected page) is raised, because it doesn't tell
+        us whether the report is posted.
+
+        Raises:
+            FileNotFoundError: Every candidate returned ``404``.
+            requests.RequestException: A candidate could not be checked.
         """
-        last_error: Exception | None = None
         candidates = self._capacity_report_candidate_urls(date)
         for url in candidates:
             if verbose:
                 logger.info(f"Checking {url}")
-            try:
-                response = requests.head(url, timeout=60, allow_redirects=True)
-            except requests.RequestException as e:  # pragma: no cover - network
-                last_error = e
+            response = requests.head(url, timeout=60, allow_redirects=True)
+            if response.status_code == 404:
                 continue
-            if self._is_workbook_response(response):
-                return url
+            response.raise_for_status()
+            if not self._is_workbook_response(response):
+                raise requests.RequestException(
+                    f"Expected an Excel workbook at {url} but got status "
+                    f"{response.status_code} with content type "
+                    f"{response.headers.get('Content-Type')!r}",
+                    response=response,
+                )
+            return url
 
         raise FileNotFoundError(
             f"Could not resolve an ICAP Market Report for {date.strftime('%B %Y')}. "
-            f"Tried {len(candidates)} candidate filenames."
-            + (f" (last error: {last_error})" if last_error else ""),
+            f"Tried {len(candidates)} candidate filenames.",
         )
 
-    def _resolve_latest_capacity_month(
+    def _resolve_latest_capacity_report(
         self,
         now: pd.Timestamp,
         verbose: bool = False,
-    ) -> pd.Timestamp:
-        """Return the newest delivery month whose ICAP Market Report is posted.
+    ) -> tuple[pd.Timestamp, str]:
+        """Return the month and URL of the newest posted ICAP Market Report.
 
-        NYISO posts a month's report some days into that month, and a new year's
-        document folder only exists once its first report is out. Until then the
-        current month cannot be resolved, so "latest" falls back one month.
+        NYISO posts a month's report some days into that month, so "latest" falls
+        back one month when the current report doesn't exist yet. Failed requests
+        and years without a known document folder are raised instead, since the
+        current report may be posted and last month's data would be stale.
         """
         month_start = now.normalize().replace(day=1)
         try:
-            self._resolve_capacity_report_url(month_start, verbose=verbose)
-            return month_start
-        except (FileNotFoundError, ValueError):
+            return month_start, self._resolve_capacity_report_url(
+                month_start,
+                verbose=verbose,
+            )
+        except FileNotFoundError:
             previous = month_start - pd.DateOffset(months=1)
             if verbose:
                 logger.info(
                     f"No ICAP Market Report for {month_start.strftime('%B %Y')} "
                     f"yet; using {previous.strftime('%B %Y')}",
                 )
-            return previous
+            return previous, self._resolve_capacity_report_url(
+                previous,
+                verbose=verbose,
+            )
 
     def _download_capacity_report(
         self,
         date: pd.Timestamp,
         verbose: bool = False,
+        url: str | None = None,
     ) -> tuple[pd.ExcelFile, str, pd.Timestamp | None]:
         """Resolve and download the ICAP Market Report workbook for ``date``.
+
+        Pass ``url`` when it has already been resolved to skip the lookup.
 
         Returns a tuple of ``(ExcelFile, resolved_url, publish_time)`` where
         ``publish_time`` is parsed from the ``Last-Modified`` header if available.
         """
-        url = self._resolve_capacity_report_url(date, verbose=verbose)
+        if url is None:
+            url = self._resolve_capacity_report_url(date, verbose=verbose)
         if verbose:
             logger.info(f"Requesting {url}")
         response = requests.get(url, timeout=60)
@@ -2295,15 +2316,20 @@ class NYISO(ISOBase):
             a DataFrame of monthly capacity prices (all three auctions) for \
                 each of the four capacity localities within NYISO
         """
+        report_url = None
         if date is None or date in ("latest", "today"):
-            date = self._resolve_latest_capacity_month(
+            date, report_url = self._resolve_latest_capacity_report(
                 pd.Timestamp.now(tz=self.default_timezone),
                 verbose=verbose,
             )
         else:
             date = utils._handle_date(date, tz=self.default_timezone)
 
-        excel_file, url, _ = self._download_capacity_report(date, verbose=verbose)
+        excel_file, url, _ = self._download_capacity_report(
+            date,
+            verbose=verbose,
+            url=report_url,
+        )
         logger.info(f"Requesting {url}")
 
         # Report vintages before ~2019 use a single-sheet layout with no
@@ -2391,8 +2417,9 @@ class NYISO(ISOBase):
                 f"{list(CAPACITY_AUCTION_COLUMN)}.",
             )
 
+        report_url = None
         if isinstance(date, str) and date == "latest":
-            date = self._resolve_latest_capacity_month(
+            date, report_url = self._resolve_latest_capacity_report(
                 pd.Timestamp.now(tz=self.default_timezone),
                 verbose=verbose,
             )
@@ -2410,6 +2437,7 @@ class NYISO(ISOBase):
         excel_file, url, publish_time = self._download_capacity_report(
             month_start,
             verbose=verbose,
+            url=report_url,
         )
         if verbose:
             logger.info(f"Parsing capacity market results from {url}")
