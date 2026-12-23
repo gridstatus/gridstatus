@@ -849,6 +849,7 @@ class TestErcot(BaseTestISO):
         assert df["Time"].unique()[0].date() == three_days_ago
 
     @pytest.mark.integration
+    @pytest.mark.current_data
     def test_get_load_by_weather_zone(self):
         df = self.iso.get_load_by_weather_zone("today")
         self._check_time_columns(df, instant_or_interval="interval")
@@ -1986,8 +1987,8 @@ class TestErcot(BaseTestISO):
     def test_get_as_reports_sced(self):
         """Test get_as_reports_sced method for SCED ancillary service offers"""
         # SCED AS reports started on December 5, 2025
-        # Use a date after that with the 2-day delay
-        test_date = self.local_start_of_today() - pd.Timedelta(days=2)
+        # The report posts two days later, some time after midnight
+        test_date = self.local_start_of_today() - pd.Timedelta(days=3)
 
         with api_vcr.use_cassette(
             f"test_get_as_reports_sced_{test_date}.yaml",
