@@ -1916,7 +1916,8 @@ class TestIESO(BaseTestISO):
         )
 
     def test_get_transmission_outages_planned_historical_date_range(self):
-        start = self.local_start_of_today() - pd.DateOffset(days=3)
+        # IESO keeps the planned outage files of only the three newest days
+        start = self.local_start_of_today() - pd.DateOffset(days=1)
         end = start + pd.DateOffset(days=1)
         with file_vcr.use_cassette(
             f"transmission_outages_planned_historical_date_range_{start.date()}_{end.date()}.yaml",
