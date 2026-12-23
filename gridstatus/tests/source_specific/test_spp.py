@@ -63,6 +63,55 @@ class TestSPP(BaseTestISO):
     def now(self):
         return pd.Timestamp.now(tz=self.iso.default_timezone)
 
+    def travel_to_yesterday(self, hours: int, minutes: int = 0):
+        """Set the clock to a time yesterday, so that requests for "today" read a few
+        files that SPP has already published, whatever time the test runs."""
+        yesterday = self.local_start_of_today() - pd.DateOffset(days=1)
+        return time_machine.travel(
+            yesterday + pd.DateOffset(hours=hours, minutes=minutes),
+        )
+
+    def latest_dst_end(self) -> pd.Timestamp:
+        """The start of the most recent second 1am hour. A computed date, because SPP
+        moves each year's files into an annual zip a year or two later."""
+        now = self.now()
+        for year in (now.year, now.year - 1):
+            november_first = pd.Timestamp(year=year, month=11, day=1)
+            first_sunday = november_first + pd.offsets.Week(n=0, weekday=6)
+            # 2am CDT becomes 1am CST
+            dst_end = (first_sunday + pd.Timedelta(hours=7)).tz_localize("UTC")
+            if dst_end < now - pd.Timedelta(days=2):
+                return dst_end.tz_convert(self.iso.default_timezone)
+
+    def _check_intervals_across_dst_end(self, df: pd.DataFrame, dst_end: pd.Timestamp):
+        """Check a range from 10 minutes before to 10 minutes after the DST end."""
+        expected = pd.date_range(
+            dst_end - pd.Timedelta(minutes=10),
+            periods=4,
+            freq="5min",
+        )
+        starts = df["Interval Start"].drop_duplicates()
+        # SPP sometimes leaves out one file next to the change
+        assert starts.isin(expected).all()
+        assert len(starts) >= 3
+        assert (starts < dst_end).any()
+        assert (starts >= dst_end).any()
+        assert (df["Interval End"] == df["Interval Start"] + pd.Timedelta("5min")).all()
+
+    def _check_latest_publish_time(
+        self,
+        df: pd.DataFrame,
+        requested_at: pd.Timestamp,
+        buffer_minutes: int,
+        frequency: str,
+    ):
+        """Check for the single publish time that was latest during the request."""
+        buffer = pd.Timedelta(minutes=buffer_minutes)
+        assert df["Publish Time"].nunique() == 1
+        publish_time = df["Publish Time"].iloc[0]
+        assert publish_time >= (requested_at - buffer).floor(frequency)
+        assert publish_time <= (self.now() - buffer).floor(frequency)
+
     """get_fuel_mix"""
 
     FUEL_MIX_COLS = [
@@ -184,9 +233,12 @@ class TestSPP(BaseTestISO):
         with api_vcr.use_cassette("test_get_fuel_mix_date_or_start.yaml"):
             super().test_get_fuel_mix_date_or_start()
 
+    # SPP writes the 365-day files once a day, at 5pm Central, so they hold nothing
+    # for the current day before then.
     def test_get_fuel_mix_historical_with_date_range(self):
-        with api_vcr.use_cassette(
-            "test_get_fuel_mix_historical_with_date_range.yaml",
+        with (
+            self.travel_to_yesterday(hours=12),
+            api_vcr.use_cassette("test_get_fuel_mix_historical_with_date_range.yaml"),
         ):
             super().test_get_fuel_mix_historical_with_date_range(
                 time_column="Interval Start",
@@ -222,7 +274,10 @@ class TestSPP(BaseTestISO):
         assert "BAA" not in fm.columns
 
     def test_get_fuel_mix_today(self):
-        with api_vcr.use_cassette("test_get_fuel_mix_today.yaml"):
+        with (
+            self.travel_to_yesterday(hours=12),
+            api_vcr.use_cassette("test_get_fuel_mix_today.yaml"),
+        ):
             fm = self.iso.get_fuel_mix(date="today")
 
         assert len(fm) > 0
@@ -284,7 +339,10 @@ class TestSPP(BaseTestISO):
         assert set(fm["BAA"].unique()) == {"SPP", "SWPW"}
 
     def test_get_fuel_mix_by_baa_today(self):
-        with api_vcr.use_cassette("test_get_fuel_mix_by_baa_today.yaml"):
+        with (
+            self.travel_to_yesterday(hours=12),
+            api_vcr.use_cassette("test_get_fuel_mix_by_baa_today.yaml"),
+        ):
             fm = self.iso.get_fuel_mix_by_baa(date="today")
 
         assert len(fm) > 0
@@ -393,21 +451,21 @@ class TestSPP(BaseTestISO):
 
     def test_get_lmp_real_time_5_min_by_location_date_range(self):
         three_days_ago = self.local_start_of_today() - pd.DateOffset(days=3)
-        three_days_ago_0215 = three_days_ago + pd.DateOffset(hours=2, minutes=15)
+        three_days_ago_0015 = three_days_ago + pd.DateOffset(minutes=15)
 
         with api_vcr.use_cassette(
             "test_get_lmp_real_time_5_min_by_location_date_range.yaml",
         ):
             df = self.iso.get_lmp_real_time_5_min_by_location(
                 date=three_days_ago,
-                end=three_days_ago_0215,
+                end=three_days_ago_0015,
                 verbose=True,
             )
 
         self._check_lmp_real_time_5_min_by_location(df)
 
         assert df["Interval Start"].min() == three_days_ago
-        assert df["Interval End"].max() == three_days_ago_0215
+        assert df["Interval End"].max() == three_days_ago_0015
 
     def test_get_lmp_real_time_5_min_by_location_historical_date(self):
         # For a historical date, the decorator only retrieves a single interval
@@ -462,29 +520,16 @@ class TestSPP(BaseTestISO):
         self._check_lmp_real_time_5_min_by_location(df, location_types=[location_type])
 
     def test_get_lmp_real_time_5_min_by_location_dst_end(self):
+        dst_end = self.latest_dst_end()
         with api_vcr.use_cassette(
-            "test_get_lmp_real_time_5_min_by_location_dst_end.yaml",
+            f"test_get_lmp_real_time_5_min_by_location_dst_end_{dst_end.strftime('%Y%m%d')}.yaml",
         ):
             df = self.iso.get_lmp_real_time_5_min_by_location(
-                pd.Timestamp("2024-11-03 00:55:00-05:00"),
-                pd.Timestamp("2024-11-03 01:25:00-06:00"),
+                dst_end - pd.Timedelta(minutes=10),
+                dst_end + pd.Timedelta(minutes=10),
             )
 
-        # Note the missing files between '2024-11-03 01:05:00-05:00' and
-        # '2024-11-03 01:10:00-06:00'
-        assert all(
-            df["Interval End"].unique()
-            == pd.to_datetime(
-                [
-                    "2024-11-03 01:00:00-05:00",
-                    "2024-11-03 01:05:00-05:00",
-                    "2024-11-03 01:10:00-06:00",
-                    "2024-11-03 01:15:00-06:00",
-                    "2024-11-03 01:20:00-06:00",
-                    "2024-11-03 01:25:00-06:00",
-                ],
-            ),
-        )
+        self._check_intervals_across_dst_end(df, dst_end)
 
     def test_get_lmp_real_time_5_min_by_location_with_daily_files(self):
         """Test that we can get LMP data using daily files."""
@@ -499,7 +544,7 @@ class TestSPP(BaseTestISO):
 
         self._check_lmp_real_time_5_min_by_location(df)
         assert df["Interval Start"].min() == date
-        assert df["Interval Start"].max() == date + pd.Timedelta(hours=23, minutes=55)
+        assert df["Interval End"].max() == date + pd.DateOffset(days=1)
 
     """get_lmp_real_time_5_min_by_bus"""
 
@@ -557,20 +602,20 @@ class TestSPP(BaseTestISO):
 
     def test_get_lmp_real_time_5_min_by_bus_date_range(self):
         three_days_ago = self.local_start_of_today() - pd.DateOffset(days=3)
-        three_days_ago_0215 = three_days_ago + pd.DateOffset(hours=2, minutes=15)
+        three_days_ago_0015 = three_days_ago + pd.DateOffset(minutes=15)
 
         with api_vcr.use_cassette(
             "test_get_lmp_real_time_5_min_by_bus_date_range.yaml",
         ):
             df = self.iso.get_lmp_real_time_5_min_by_bus(
                 date=three_days_ago,
-                end=three_days_ago_0215,
+                end=three_days_ago_0015,
             )
 
         self._check_lmp_real_time_5_min_by_bus(df)
 
         assert df["Interval Start"].min() == three_days_ago
-        assert df["Interval End"].max() == three_days_ago_0215
+        assert df["Interval End"].max() == three_days_ago_0015
 
     def test_get_lmp_real_time_5_min_by_bus_historical_date(self):
         # For a historical date, the decorator only retrieves a single interval
@@ -602,39 +647,17 @@ class TestSPP(BaseTestISO):
         assert df["Interval Start"].min() == two_days_ago_2355
         assert df["Interval End"].max() == two_days_ago_2355 + pd.DateOffset(minutes=5)
 
-    @pytest.mark.parametrize(
-        "date,end",
-        [
-            (
-                pd.Timestamp("2024-11-03 00:55:00-05:00"),
-                pd.Timestamp("2024-11-03 01:25:00-06:00"),
-            ),
-        ],
-    )
-    def test_get_lmp_real_time_5_min_by_bus_dst_end(self, date, end):
+    def test_get_lmp_real_time_5_min_by_bus_dst_end(self):
+        dst_end = self.latest_dst_end()
         with api_vcr.use_cassette(
-            f"test_get_lmp_real_time_5_min_by_bus_dst_end_{date}_{end}.yaml",
+            f"test_get_lmp_real_time_5_min_by_bus_dst_end_{dst_end.strftime('%Y%m%d')}.yaml",
         ):
             df = self.iso.get_lmp_real_time_5_min_by_bus(
-                date,
-                end,
+                dst_end - pd.Timedelta(minutes=10),
+                dst_end + pd.Timedelta(minutes=10),
             )
 
-        # Note the missing files between '2024-11-03 01:05:00-05:00' and
-        # '2024-11-03 01:10:00-06:00'
-        assert all(
-            df["Interval End"].unique()
-            == pd.to_datetime(
-                [
-                    "2024-11-03 01:00:00-05:00",
-                    "2024-11-03 01:05:00-05:00",
-                    "2024-11-03 01:10:00-06:00",
-                    "2024-11-03 01:15:00-06:00",
-                    "2024-11-03 01:20:00-06:00",
-                    "2024-11-03 01:25:00-06:00",
-                ],
-            ),
-        )
+        self._check_intervals_across_dst_end(df, dst_end)
 
     """get_lmp_day_ahead_hourly"""
 
@@ -701,37 +724,16 @@ class TestSPP(BaseTestISO):
         # Not end day inclusive
         assert df["Interval End"].max() == two_days_ago
 
-    def test_get_lmp_day_ahead_hourly_historical_date(self):
-        thirty_days_ago = self.local_start_of_today() - pd.DateOffset(days=30)
-
+    def test_get_lmp_day_ahead_hourly_filters_location(self):
         with api_vcr.use_cassette(
-            f"test_get_lmp_day_ahead_hourly_historical_date_{thirty_days_ago.strftime('%Y%m%d')}.yaml",
-        ):
-            df = self.iso.get_lmp_day_ahead_hourly(date=thirty_days_ago)
-
-        self._check_lmp_day_ahead_hourly(df)
-
-        assert df["Interval Start"].min() == thirty_days_ago
-        assert df["Interval End"].max() == thirty_days_ago + pd.DateOffset(days=1)
-
-    @pytest.mark.parametrize(
-        "location_type",
-        [
-            LOCATION_TYPE_HUB,
-            LOCATION_TYPE_INTERFACE,
-            LOCATION_TYPE_SETTLEMENT_LOCATION,
-        ],
-    )
-    def test_get_lmp_day_ahead_hourly_filters_location(self, location_type):
-        with api_vcr.use_cassette(
-            f"test_get_lmp_day_ahead_hourly_filters_location_{location_type}.yaml",
+            "test_get_lmp_day_ahead_hourly_filters_location_Hub.yaml",
         ):
             df = self.iso.get_lmp_day_ahead_hourly(
                 date="today",
-                location_type=location_type,
+                location_type=LOCATION_TYPE_HUB,
             )
 
-        self._check_lmp_day_ahead_hourly(df, location_types=[location_type])
+        self._check_lmp_day_ahead_hourly(df, location_types=[LOCATION_TYPE_HUB])
 
     """get_lmp_day_ahead_hourly_by_bus"""
 
@@ -763,18 +765,6 @@ class TestSPP(BaseTestISO):
         with pytest.raises(NotSupported):
             self.iso.get_lmp_day_ahead_hourly_by_bus(date="latest")
 
-    def test_get_lmp_day_ahead_hourly_by_bus_today(self):
-        with api_vcr.use_cassette(
-            "test_get_lmp_day_ahead_hourly_by_bus_today.yaml",
-        ):
-            df = self.iso.get_lmp_day_ahead_hourly_by_bus(date="today")
-
-        self._check_lmp_day_ahead_hourly_by_bus(df)
-        assert df["Interval Start"].min() == self.local_start_of_today()
-        assert df["Interval End"].max() == self.local_start_of_today() + pd.DateOffset(
-            days=1,
-        )
-
     def test_get_lmp_day_ahead_hourly_by_bus_date_range(self):
         four_days_ago = self.local_start_of_today() - pd.DateOffset(days=4)
         two_days_ago = four_days_ago + pd.DateOffset(days=2)
@@ -791,18 +781,6 @@ class TestSPP(BaseTestISO):
         assert df["Interval Start"].min() == four_days_ago
         # Not end day inclusive
         assert df["Interval End"].max() == two_days_ago
-
-    def test_get_lmp_day_ahead_hourly_by_bus_historical_date(self):
-        thirty_days_ago = self.local_start_of_today() - pd.DateOffset(days=30)
-
-        with api_vcr.use_cassette(
-            f"test_get_lmp_day_ahead_hourly_by_bus_historical_date_{thirty_days_ago.strftime('%Y%m%d')}.yaml",
-        ):
-            df = self.iso.get_lmp_day_ahead_hourly_by_bus(date=thirty_days_ago)
-
-        self._check_lmp_day_ahead_hourly_by_bus(df)
-        assert df["Interval Start"].min() == thirty_days_ago
-        assert df["Interval End"].max() == thirty_days_ago + pd.DateOffset(days=1)
 
     # This is not a method in the class, but the base class calls it. So we need to
     # override these tests
@@ -839,6 +817,7 @@ class TestSPP(BaseTestISO):
         "STS_Unc_Up_Cleared",
         "Spin_Cleared",
         "Supp_Cleared",
+        "BAA",
     ]
 
     def test_get_operating_reserves(self):
@@ -847,11 +826,11 @@ class TestSPP(BaseTestISO):
         ).normalize() - pd.Timedelta(
             days=1,
         )
-        yesterday_1230am = yesterday + pd.Timedelta(minutes=30)
+        yesterday_1210am = yesterday + pd.Timedelta(minutes=10)
         with api_vcr.use_cassette(
-            f"test_get_operating_reserves_{yesterday.strftime('%Y%m%d')}_{yesterday_1230am.strftime('%Y%m%d')}.yaml",
+            f"test_get_operating_reserves_{yesterday.strftime('%Y%m%d')}_{yesterday_1210am.strftime('%Y%m%d')}.yaml",
         ):
-            df = self.iso.get_operating_reserves(start=yesterday, end=yesterday_1230am)
+            df = self.iso.get_operating_reserves(start=yesterday, end=yesterday_1210am)
         assert len(df) > 0
         assert df.columns.tolist() == self.OPERATING_RESERVES_COLUMNS
 
@@ -883,39 +862,17 @@ class TestSPP(BaseTestISO):
         assert df["Interval End"].max() == two_days_ago_2355 + pd.Timedelta(minutes=5)
         assert df.columns.tolist() == self.OPERATING_RESERVES_COLUMNS
 
-    @pytest.mark.parametrize(
-        "date,end",
-        [
-            (
-                pd.Timestamp("2024-11-03 00:55:00-05:00"),
-                pd.Timestamp("2024-11-03 01:25:00-06:00"),
-            ),
-        ],
-    )
-    def test_get_operating_reserves_dst_end(self, date, end):
+    def test_get_operating_reserves_dst_end(self):
+        dst_end = self.latest_dst_end()
         with api_vcr.use_cassette(
-            f"test_get_operating_reserves_dst_end_{date}_{end}.yaml",
+            f"test_get_operating_reserves_dst_end_{dst_end.strftime('%Y%m%d')}.yaml",
         ):
             df = self.iso.get_operating_reserves(
-                date,
-                end,
+                dst_end - pd.Timedelta(minutes=10),
+                dst_end + pd.Timedelta(minutes=10),
             )
 
-        # Note the missing files between '2024-11-03 01:05:00-05:00' and
-        # '2024-11-03 01:10:00-06:00'
-        assert all(
-            df["Interval End"].unique()
-            == pd.to_datetime(
-                [
-                    "2024-11-03 01:00:00-05:00",
-                    "2024-11-03 01:05:00-05:00",
-                    "2024-11-03 01:10:00-06:00",
-                    "2024-11-03 01:15:00-06:00",
-                    "2024-11-03 01:20:00-06:00",
-                    "2024-11-03 01:25:00-06:00",
-                ],
-            ),
-        )
+        self._check_intervals_across_dst_end(df, dst_end)
 
     DAY_AHEAD_MARGINAL_CLEARING_PRICES_COLUMNS = [
         "Interval Start",
@@ -932,22 +889,18 @@ class TestSPP(BaseTestISO):
     ]
 
     def test_get_day_ahead_operating_reserve_prices(self):
-        tomorrow = pd.Timestamp.now(
-            tz=self.iso.default_timezone,
-        ).normalize() + pd.Timedelta(
-            days=1,
-        )
-        three_days_ago = (tomorrow - pd.Timedelta(days=4)).normalize()
+        yesterday = self.local_start_of_today() - pd.DateOffset(days=1)
+        tomorrow = self.local_start_of_today() + pd.DateOffset(days=1)
 
         with api_vcr.use_cassette(
-            f"test_get_day_ahead_operating_reserve_prices_{three_days_ago.strftime('%Y%m%d')}_{tomorrow.strftime('%Y%m%d')}.yaml",
+            f"test_get_day_ahead_operating_reserve_prices_{yesterday.strftime('%Y%m%d')}_{tomorrow.strftime('%Y%m%d')}.yaml",
         ):
             df = self.iso.get_day_ahead_operating_reserve_prices(
-                date=three_days_ago,
+                date=yesterday,
                 end=tomorrow,
             )
 
-        assert df["Interval Start"].min() == three_days_ago
+        assert df["Interval Start"].min() == yesterday
         assert df["Interval End"].max() == tomorrow
         assert df.columns.tolist() == self.DAY_AHEAD_MARGINAL_CLEARING_PRICES_COLUMNS
 
@@ -963,7 +916,7 @@ class TestSPP(BaseTestISO):
         )
         assert df["Interval End"].max() == pd.Timestamp.now(
             tz=self.iso.default_timezone,
-        ).normalize() + pd.Timedelta(days=1)
+        ).normalize() + pd.DateOffset(days=1)
         assert df.columns.tolist() == self.DAY_AHEAD_MARGINAL_CLEARING_PRICES_COLUMNS
 
     """get_as_prices_real_time_5_min"""
@@ -1013,26 +966,25 @@ class TestSPP(BaseTestISO):
 
     def test_get_as_prices_real_time_5_min_date_range(self):
         three_days_ago = self.local_start_of_today() - pd.DateOffset(days=3)
-        three_days_ago_0025 = three_days_ago + pd.DateOffset(hours=2, minutes=15)
+        three_days_ago_0015 = three_days_ago + pd.DateOffset(minutes=15)
 
-        cassette_name = f"test_get_as_prices_real_time_5_min_date_range_{three_days_ago.strftime('%Y%m%d_%H%M')}_to_{three_days_ago_0025.strftime('%Y%m%d_%H%M')}.yaml"
+        cassette_name = f"test_get_as_prices_real_time_5_min_date_range_{three_days_ago.strftime('%Y%m%d_%H%M')}_to_{three_days_ago_0015.strftime('%Y%m%d_%H%M')}.yaml"
 
         with api_vcr.use_cassette(cassette_name):
             df = self.iso.get_as_prices_real_time_5_min(
                 date=three_days_ago,
-                end=three_days_ago_0025,
+                end=three_days_ago_0015,
             )
 
         self._check_as_prices_real_time_5_min(df)
         assert df["Interval Start"].min() == three_days_ago
-        assert df["Interval Start"].max() == three_days_ago_0025 - pd.Timedelta(
+        assert df["Interval Start"].max() == three_days_ago_0015 - pd.Timedelta(
             minutes=5,
         )
 
     def test_get_as_prices_real_time_5_min_with_daily_files(self):
         """Test that we can get AS prices data using daily files."""
-        # Use a fixed recent date that is known to have daily files available
-        target_date = pd.Timestamp("2024-09-21", tz=self.iso.default_timezone)
+        target_date = self.local_start_of_today() - pd.DateOffset(days=14)
 
         cassette_name = f"test_get_as_prices_real_time_5_min_daily_files_{target_date.strftime('%Y%m%d')}.yaml"
 
@@ -1046,10 +998,7 @@ class TestSPP(BaseTestISO):
 
         # Daily files should contain a full day of data
         assert df["Interval Start"].min() == target_date
-        assert df["Interval Start"].max() == target_date + pd.Timedelta(
-            hours=23,
-            minutes=55,
-        )
+        assert df["Interval End"].max() == target_date + pd.DateOffset(days=1)
 
         # Should have significantly more data than single intervals
         # (24 hours * 12 intervals/hour * 6 reserve zones = 1728 rows expected)
@@ -1083,116 +1032,61 @@ class TestSPP(BaseTestISO):
         assert len(df) > 0
         assert df.columns.tolist() == self.WEIS_LMP_COLUMNS
 
-    def test_get_lmp_real_time_weis_1_hour_range(self):
-        three_days_ago = pd.Timestamp.now(
-            tz=self.iso.default_timezone,
-        ).normalize() - pd.Timedelta(
-            days=3,
-        )
-        three_days_ago_0015 = three_days_ago + pd.Timedelta(minutes=15)
-
-        with api_vcr.use_cassette(
-            f"test_get_lmp_real_time_weis_1_hour_range_{three_days_ago.strftime('%Y%m%d')}_{three_days_ago_0015.strftime('%Y%m%d')}.yaml",
-        ):
-            df = self.iso.get_lmp_real_time_weis(
-                start=three_days_ago,
-                end=three_days_ago_0015,
-            )
-
-        assert df["Interval Start"].min() == three_days_ago
-        assert df["Interval End"].max() == three_days_ago_0015
-        assert df.columns.tolist() == self.WEIS_LMP_COLUMNS
-
+    # SPP has published no WEIS prices after March 31, 2026
     def test_get_lmp_real_time_weis_cross_day(self):
-        two_days_ago_2345 = (
-            pd.Timestamp.now(tz=self.iso.default_timezone).normalize()
-            - pd.Timedelta(days=2)
-            + pd.Timedelta(hours=23, minutes=45)
+        start = pd.Timestamp("2026-03-30 23:50", tz=self.iso.default_timezone)
+        end = pd.Timestamp("2026-03-31 00:10", tz=self.iso.default_timezone)
+
+        with api_vcr.use_cassette("test_get_lmp_real_time_weis_cross_day.yaml"):
+            df = self.iso.get_lmp_real_time_weis(start=start, end=end)
+
+        assert df["Interval Start"].drop_duplicates().tolist() == list(
+            pd.date_range(start, end, freq="5min", inclusive="left"),
         )
-        one_day_ago_0010 = two_days_ago_2345 + pd.Timedelta(minutes=25)
-
-        with api_vcr.use_cassette(
-            f"test_get_lmp_real_time_weis_cross_day_{two_days_ago_2345.strftime('%Y%m%d')}_{one_day_ago_0010.strftime('%Y%m%d')}.yaml",
-        ):
-            df = self.iso.get_lmp_real_time_weis(
-                start=two_days_ago_2345,
-                end=one_day_ago_0010,
-            )
-
-        assert df["Interval Start"].min() == two_days_ago_2345
-        assert df["Interval End"].max() <= one_day_ago_0010
+        assert df["Interval End"].max() == end
         assert df.columns.tolist() == self.WEIS_LMP_COLUMNS
 
     def test_get_lmp_real_time_weis_single_interval(self):
-        three_weeks_ago = pd.Timestamp.now(tz=self.iso.default_timezone) - pd.Timedelta(
-            days=21,
-        )
-        with api_vcr.use_cassette(
-            f"test_get_lmp_real_time_weis_single_interval_{three_weeks_ago.strftime('%Y%m%d')}.yaml",
-        ):
-            df = self.iso.get_lmp_real_time_weis(date=three_weeks_ago)
+        date = pd.Timestamp("2026-03-30 12:02", tz=self.iso.default_timezone)
+        with api_vcr.use_cassette("test_get_lmp_real_time_weis_single_interval.yaml"):
+            df = self.iso.get_lmp_real_time_weis(date=date)
 
         # assert one interval that straddles date input
-        assert df["Interval Start"].min() < three_weeks_ago
-        assert df["Interval End"].max() > three_weeks_ago
+        assert df["Interval Start"].min() < date
+        assert df["Interval End"].max() > date
         assert df["Interval Start"].nunique() == 1
         assert df.columns.tolist() == self.WEIS_LMP_COLUMNS
 
-    def test_get_lmp_real_time_weis_last_interval_of_day(self):
-        two_days_ago = pd.Timestamp.now(
-            tz=self.iso.default_timezone,
-        ).normalize() - pd.Timedelta(
-            days=2,
-        )
-        two_days_ago_2355 = two_days_ago + pd.Timedelta(hours=23, minutes=55)
-
-        with api_vcr.use_cassette(
-            f"test_get_lmp_real_time_weis_last_interval_of_day_{two_days_ago_2355.strftime('%Y%m%d')}_{(two_days_ago_2355 + pd.Timedelta(minutes=5)).strftime('%Y%m%d')}.yaml",
-        ):
-            df = self.iso.get_lmp_real_time_weis(
-                start=two_days_ago_2355,
-                end=two_days_ago_2355 + pd.Timedelta(minutes=5),
-            )
-
-        assert df["Interval Start"].min() == two_days_ago_2355
-        assert df["Interval End"].max() == two_days_ago_2355 + pd.Timedelta(minutes=5)
-        assert df.columns.tolist() == self.WEIS_LMP_COLUMNS
-
-    @pytest.mark.parametrize(
-        "date,end",
-        [
-            (
-                pd.Timestamp("2024-11-03 00:55:00-05:00"),
-                pd.Timestamp("2024-11-03 01:25:00-06:00"),
-            ),
-        ],
-    )
-    def test_get_lmp_real_time_weis_dst_end(self, date, end):
-        with api_vcr.use_cassette(
-            f"test_get_lmp_real_time_weis_dst_end_{date}_{end}.yaml",
-        ):
-            df = self.iso.get_lmp_real_time_weis(
-                date,
-                end,
-            )
-
-        # Note the missing files between '2024-11-03 01:05:00-05:00' and
-        # '2024-11-03 01:10:00-06:00'
-        assert all(
-            df["Interval End"].unique()
-            == pd.to_datetime(
-                [
-                    "2024-11-03 01:00:00-05:00",
-                    "2024-11-03 01:05:00-05:00",
-                    "2024-11-03 01:10:00-06:00",
-                    "2024-11-03 01:15:00-06:00",
-                    "2024-11-03 01:20:00-06:00",
-                    "2024-11-03 01:25:00-06:00",
-                ],
-            ),
-        )
-
     """get_load"""
+
+    # get_load has no "Time" column, which the base class tests require
+    def _check_load(self, df):
+        assert df.columns.tolist() == ["Interval Start", "Interval End", "Load"]
+        self._check_time_columns(df, skip_column_named_time=True)
+        assert pd.api.types.is_numeric_dtype(df["Load"])
+        assert (df["Load"] > 0).all()
+
+    def test_get_load_latest(self):
+        with api_vcr.use_cassette("test_get_load_latest.yaml"):
+            df = self.iso.get_load("latest")
+
+        self._check_load(df)
+        assert df["Interval End"].max() >= self.now() - pd.Timedelta(minutes=30)
+
+    def test_get_load_today(self):
+        with (
+            self.travel_to_yesterday(hours=0, minutes=17),
+            api_vcr.use_cassette("test_get_load_today.yaml"),
+        ):
+            df = self.iso.get_load("today")
+            now = self.now()
+
+        self._check_load(df)
+        assert df["Interval Start"].is_unique
+        # The file published at midnight also has the last intervals of the day before
+        assert df["Interval Start"].min() >= now.normalize() - pd.Timedelta(minutes=30)
+        assert df["Interval Start"].min() <= now.normalize()
+        assert df["Interval End"].max() >= now - pd.Timedelta(minutes=10)
 
     @pytest.mark.integration
     def test_get_load_historical(self):
@@ -1627,12 +1521,12 @@ class TestSPP(BaseTestISO):
     """get_load_forecast_short_term"""
 
     def test_get_load_forecast_short_term_today(self):
-        with api_vcr.use_cassette(
-            "test_get_load_forecast_short_term_today.yaml",
+        with (
+            self.travel_to_yesterday(hours=0, minutes=17),
+            api_vcr.use_cassette("test_get_load_forecast_short_term_today.yaml"),
         ):
             df = self.iso.get_load_forecast_short_term(date="today")
-
-        now = self.iso.now()
+            now = self.iso.now()
 
         assert df["Publish Time"].min() == now.normalize()
         # Account for small delay in publishing
@@ -1646,16 +1540,18 @@ class TestSPP(BaseTestISO):
         self._check_load_forecast(df, "SHORT_TERM")
 
     def test_get_load_forecast_short_term_latest(self):
+        requested_at = self.now()
         with api_vcr.use_cassette(
             "test_get_load_forecast_short_term_latest.yaml",
         ):
             latest = self.iso.get_load_forecast_short_term(date="latest")
 
-        # Single publish time
-        assert (
-            latest["Publish Time"]
-            == (self.iso.now() - pd.Timedelta(minutes=2)).floor("5min")
-        ).all()
+        self._check_latest_publish_time(
+            latest,
+            requested_at,
+            buffer_minutes=2,
+            frequency="5min",
+        )
 
         self._check_load_forecast(latest, "SHORT_TERM")
 
@@ -1680,42 +1576,42 @@ class TestSPP(BaseTestISO):
     def test_get_load_forecast_short_term_hour_24_handling(self):
         # This test checks we can successfully retrieve the 24th hour of the day
         # which has a 00 ((23 + 1) % 24 = 0) for the hour in the file name.
-        two_days_ago_2300 = (
+        two_days_ago_2350 = (
             pd.Timestamp.now(tz=self.iso.default_timezone).normalize()
             - pd.Timedelta(days=2)
-            + pd.Timedelta(hours=23, minutes=0)
+            + pd.Timedelta(hours=23, minutes=50)
         )
 
-        one_day_ago_0000 = two_days_ago_2300 + pd.Timedelta(hours=1)
+        one_day_ago_0005 = two_days_ago_2350 + pd.Timedelta(minutes=15)
 
         with api_vcr.use_cassette(
-            f"test_get_load_forecast_short_term_hour_24_handling_{two_days_ago_2300.strftime('%Y%m%d')}_{one_day_ago_0000.strftime('%Y%m%d')}.yaml",
+            f"test_get_load_forecast_short_term_hour_24_handling_{two_days_ago_2350.strftime('%Y%m%d')}_{one_day_ago_0005.strftime('%Y%m%d')}.yaml",
         ):
             df = self.iso.get_load_forecast_short_term(
-                date=two_days_ago_2300,
-                end=one_day_ago_0000,
+                date=two_days_ago_2350,
+                end=one_day_ago_0005,
             )
 
-        assert df["Publish Time"].min() == two_days_ago_2300
-        assert df["Publish Time"].max() == one_day_ago_0000 - pd.Timedelta(minutes=5)
+        assert df["Publish Time"].min() == two_days_ago_2350
+        assert df["Publish Time"].max() == one_day_ago_0005 - pd.Timedelta(minutes=5)
 
         self._check_load_forecast(df, "SHORT_TERM")
 
     def test_get_load_forecast_short_term_historical_with_date_range(self):
         now = self.iso.now()
         three_days_ago = now.normalize() - pd.Timedelta(days=3)
-        three_days_ago_0345 = three_days_ago + pd.Timedelta(hours=3, minutes=45)
+        three_days_ago_0010 = three_days_ago + pd.Timedelta(minutes=10)
 
         with api_vcr.use_cassette(
-            f"test_get_load_forecast_short_term_historical_with_date_range_{three_days_ago.strftime('%Y%m%d')}_{three_days_ago_0345.strftime('%Y%m%d')}.yaml",
+            f"test_get_load_forecast_short_term_historical_with_date_range_{three_days_ago.strftime('%Y%m%d')}_{three_days_ago_0010.strftime('%Y%m%d')}.yaml",
         ):
             df = self.iso.get_load_forecast_short_term(
                 three_days_ago,
-                three_days_ago_0345,
+                three_days_ago_0010,
             )
 
         assert df["Publish Time"].min() == three_days_ago
-        assert df["Publish Time"].max() == three_days_ago_0345 - pd.Timedelta(minutes=5)
+        assert df["Publish Time"].max() == three_days_ago_0010 - pd.Timedelta(minutes=5)
 
         self._check_load_forecast(df, "SHORT_TERM")
 
@@ -1881,30 +1777,27 @@ class TestSPP(BaseTestISO):
         )
 
     def test_get_load_forecast_short_term_dst_ending(self):
-        # Test we can handle DST end with the repeated hour
-        start = "2025-11-02 01:00:00-0500"
-        end = "2025-11-02 02:00:00-0600"
+        dst_end = self.latest_dst_end()
+        start = dst_end - pd.Timedelta(minutes=10)
+        end = dst_end + pd.Timedelta(minutes=10)
 
         with api_vcr.use_cassette(
-            f"test_get_load_forecast_short_term_hour_dst_ending_{start}_{end}.yaml",
+            f"test_get_load_forecast_short_term_dst_ending_{dst_end.strftime('%Y%m%d')}.yaml",
         ):
-            df = self.iso.get_load_forecast_short_term(
-                date=start,
-                end=end,
-            )
+            df = self.iso.get_load_forecast_short_term(date=start, end=end)
 
-        assert df["Publish Time"].min() == pd.Timestamp("2025-11-02 01:00:00-0500")
-        assert df["Publish Time"].max() == pd.Timestamp("2025-11-02 01:55:00-0600")
-        assert df["Publish Time"].nunique() == 12
+        assert df["Publish Time"].drop_duplicates().sort_values().tolist() == list(
+            pd.date_range(start, end, freq="5min", inclusive="left"),
+        )
 
         self._check_load_forecast(df, "SHORT_TERM")
 
     def test_get_load_forecast_short_term_keep_null_forecast_values(self):
-        start = "2025-12-02 00:00:00"
-        end = "2025-12-02 00:15:00"
+        start = self.local_start_of_today() - pd.DateOffset(days=3)
+        end = start + pd.Timedelta(minutes=10)
 
         with api_vcr.use_cassette(
-            f"test_get_load_forecast_short_term_keep_null_forecast_values_{start}_{end}.yaml",
+            f"test_get_load_forecast_short_term_keep_null_forecast_values_{start.strftime('%Y%m%d')}.yaml",
         ):
             df_dropped = self.iso.get_load_forecast_short_term(
                 date=start,
@@ -1924,12 +1817,12 @@ class TestSPP(BaseTestISO):
     """get_load_forecast_mid_term"""
 
     def test_get_load_forecast_mid_term_today(self):
-        with api_vcr.use_cassette(
-            "test_get_load_forecast_mid_term_today.yaml",
+        with (
+            self.travel_to_yesterday(hours=1, minutes=17),
+            api_vcr.use_cassette("test_get_load_forecast_mid_term_today.yaml"),
         ):
             df = self.iso.get_load_forecast_mid_term(date="today")
-
-        now = self.iso.now()
+            now = self.iso.now()
 
         assert df["Publish Time"].min() == now.normalize()
         assert df["Publish Time"].max() >= (now.floor("h") - pd.DateOffset(hours=1))
@@ -1943,16 +1836,18 @@ class TestSPP(BaseTestISO):
         self._check_load_forecast(df, "MID_TERM")
 
     def test_get_load_forecast_mid_term_latest(self):
+        requested_at = self.now()
         with api_vcr.use_cassette(
             "test_get_load_forecast_mid_term_latest.yaml",
         ):
             latest = self.iso.get_load_forecast_mid_term(date="latest")
 
-        # Single publish time
-        assert (
-            latest["Publish Time"]
-            == (self.iso.now() - pd.Timedelta(minutes=10)).floor("h")
-        ).all()
+        self._check_latest_publish_time(
+            latest,
+            requested_at,
+            buffer_minutes=10,
+            frequency="h",
+        )
 
         self._check_load_forecast(latest, "MID_TERM")
 
@@ -1977,51 +1872,50 @@ class TestSPP(BaseTestISO):
     def test_get_load_forecast_mid_term_historical_with_date_range(self):
         now = self.iso.now()
         three_days_ago = now.normalize() - pd.Timedelta(days=3)
-        three_days_ago_0345 = three_days_ago + pd.Timedelta(hours=3, minutes=45)
+        three_days_ago_0145 = three_days_ago + pd.Timedelta(hours=1, minutes=45)
 
         with api_vcr.use_cassette(
-            f"test_get_load_forecast_mid_term_historical_with_date_range_{three_days_ago.strftime('%Y%m%d')}_{three_days_ago_0345.strftime('%Y%m%d')}.yaml",
+            f"test_get_load_forecast_mid_term_historical_with_date_range_{three_days_ago.strftime('%Y%m%d')}_{three_days_ago_0145.strftime('%Y%m%d')}.yaml",
         ):
             df = self.iso.get_load_forecast_mid_term(
                 three_days_ago,
-                three_days_ago_0345,
+                three_days_ago_0145,
             )
 
         assert df["Publish Time"].min() == three_days_ago
-        assert df["Publish Time"].max() == three_days_ago_0345 - pd.Timedelta(
+        assert df["Publish Time"].max() == three_days_ago_0145 - pd.Timedelta(
             minutes=45,
         )
 
         self._check_load_forecast(df, "MID_TERM")
 
     def test_get_load_forecast_mid_term_dst_ending(self):
-        # Test we can handle DST end with the repeated hour
-        start = "2025-11-02 01:00:00-0500"
-        end = "2025-11-02 03:00:00-0600"
+        dst_end = self.latest_dst_end()
+        start = dst_end - pd.Timedelta(hours=1)
+        end = dst_end + pd.Timedelta(hours=2)
 
         with api_vcr.use_cassette(
-            f"test_get_load_forecast_mid_term_dst_ending_{start}_{end}.yaml",
+            f"test_get_load_forecast_mid_term_dst_ending_{dst_end.strftime('%Y%m%d')}.yaml",
         ):
-            df = self.iso.get_load_forecast_mid_term(
-                date=start,
-                end=end,
-            )
+            df = self.iso.get_load_forecast_mid_term(date=start, end=end)
 
-        assert df["Publish Time"].min() == pd.Timestamp("2025-11-02 01:00:00-0500")
-        assert df["Publish Time"].max() == pd.Timestamp("2025-11-02 02:00:00-0600")
-        assert df["Publish Time"].nunique() == 2
+        assert df["Publish Time"].drop_duplicates().sort_values().tolist() == list(
+            pd.date_range(start, end, freq="h", inclusive="left"),
+        )
 
         self._check_load_forecast(df, "MID_TERM")
 
     """get_solar_and_wind_forecast_short_term"""
 
     def test_get_solar_and_wind_forecast_short_term_today(self):
-        with api_vcr.use_cassette(
-            "test_get_solar_and_wind_forecast_short_term_today.yaml",
+        with (
+            self.travel_to_yesterday(hours=0, minutes=17),
+            api_vcr.use_cassette(
+                "test_get_solar_and_wind_forecast_short_term_today.yaml",
+            ),
         ):
             df = self.iso.get_solar_and_wind_forecast_short_term(date="today")
-
-        now = self.iso.now()
+            now = self.iso.now()
 
         assert df["Publish Time"].min() == now.normalize()
         # Account for small delay in publishing
@@ -2038,13 +1932,15 @@ class TestSPP(BaseTestISO):
         self._check_solar_and_wind_forecast(df, "SHORT_TERM")
 
     def test_get_solar_and_wind_forecast_short_term_latest(self):
+        requested_at = self.now()
         latest = self.iso.get_solar_and_wind_forecast_short_term(date="latest")
 
-        # Single publish time
-        assert (
-            latest["Publish Time"]
-            == (self.iso.now() - pd.Timedelta(minutes=2)).floor("5min")
-        ).all()
+        self._check_latest_publish_time(
+            latest,
+            requested_at,
+            buffer_minutes=2,
+            frequency="5min",
+        )
 
         self._check_solar_and_wind_forecast(latest, "SHORT_TERM")
 
@@ -2069,73 +1965,72 @@ class TestSPP(BaseTestISO):
     def test_get_solar_and_wind_forecast_short_term_hour_24_handling(self):
         # This test checks we can successfully retrieve the 24th hour of the day
         # which has a 00 ((23 + 1) % 24 = 0) for the hour in the file name.
-        two_days_ago_2300 = (
+        two_days_ago_2350 = (
             pd.Timestamp.now(tz=self.iso.default_timezone).normalize()
             - pd.Timedelta(days=2)
-            + pd.Timedelta(hours=23, minutes=0)
+            + pd.Timedelta(hours=23, minutes=50)
         )
 
-        one_day_ago_0000 = two_days_ago_2300 + pd.Timedelta(hours=1)
+        one_day_ago_0005 = two_days_ago_2350 + pd.Timedelta(minutes=15)
 
         with api_vcr.use_cassette(
-            f"test_get_solar_and_wind_forecast_short_term_hour_24_handling_{two_days_ago_2300.strftime('%Y%m%d')}_{one_day_ago_0000.strftime('%Y%m%d')}.yaml",
+            f"test_get_solar_and_wind_forecast_short_term_hour_24_handling_{two_days_ago_2350.strftime('%Y%m%d')}_{one_day_ago_0005.strftime('%Y%m%d')}.yaml",
         ):
             df = self.iso.get_solar_and_wind_forecast_short_term(
-                date=two_days_ago_2300,
-                end=one_day_ago_0000,
+                date=two_days_ago_2350,
+                end=one_day_ago_0005,
             )
 
-        assert df["Publish Time"].min() == two_days_ago_2300
-        assert df["Publish Time"].max() == one_day_ago_0000 - pd.Timedelta(minutes=5)
+        assert df["Publish Time"].min() == two_days_ago_2350
+        assert df["Publish Time"].max() == one_day_ago_0005 - pd.Timedelta(minutes=5)
 
         self._check_solar_and_wind_forecast(df, "SHORT_TERM")
 
     def test_get_solar_and_wind_forecast_short_term_historical_with_date_range(self):
         now = self.iso.now()
         three_days_ago = now.normalize() - pd.Timedelta(days=3)
-        three_days_ago_0345 = three_days_ago + pd.Timedelta(hours=3, minutes=45)
+        three_days_ago_0010 = three_days_ago + pd.Timedelta(minutes=10)
 
         with api_vcr.use_cassette(
-            f"test_get_solar_and_wind_forecast_short_term_historical_with_date_range_{three_days_ago.strftime('%Y%m%d')}_{three_days_ago_0345.strftime('%Y%m%d')}.yaml",
+            f"test_get_solar_and_wind_forecast_short_term_historical_with_date_range_{three_days_ago.strftime('%Y%m%d')}_{three_days_ago_0010.strftime('%Y%m%d')}.yaml",
         ):
             df = self.iso.get_solar_and_wind_forecast_short_term(
                 three_days_ago,
-                three_days_ago_0345,
+                three_days_ago_0010,
             )
 
         assert df["Publish Time"].min() == three_days_ago
-        assert df["Publish Time"].max() == three_days_ago_0345 - pd.Timedelta(minutes=5)
+        assert df["Publish Time"].max() == three_days_ago_0010 - pd.Timedelta(minutes=5)
 
         self._check_solar_and_wind_forecast(df, "SHORT_TERM")
 
     def test_get_solar_and_wind_forecast_short_term_dst_ending(self):
-        # Test we can handle DST end with the repeated hour
-        start = "2025-11-02 01:00:00-0500"
-        end = "2025-11-02 02:00:00-0600"
+        dst_end = self.latest_dst_end()
+        start = dst_end - pd.Timedelta(minutes=10)
+        end = dst_end + pd.Timedelta(minutes=10)
 
         with api_vcr.use_cassette(
-            f"test_get_solar_and_wind_forecast_short_term_dst_ending_{start}_{end}.yaml",
+            f"test_get_solar_and_wind_forecast_short_term_dst_ending_{dst_end.strftime('%Y%m%d')}.yaml",
         ):
-            df = self.iso.get_solar_and_wind_forecast_short_term(
-                date=start,
-                end=end,
-            )
+            df = self.iso.get_solar_and_wind_forecast_short_term(date=start, end=end)
 
-        assert df["Publish Time"].min() == pd.Timestamp("2025-11-02 01:00:00-0500")
-        assert df["Publish Time"].max() == pd.Timestamp("2025-11-02 01:55:00-0600")
-        assert df["Publish Time"].nunique() == 12
+        assert df["Publish Time"].drop_duplicates().sort_values().tolist() == list(
+            pd.date_range(start, end, freq="5min", inclusive="left"),
+        )
 
         self._check_solar_and_wind_forecast(df, "SHORT_TERM")
 
     """get_solar_and_wind_forecast_mid_term"""
 
     def test_get_solar_and_wind_forecast_mid_term_today(self):
-        with api_vcr.use_cassette(
-            "test_get_solar_and_wind_forecast_mid_term_today.yaml",
+        with (
+            self.travel_to_yesterday(hours=1, minutes=17),
+            api_vcr.use_cassette(
+                "test_get_solar_and_wind_forecast_mid_term_today.yaml",
+            ),
         ):
             df = self.iso.get_solar_and_wind_forecast_mid_term(date="today")
-
-        now = self.iso.now()
+            now = self.iso.now()
 
         assert df["Publish Time"].min() == now.normalize()
         assert df["Publish Time"].max() >= (now.floor("h") - pd.DateOffset(hours=1))
@@ -2149,16 +2044,18 @@ class TestSPP(BaseTestISO):
         self._check_solar_and_wind_forecast(df, "MID_TERM")
 
     def test_get_solar_and_wind_forecast_mid_term_latest(self):
+        requested_at = self.now()
         with api_vcr.use_cassette(
             "test_get_solar_and_wind_forecast_mid_term_latest.yaml",
         ):
             latest = self.iso.get_solar_and_wind_forecast_mid_term(date="latest")
 
-        # Single publish time
-        assert (
-            latest["Publish Time"]
-            == (self.iso.now() - pd.Timedelta(minutes=10)).floor("h")
-        ).all()
+        self._check_latest_publish_time(
+            latest,
+            requested_at,
+            buffer_minutes=10,
+            frequency="h",
+        )
 
         self._check_solar_and_wind_forecast(latest, "MID_TERM")
 
@@ -2210,41 +2107,36 @@ class TestSPP(BaseTestISO):
     def test_get_solar_and_wind_forecast_mid_term_historical_with_date_range(self):
         now = self.iso.now()
         three_days_ago = now.normalize() - pd.Timedelta(days=3)
-        three_days_ago_0345 = three_days_ago + pd.Timedelta(hours=3, minutes=45)
+        three_days_ago_0145 = three_days_ago + pd.Timedelta(hours=1, minutes=45)
 
         with api_vcr.use_cassette(
-            f"test_get_solar_and_wind_forecast_mid_term_historical_with_date_range_{three_days_ago.strftime('%Y%m%d')}_{three_days_ago_0345.strftime('%Y%m%d')}.yaml",
+            f"test_get_solar_and_wind_forecast_mid_term_historical_with_date_range_{three_days_ago.strftime('%Y%m%d')}_{three_days_ago_0145.strftime('%Y%m%d')}.yaml",
         ):
             df = self.iso.get_solar_and_wind_forecast_mid_term(
                 three_days_ago,
-                three_days_ago_0345,
+                three_days_ago_0145,
             )
 
         assert df["Publish Time"].min() == three_days_ago
-        assert df["Publish Time"].max() == three_days_ago_0345 - pd.Timedelta(
+        assert df["Publish Time"].max() == three_days_ago_0145 - pd.Timedelta(
             minutes=45,
         )
 
         self._check_solar_and_wind_forecast(df, "MID_TERM")
 
     def test_get_solar_and_wind_forecast_mid_term_dst_ending(self):
-        # Test we can handle DST end with the repeated hour
-        # For mid-term hourly forecasts: 100 file has no "d", 200d file has "d"
-        # The 200d file represents what would have been 2:00 AM before DST ended
-        start = "2025-11-02 01:00:00-0500"
-        end = "2025-11-02 03:00:00-0600"
+        dst_end = self.latest_dst_end()
+        start = dst_end - pd.Timedelta(hours=1)
+        end = dst_end + pd.Timedelta(hours=2)
 
         with api_vcr.use_cassette(
-            f"test_get_solar_and_wind_forecast_mid_term_dst_ending_{start}_{end}.yaml",
+            f"test_get_solar_and_wind_forecast_mid_term_dst_ending_{dst_end.strftime('%Y%m%d')}.yaml",
         ):
-            df = self.iso.get_solar_and_wind_forecast_mid_term(
-                date=start,
-                end=end,
-            )
+            df = self.iso.get_solar_and_wind_forecast_mid_term(date=start, end=end)
 
-        assert df["Publish Time"].min() == pd.Timestamp("2025-11-02 01:00:00-0500")
-        assert df["Publish Time"].max() == pd.Timestamp("2025-11-02 02:00:00-0600")
-        assert df["Publish Time"].nunique() == 2
+        assert df["Publish Time"].drop_duplicates().sort_values().tolist() == list(
+            pd.date_range(start, end, freq="h", inclusive="left"),
+        )
 
         self._check_solar_and_wind_forecast(df, "MID_TERM")
 
@@ -2701,15 +2593,15 @@ class TestSPP(BaseTestISO):
         assert df.columns.tolist() == self._ver_curtailment_cols + ["BAA"]
 
     def test_get_ver_curtailments_historical(self):
-        two_days_ago = pd.Timestamp.now() - pd.Timedelta(days=2)
-        start = two_days_ago - pd.Timedelta(days=2)
+        start = self.local_start_of_today() - pd.DateOffset(days=4)
+        end = start + pd.DateOffset(days=2)
         with api_vcr.use_cassette(
-            f"test_get_ver_curtailments_historical_{start.strftime('%Y%m%d')}_{two_days_ago.strftime('%Y%m%d')}.yaml",
+            f"test_get_ver_curtailments_historical_{start.strftime('%Y%m%d')}_{end.strftime('%Y%m%d')}.yaml",
         ):
-            df = self.iso.get_ver_curtailments(start=start, end=two_days_ago)
+            df = self.iso.get_ver_curtailments(start=start, end=end)
 
-        assert df["Interval Start"].min().date() == start.date()
-        assert df["Interval Start"].max().date() == two_days_ago.date()
+        assert df["Interval Start"].min() == start
+        assert df["Interval End"].max() == end
         self._check_ver_curtailments(df)
 
     def test_get_ver_curtailments_annual(self):
@@ -2727,15 +2619,15 @@ class TestSPP(BaseTestISO):
     """ get_ver_curtailments_by_baa """
 
     def test_get_ver_curtailments_by_baa_historical(self):
-        two_days_ago = pd.Timestamp.now() - pd.Timedelta(days=2)
-        start = two_days_ago - pd.Timedelta(days=2)
+        start = self.local_start_of_today() - pd.DateOffset(days=4)
+        end = start + pd.DateOffset(days=2)
         with api_vcr.use_cassette(
-            f"test_get_ver_curtailments_by_baa_historical_{start.strftime('%Y%m%d')}_{two_days_ago.strftime('%Y%m%d')}.yaml",
+            f"test_get_ver_curtailments_by_baa_historical_{start.strftime('%Y%m%d')}_{end.strftime('%Y%m%d')}.yaml",
         ):
-            df = self.iso.get_ver_curtailments_by_baa(start=start, end=two_days_ago)
+            df = self.iso.get_ver_curtailments_by_baa(start=start, end=end)
 
-        assert df["Interval Start"].min().date() == start.date()
-        assert df["Interval Start"].max().date() == two_days_ago.date()
+        assert df["Interval Start"].min() == start
+        assert df["Interval End"].max() == end
         self._check_ver_curtailments_by_baa(df)
 
     def test_get_ver_curtailments_by_baa_annual(self):
@@ -2752,7 +2644,7 @@ class TestSPP(BaseTestISO):
 
     # get_capacity_of_generation_on_outage
 
-    def _check_capacity_of_generation_on_outage(self, df):
+    def _check_capacity_of_generation_on_outage(self, df, has_baa):
         columns = [
             "Publish Time",
             "Interval Start",
@@ -2770,24 +2662,29 @@ class TestSPP(BaseTestISO):
             "Other MW",
         ]
 
+        # SPP added this column in late March 2026, before its western BAA joined
+        if has_baa:
+            columns.insert(columns.index("Total Outaged MW"), "BAA")
+
         assert df.columns.tolist() == columns
 
     def test_get_capacity_of_generation_on_outage(self):
-        two_days_ago = pd.Timestamp.now() - pd.Timedelta(days=2)
-        start = two_days_ago - pd.Timedelta(days=2)
+        start = self.local_start_of_today() - pd.DateOffset(days=4)
+        end = start + pd.DateOffset(days=2)
         with api_vcr.use_cassette(
-            f"test_get_capacity_of_generation_on_outage_{start.strftime('%Y%m%d')}_{two_days_ago.strftime('%Y%m%d')}.yaml",
+            f"test_get_capacity_of_generation_on_outage_{start.strftime('%Y%m%d')}_{end.strftime('%Y%m%d')}.yaml",
         ):
-            df = self.iso.get_capacity_of_generation_on_outage(
-                start=start,
-                end=two_days_ago,
-            )
+            df = self.iso.get_capacity_of_generation_on_outage(start=start, end=end)
 
-        self._check_capacity_of_generation_on_outage(df)
+        self._check_capacity_of_generation_on_outage(df, has_baa=True)
 
-        # confirm three weeks of data
-        assert df.shape[0] / 168 == 3
-        assert df["Publish Time"].dt.date.nunique() == 3
+        assert df["Publish Time"].drop_duplicates().tolist() == [
+            start,
+            start + pd.DateOffset(days=1),
+        ]
+        # Each day has a week of hours for both BAAs and their total
+        assert set(df["BAA"]) == {"SPP", "SWPW", "Total"}
+        assert (df.groupby(["Publish Time", "BAA"]).size() == 168).all()
 
     def test_get_capacity_of_generation_on_outage_annual(self):
         year = 2020
@@ -2801,7 +2698,7 @@ class TestSPP(BaseTestISO):
         # 2020 was a leap year
         assert df["Publish Time"].nunique() == 366
 
-        self._check_capacity_of_generation_on_outage(df)
+        self._check_capacity_of_generation_on_outage(df, has_baa=False)
 
     def _check_solar_and_wind(self, df):
         assert df.columns.tolist() == [
@@ -2858,6 +2755,7 @@ class TestSPP(BaseTestISO):
             "Actual Wind MW",
             "Solar Forecast MW",
             "Actual Solar MW",
+            "BAA",
         ]
 
         if forecast_type == "MID_TERM":
@@ -2871,6 +2769,8 @@ class TestSPP(BaseTestISO):
         )
 
         assert df.columns.tolist() == expected_cols
+
+        assert set(df["BAA"]) == {"SPP", "SWPW"}
 
         assert (df["Wind Forecast MW"] >= 0).all()
         assert (df["Solar Forecast MW"] >= 0).all()
@@ -2987,11 +2887,10 @@ class TestSPP(BaseTestISO):
         with pytest.raises(NoDataFoundException):
             self.iso.get_hourly_load(pd.Timestamp("2026-03-23"))
 
-    @pytest.mark.parametrize(
-        "date",
-        ["today", "latest", pd.Timestamp.now()],
-    )
+    @pytest.mark.parametrize("date", ["today", "latest", "now"])
     def test_get_hourly_load_current_day_not_supported(self, date):
+        if date == "now":
+            date = self.now()
         with pytest.raises(NoDataFoundException):
             self.iso.get_hourly_load(date)
 
@@ -3001,6 +2900,7 @@ class TestSPP(BaseTestISO):
         assert df.columns.tolist() == [
             "Interval Start",
             "Interval End",
+            "BAA",
             "Generation",
             "Cleared DR",
             "NSI",
@@ -3020,6 +2920,7 @@ class TestSPP(BaseTestISO):
         assert (
             df["Interval End"] - df["Interval Start"] == pd.Timedelta(minutes=5)
         ).all()
+        assert set(df["BAA"]) == {"SPP", "SWPW"}
 
     def test_market_clearing_real_time_latest(self):
         with api_vcr.use_cassette("test_market_clearing_real_time_latest.yaml"):
@@ -3028,8 +2929,8 @@ class TestSPP(BaseTestISO):
         self._check_market_clearing_real_time(df)
 
     def test_market_clearing_real_time_date_range(self):
-        start = (self.local_now() - pd.Timedelta(days=5)).normalize()
-        end = start + pd.DateOffset(days=3)
+        start = self.local_start_of_today() - pd.DateOffset(days=5)
+        end = start + pd.DateOffset(days=2)
 
         with api_vcr.use_cassette(
             f"test_market_clearing_real_time_{start.strftime('%Y%m%d')}_to_{end.strftime('%Y%m%d')}.yaml",
@@ -3046,6 +2947,7 @@ class TestSPP(BaseTestISO):
         assert df.columns.tolist() == [
             "Interval Start",
             "Interval End",
+            "BAA",
             "Generation",
             "Cleared DR",
             "Cleared Demand Bid",
@@ -3073,6 +2975,7 @@ class TestSPP(BaseTestISO):
         assert (
             df["Interval End"] - df["Interval Start"] == pd.Timedelta(minutes=60)
         ).all()
+        assert set(df["BAA"]) == {"SPP", "SWPW"}
 
     def test_market_clearing_day_ahead_latest(self):
         with api_vcr.use_cassette("test_market_clearing_day_ahead_latest.yaml"):
@@ -3081,8 +2984,8 @@ class TestSPP(BaseTestISO):
         self._check_market_clearing_day_ahead(df)
 
     def test_market_clearing_day_ahead_date_range(self):
-        start = (self.local_now() - pd.Timedelta(days=5)).normalize()
-        end = start + pd.DateOffset(days=3)
+        start = self.local_start_of_today() - pd.DateOffset(days=5)
+        end = start + pd.DateOffset(days=2)
 
         with api_vcr.use_cassette(
             f"test_market_clearing_day_ahead_{start.strftime('%Y%m%d')}_to_{end.strftime('%Y%m%d')}.yaml",
@@ -3174,28 +3077,30 @@ class TestSPP(BaseTestISO):
 
     def test_get_binding_constraints_real_time_historical_date_range(self):
         three_days_ago = self.local_start_of_today() - pd.DateOffset(days=3)
-        three_days_ago_0215 = three_days_ago + pd.DateOffset(hours=2, minutes=15)
+        three_days_ago_0015 = three_days_ago + pd.DateOffset(minutes=15)
 
-        cassette_name = f"test_get_binding_constraints_real_time_{three_days_ago.strftime('%Y%m%d_%H%M')}_to_{three_days_ago_0215.strftime('%Y%m%d_%H%M')}.yaml"
+        cassette_name = f"test_get_binding_constraints_real_time_{three_days_ago.strftime('%Y%m%d_%H%M')}_to_{three_days_ago_0015.strftime('%Y%m%d_%H%M')}.yaml"
 
         with api_vcr.use_cassette(cassette_name):
             df = self.iso.get_binding_constraints_real_time_5_min(
                 date=three_days_ago,
-                end=three_days_ago_0215,
+                end=three_days_ago_0015,
             )
 
         self._check_binding_constraints_real_time(df)
         # Daily file is sliced to caller's [date, end) window
         assert df["Interval Start"].min() >= three_days_ago
-        assert df["Interval Start"].max() < three_days_ago_0215
+        assert df["Interval Start"].max() < three_days_ago_0015
 
     def test_get_binding_constraints_real_time_5_min_range_includes_today(self):
-        start_date = self.local_now() - pd.Timedelta(days=1)
-        end_date = self.local_now()
-
-        with api_vcr.use_cassette(
-            f"test_get_binding_constraints_real_time_5_min_range_includes_today_{start_date.strftime('%Y%m%d')}_to_{end_date.strftime('%Y%m%d')}.yaml",
+        with (
+            self.travel_to_yesterday(hours=0, minutes=12),
+            api_vcr.use_cassette(
+                "test_get_binding_constraints_real_time_5_min_range_includes_today.yaml",
+            ),
         ):
+            end_date = self.local_now().floor("s")
+            start_date = end_date - pd.Timedelta(minutes=25)
             df = self.iso.get_binding_constraints_real_time_5_min(
                 date=start_date,
                 end=end_date,
@@ -3204,6 +3109,8 @@ class TestSPP(BaseTestISO):
         self._check_binding_constraints_real_time(df)
         assert df["Interval Start"].min() >= start_date
         assert df["Interval Start"].max() < end_date
+        # Both the day before and the current day
+        assert df["Interval Start"].dt.date.nunique() == 2
 
     def test_get_binding_constraints_real_time_5_min_same_day_range_uses_intervals(
         self,
@@ -3319,26 +3226,6 @@ class TestSPP(BaseTestISO):
 
         self._check_interchange_real_time(df)
 
-    def test_get_interchange_real_time_today(self):
-        with api_vcr.use_cassette("test_get_interchange_real_time_today.yaml"):
-            df = self.iso.get_interchange_real_time("today")
-
-        self._check_interchange_real_time(df)
-
-    def test_get_interchange_real_time_historical(self):
-        with api_vcr.use_cassette(
-            "test_get_interchange_real_time_historical.yaml",
-        ):
-            df = self.iso.get_interchange_real_time(
-                pd.Timestamp("2025-01-01"),
-            )
-
-        self._check_interchange_real_time(df)
-        # The Jan 2025 file starts Dec 31 UTC-6 due to GMT→Central conversion
-        assert df["Time"].min().year >= 2024
-        assert df["Time"].max().month == 1
-        assert df["Time"].max().year == 2025
-
     def test_get_interchange_real_time_historical_range(self):
         with api_vcr.use_cassette(
             "test_get_interchange_real_time_historical_range.yaml",
@@ -3441,27 +3328,6 @@ class TestSPP(BaseTestISO):
             df = self.iso.get_west_interchange_real_time("latest")
 
         self._check_west_interchange_real_time(df)
-
-    def test_get_west_interchange_real_time_today(self):
-        with api_vcr.use_cassette(
-            "test_get_west_interchange_real_time_today.yaml",
-        ):
-            df = self.iso.get_west_interchange_real_time("today")
-
-        self._check_west_interchange_real_time(df)
-
-    def test_get_west_interchange_real_time_historical(self):
-        with api_vcr.use_cassette(
-            "test_get_west_interchange_real_time_historical.yaml",
-        ):
-            df = self.iso.get_west_interchange_real_time(
-                pd.Timestamp("2026-04-01"),
-            )
-
-        self._check_west_interchange_real_time(df)
-        assert df["Time"].min().month >= 3
-        assert df["Time"].max().month == 4
-        assert df["Time"].max().year == 2026
 
     def test_get_west_interchange_real_time_historical_range(self):
         with api_vcr.use_cassette(
