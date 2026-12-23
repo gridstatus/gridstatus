@@ -1,12 +1,21 @@
 import datetime
+import io
 
 import numpy as np
+import openpyxl
 import pandas as pd
 import pytest
 
 import gridstatus
 from gridstatus.base import NoDataFoundException
-from gridstatus.eia import EIA, HENRY_HUB_TIMEZONE
+from gridstatus.eia import (
+    EIA,
+    GRID_MONITOR_HOURLY_SHEET,
+    HENRY_HUB_TIMEZONE,
+    _handle_region_sub_ba_data,
+    _handle_rto_interchange,
+    _read_newest_grid_monitor_rows,
+)
 from gridstatus.eia_constants import (
     CANCELED_OR_POSTPONED_GENERATOR_COLUMNS,
     EIA_FUEL_MIX_COLUMNS,
@@ -346,6 +355,66 @@ def test_eia_grid_monitor():
     assert df.columns.tolist() == cols
 
 
+@pytest.mark.integration
+def test_eia_grid_monitor_from_start_matches_full_read():
+    eia = gridstatus.EIA()
+    start = pd.Timestamp.utcnow().floor("h") - pd.Timedelta(days=7)
+
+    newest = eia.get_grid_monitor(area_id="CISO", start=start)
+    full = eia.get_grid_monitor(area_id="CISO")
+
+    assert newest["Interval Start"].min() == start
+    pd.testing.assert_frame_equal(
+        newest,
+        full[full["Interval Start"] >= start].reset_index(drop=True),
+        check_dtype=False,
+    )
+
+
+def _grid_monitor_workbook(hours: int) -> bytes:
+    """A small workbook laid out like a grid monitor file, the hourly sheet second."""
+    workbook = openpyxl.Workbook()
+    workbook.active.title = "Notes"
+    workbook.active.append(["Not the hourly sheet"])
+    sheet = workbook.create_sheet(GRID_MONITOR_HOURLY_SHEET, 0)
+    sheet.append(["BA", "UTC time", "Local date", "Hour", "Demand", "CO2 Factor: NG"])
+    # Excel dates have no timezone
+    first_hour = pd.Timestamp("2015-07-01 05:00")
+    for hour in range(hours):
+        utc_time = first_hour + pd.Timedelta(hours=hour)
+        sheet.append(
+            [
+                "CISO",
+                utc_time,
+                utc_time.replace(hour=0),
+                hour % 24 + 1,
+                20_000 + hour,
+                # Newer rows have no emissions yet, as in EIA's files
+                None if hour > hours - 20 else 0.4 + hour / 1000,
+            ],
+        )
+    content = io.BytesIO()
+    workbook.save(content)
+    return content.getvalue()
+
+
+@pytest.mark.parametrize("tail_bytes", [5_000, 10_000_000])
+def test_read_newest_grid_monitor_rows_matches_full_read(tail_bytes):
+    content = _grid_monitor_workbook(hours=500)
+
+    newest = _read_newest_grid_monitor_rows(content, tail_bytes)
+    full = pd.read_excel(io.BytesIO(content), sheet_name=GRID_MONITOR_HOURLY_SHEET)
+
+    assert newest.columns.tolist() == full.columns.tolist()
+    assert 0 < len(newest) <= len(full)
+    assert len(newest) < len(full) if tail_bytes == 5_000 else len(newest) == len(full)
+    pd.testing.assert_frame_equal(
+        newest,
+        full.tail(len(newest)).reset_index(drop=True),
+        check_dtype=False,
+    )
+
+
 def _check_henry_hub_natural_gas_spot_prices(df):
     assert df.columns.tolist() == [
         "Interval Start",
@@ -644,3 +713,47 @@ def test_handle_generator_data_drops_rows_with_blank_plant_id():
     assert df["Plant ID"].tolist() == [3, 7]
     assert df["Plant Name"].tolist() == ["Barry", "Gadsden"]
     assert df["Plant ID"].notna().all()
+
+
+def test_handle_rto_interchange_casts_mw_to_float():
+    raw = pd.DataFrame(
+        {
+            "period": ["2024-01-01T01", "2024-01-01T01"],
+            "fromba": ["AVA", "AVA"],
+            "fromba-name": ["Avista Corporation", "Avista Corporation"],
+            "toba": ["BPAT", "CHPD"],
+            "toba-name": [
+                "Bonneville Power Administration",
+                "Public Utility District No. 1 of Chelan County",
+            ],
+            "value": ["-433", "-96"],
+            "value-units": ["megawatthours", "megawatthours"],
+        },
+    )
+
+    df = _handle_rto_interchange(raw)
+
+    assert pd.api.types.is_float_dtype(df["MW"])
+    assert df["MW"].sum() == -529.0
+
+
+def test_handle_region_sub_ba_data_casts_mw_to_float():
+    raw = pd.DataFrame(
+        {
+            "period": ["2024-01-01T01", "2024-01-01T01"],
+            "subba": ["PGAE", "SCE"],
+            "subba-name": ["Pacific Gas and Electric", "Southern California Edison"],
+            "parent": ["CISO", "CISO"],
+            "parent-name": [
+                "California Independent System Operator",
+                "California Independent System Operator",
+            ],
+            "value": ["10292", "10714"],
+            "value-units": ["megawatthours", "megawatthours"],
+        },
+    )
+
+    df = _handle_region_sub_ba_data(raw)
+
+    assert pd.api.types.is_float_dtype(df["MW"])
+    assert df["MW"].sum() == 21006.0

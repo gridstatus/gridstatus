@@ -5,6 +5,7 @@ from urllib.error import HTTPError
 import numpy as np
 import pandas as pd
 import pytest
+import requests
 
 from gridstatus import MISO, NotSupported
 from gridstatus.base import Markets, NoDataFoundException
@@ -642,6 +643,40 @@ class TestMISO(BaseTestISO):
                 past_date + pd.Timedelta(days=1),
                 past_date + pd.Timedelta(days=2),
             ]
+
+    @staticmethod
+    def _mock_mom_response(status_code):
+        response = requests.Response()
+        response.status_code = status_code
+        response.url = "https://docs.misoenergy.org/marketreports/20240327_mom.xlsx"
+        return response
+
+    def test_get_mom_forecast_report_404_raises_no_data_found(self):
+        date = pd.Timestamp("2024-03-27", tz=self.iso.default_timezone)
+        with patch(
+            "gridstatus.miso.requests.get",
+            return_value=self._mock_mom_response(404),
+        ) as get:
+            with pytest.raises(
+                NoDataFoundException,
+                match="No solar or wind forecast found",
+            ):
+                self.iso._get_mom_forecast_report(date)
+
+        get.assert_called_once_with(
+            "https://docs.misoenergy.org/marketreports/20240327_mom.xlsx",
+            timeout=60,
+        )
+
+    @pytest.mark.parametrize("status_code", [403, 500, 503])
+    def test_get_mom_forecast_report_other_http_errors_raise(self, status_code):
+        date = pd.Timestamp("2024-03-27", tz=self.iso.default_timezone)
+        with patch(
+            "gridstatus.miso.requests.get",
+            return_value=self._mock_mom_response(status_code),
+        ):
+            with pytest.raises(requests.HTTPError, match=str(status_code)):
+                self.iso._get_mom_forecast_report(date)
 
     def test_get_wind_forecast_historical_before_schema_change(self):
         # Data schema changed on 2022-06-13

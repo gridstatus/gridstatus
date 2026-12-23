@@ -163,6 +163,5 @@ cython_debug/
 # Ignore all .pem files
 *.pem
 
-# But allow this specific certificate file
-!gridstatus/public_certificates/ieso/intermediate_and_root.pem
-!gridstatus/public_certificates/miso_api/intermediate_and_root.pem
+# But allow the intermediate certificates shipped with the package
+!gridstatus/public_certificates/*/intermediates.pem

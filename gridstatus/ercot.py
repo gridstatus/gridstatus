@@ -10,7 +10,6 @@ from zipfile import ZipFile
 
 import numpy as np
 import pandas as pd
-import pytz
 import requests
 import tqdm
 from bs4 import BeautifulSoup
@@ -287,8 +286,10 @@ class ERCOTSevenDayLoadForecastReport(Enum):
     # https://www.ercot.com/mp/data-products/data-product-details?id=NP3-566-CD
     BY_MODEL_AND_STUDY_AREA = 15953
 
-    # intrahour https://www.ercot.com/mp/data-products/data-product-details?id=NP3-562-CD
-    # there are a few days of historical data for the forecast
+
+# Intra-Hour Load Forecast by Weather Zone
+# https://www.ercot.com/mp/data-products/data-product-details?id=NP3-562-CD
+INTRA_HOUR_LOAD_FORECAST_BY_WEATHER_ZONE_RTID = 16553
 
 
 # Actual System Load by Weather Zone
@@ -302,6 +303,20 @@ ACTUAL_SYSTEM_LOAD_BY_FORECAST_ZONE = 14836
 # 60-Day DAM Disclosure Reports
 # https://www.ercot.com/mp/data-products/data-product-details?id=NP3-966-ER
 SIXTY_DAY_DAM_DISCLOSURE_REPORTS_RTID = 13051
+SIXTY_DAY_DAM_DISCLOSURE_FILE_PREFIXES = {
+    DAM_GEN_RESOURCE_KEY: "60d_DAM_Gen_Resource_Data-",
+    DAM_GEN_RESOURCE_AS_OFFERS_KEY: "60d_DAM_Generation_Resource_ASOffers-",
+    DAM_LOAD_RESOURCE_KEY: "60d_DAM_Load_Resource_Data-",
+    DAM_LOAD_RESOURCE_AS_OFFERS_KEY: "60d_DAM_Load_Resource_ASOffers-",
+    DAM_ENERGY_ONLY_OFFER_AWARDS_KEY: "60d_DAM_EnergyOnlyOfferAwards-",
+    DAM_ENERGY_ONLY_OFFERS_KEY: "60d_DAM_EnergyOnlyOffers-",
+    DAM_PTP_OBLIGATION_BID_AWARDS_KEY: "60d_DAM_PTPObligationBidAwards-",
+    DAM_PTP_OBLIGATION_BIDS_KEY: "60d_DAM_PTPObligationBids-",
+    DAM_ENERGY_BID_AWARDS_KEY: "60d_DAM_EnergyBidAwards-",
+    DAM_ENERGY_BIDS_KEY: "60d_DAM_EnergyBids-",
+    DAM_PTP_OBLIGATION_OPTION_KEY: "60d_DAM_PTP_Obligation_Option-",
+    DAM_PTP_OBLIGATION_OPTION_AWARDS_KEY: "60d_DAM_PTP_Obligation_OptionAwards-",
+}
 
 # 60-Day SCED Disclosure Reports
 # https://www.ercot.com/mp/data-products/data-product-details?id=NP3-965-ER
@@ -583,6 +598,48 @@ class Ercot(ISOBase):
             iso=self,
             notes=notes,
         )
+
+    @support_date_range(frequency=None, default_error="raise")
+    def get_dc_tie_flow_real_time_5_min(
+        self,
+        date: str | pd.Timestamp | tuple[pd.Timestamp, pd.Timestamp],
+        end: str | pd.Timestamp | None = None,
+        verbose: bool = False,
+    ) -> pd.DataFrame:
+        """Return five-minute flows available on ERCOT's DC Tie Flows dashboard.
+
+        Negative MW indicate imports into ERCOT. Positive MW indicate exports.
+        Time is the observation timestamp in US/Central. Only readings still on
+        the dashboard are available, even when a longer range is requested.
+        """
+        if date == "latest":
+            raise NotSupported("Provide a date or date range for DC tie flows.")
+
+        data = self._get_json(self.BASE + "/dc-tie-flows.json", verbose=verbose)
+        df = pd.DataFrame(data["data"])
+        if df.empty:
+            raise NoDataFoundException("No DC tie flows on the ERCOT dashboard.")
+
+        df["Time"] = pd.to_datetime(
+            df["updateTs"],
+            unit="s",
+            utc=True,
+        ).dt.tz_convert(self.default_timezone)
+        if end is None:
+            end = date.normalize() + pd.DateOffset(days=1)
+        df = df.loc[df["Time"].between(date, end, inclusive="left")]
+        if df.empty:
+            raise NoDataFoundException("No DC tie flows available for this range.")
+
+        ties = {"dcE": "East", "dcL": "Laredo", "dcN": "North", "dcR": "Railroad"}
+        df = df.rename(columns=ties).melt(
+            id_vars=["Time"],
+            value_vars=list(ties.values()),
+            var_name="Tie",
+            value_name="MW",
+        )
+        df["MW"] = df["MW"].astype(float)
+        return df.sort_values(["Time", "Tie"], ignore_index=True)
 
     def get_energy_storage_resources(
         self,
@@ -1017,21 +1074,33 @@ class Ercot(ISOBase):
         Downloads zip files from https://www.ercot.com/gridinfo/load/load_hist
         and parses the historical load data by weather zones.
 
+        ERCOT publishes one file per year. A range spanning several years is
+        split by year, and each year's file is filtered to the requested window.
+
         Arguments:
-            date (str, datetime): Year to download data for
-            end (str, datetime): End date for range, or None for single date
+            date (str, datetime): Start date. Intervals starting at or after
+                this time are included.
+            end (str, datetime, optional): End date, exclusive. Intervals
+                starting before this time are included. If None, returns
+                every hour of the year ``date`` falls in.
             verbose (bool, optional): print verbose output. Defaults to False.
 
         Returns:
             pandas.DataFrame
         """
         date = utils._handle_date(date, self.default_timezone)
+
+        logger.info(f"Fetching historical load data for year {date.year}")
+        df = self._download_post_settlements_load_file(date.year)
+
+        if end is None:
+            return df
+
         end = utils._handle_date(end, self.default_timezone)
 
-        logger.info(
-            f"Fetching historical load data for year {date.year}",
-        )
-        return self._download_post_settlements_load_file(date.year)
+        df = df[(df["Interval Start"] >= date) & (df["Interval Start"] < end)]
+
+        return df.reset_index(drop=True)
 
     def _download_post_settlements_load_file(
         self,
@@ -1429,6 +1498,84 @@ class Ercot(ISOBase):
         # Convert In Use Flag to boolean
         df["In Use Flag"] = df["In Use Flag"] == "Y"
 
+        return df
+
+    @support_date_range(frequency=None)
+    def get_load_forecast_by_weather_zone_5_min(
+        self,
+        date: str | pd.Timestamp | tuple[pd.Timestamp, pd.Timestamp],
+        end: str | pd.Timestamp | tuple[pd.Timestamp, pd.Timestamp] | None = None,
+        verbose: bool = False,
+    ) -> pd.DataFrame:
+        """Get the Intra-Hour Load Forecast by Weather Zone.
+
+        Five-minute load forecast by weather zone for the next two hours from two
+        models, E and A6. ERCOT publishes a forecast every five minutes, and
+        In Use Flag marks the model ERCOT is using.
+
+        Returns every forecast published after `date` and at or before `end`, or
+        through the end of the day when `end` is not given. ERCOT's MIS keeps the
+        last 7 days. Use `ErcotAPI.get_load_forecast_by_weather_zone_5_min` for
+        earlier forecasts.
+
+        Arguments:
+            date (str, datetime): start of the publish time range.
+            end (str, datetime, optional): end of the publish time range.
+                Defaults to None.
+            verbose (bool, optional): print verbose output. Defaults to False.
+
+        Returns:
+            pandas.DataFrame: A DataFrame with five-minute load forecasts by
+                weather zone and model.
+
+        Source:
+            https://www.ercot.com/mp/data-products/data-product-details?id=NP3-562-CD
+        """
+
+        def handle_doc(doc: Document, verbose: bool = False) -> pd.DataFrame:
+            df = self.read_doc(doc, parse=False, verbose=verbose)
+            df["Publish Time"] = doc.publish_date
+            return self._handle_load_forecast_by_weather_zone_5_min(df)
+
+        return self._get_hourly_report(
+            start=date,
+            end=end,
+            report_type_id=INTRA_HOUR_LOAD_FORECAST_BY_WEATHER_ZONE_RTID,
+            extension="csv",
+            handle_doc=handle_doc,
+            verbose=verbose,
+        ).sort_values(["Interval Start", "Publish Time", "Model"], ignore_index=True)
+
+    def _handle_load_forecast_by_weather_zone_5_min(
+        self,
+        df: pd.DataFrame,
+    ) -> pd.DataFrame:
+        """Parse an Intra-Hour Load Forecast file that has a Publish Time column.
+
+        IntervalEnding is a Central wall-clock time, and DSTFlag is Y for
+        intervals in the repeated hour after clocks fall back.
+        """
+        df["Interval Start"] = self._localize_indicative_interval_start(
+            df["IntervalEnding"],
+            ambiguous=df["DSTFlag"] == "N",
+        )
+        df["Interval End"] = df["Interval Start"] + pd.Timedelta(minutes=5)
+        df = self._handle_load_forecast_by_model(df)[LOAD_FORECAST_BY_MODEL_COLUMNS]
+
+        # ERCOT's archive holds some posts twice as identical files. A few files
+        # also split an interval's row in two, with the zones divided between the
+        # rows and conflicting In Use Flags, so those intervals are dropped.
+        df = df.drop_duplicates()
+        repeated = df.duplicated(
+            ["Publish Time", "Interval Start", "Model"],
+            keep=False,
+        )
+        if repeated.any():
+            logger.warning(
+                "Dropping intervals listed more than once in a forecast: "
+                f"{df.loc[repeated, ['Publish Time', 'Interval Start']].drop_duplicates().to_dict('records')}",
+            )
+            df = df[~repeated]
         return df
 
     def get_capacity_committed(
@@ -3559,20 +3706,7 @@ class Ercot(ISOBase):
             output_format: Curve output format passed to process functions.
         """
         if not files_prefix:
-            files_prefix = {
-                DAM_GEN_RESOURCE_KEY: "60d_DAM_Gen_Resource_Data-",
-                DAM_GEN_RESOURCE_AS_OFFERS_KEY: "60d_DAM_Generation_Resource_ASOffers-",
-                DAM_LOAD_RESOURCE_KEY: "60d_DAM_Load_Resource_Data-",
-                DAM_LOAD_RESOURCE_AS_OFFERS_KEY: "60d_DAM_Load_Resource_ASOffers-",
-                DAM_ENERGY_ONLY_OFFER_AWARDS_KEY: "60d_DAM_EnergyOnlyOfferAwards-",
-                DAM_ENERGY_ONLY_OFFERS_KEY: "60d_DAM_EnergyOnlyOffers-",
-                DAM_PTP_OBLIGATION_BID_AWARDS_KEY: "60d_DAM_PTPObligationBidAwards-",
-                DAM_PTP_OBLIGATION_BIDS_KEY: "60d_DAM_PTPObligationBids-",
-                DAM_ENERGY_BID_AWARDS_KEY: "60d_DAM_EnergyBidAwards-",
-                DAM_ENERGY_BIDS_KEY: "60d_DAM_EnergyBids-",
-                DAM_PTP_OBLIGATION_OPTION_KEY: "60d_DAM_PTP_Obligation_Option-",
-                DAM_PTP_OBLIGATION_OPTION_AWARDS_KEY: "60d_DAM_PTP_Obligation_OptionAwards-",
-            }
+            files_prefix = SIXTY_DAY_DAM_DISCLOSURE_FILE_PREFIXES
 
         # Optional files added to the disclosure bundle starting operating day
         # 2025-12-06 (posted 2026-02-04).
@@ -3603,9 +3737,8 @@ class Ercot(ISOBase):
 
         for key, file in files.items():
             doc = pd.read_csv(z.open(file))
-            # weird that these files dont have this column like all other ERCOT files
-            # add so we can parse
-            doc["DSTFlag"] = "N"
+            # These files have no repeated hour flag. They number the fall-back
+            # day's hours 1 to 25, which parse_doc handles.
             data[key] = self.parse_doc(doc, verbose=verbose)
 
         if process:
@@ -7685,16 +7818,23 @@ class Ercot(ISOBase):
 
         else:
             interval_length = pd.Timedelta(hours=1)
-            doc["HourBeginning"] = (
-                doc[ending_time_col_name]
-                .astype(str)
-                .str.split(
-                    ":",
-                )
-                .str[0]
-                .astype(int)
-                - 1
+            hour_ending = (
+                doc[ending_time_col_name].astype(str).str.split(":").str[0].astype(int)
             )
+            doc["HourBeginning"] = hour_ending - 1
+            if "DSTFlag" not in doc.columns:
+                # Without a repeated hour flag, ERCOT numbers the fall-back day's
+                # hours 1 to 25: hour ending 2 is the first 1 AM hour and hour
+                # ending 3 the second, so hours ending 3 to 25 start an hour
+                # earlier on the clock than their number says.
+                fall_back_dates = doc.loc[hour_ending == 25, "DeliveryDate"].unique()
+                after_first_one_am = (hour_ending >= 3) & doc["DeliveryDate"].isin(
+                    fall_back_dates,
+                )
+                if after_first_one_am.any():
+                    doc["HourBeginning"] -= after_first_one_am.astype(int)
+                    # Pandas wants True for the 1 AM hour in daylight time.
+                    ambiguous = ~after_first_one_am.to_numpy()
             doc["Interval Start"] = pd.to_datetime(doc["DeliveryDate"]) + doc[
                 "HourBeginning"
             ].astype(int) * pd.Timedelta(hours=1)
@@ -7715,35 +7855,6 @@ class Ercot(ISOBase):
                     self.default_timezone,
                     ambiguous=ambiguous,
                 ) - pd.Timedelta(hours=1)
-            except pytz.AmbiguousTimeError as e:
-                # Handle datasets where HourEnding is like 01:00
-                if doc["HourEnding"].min() == "01:00":
-                    doc["HourEnding"] = (
-                        doc["HourEnding"]
-                        .astype(str)
-                        .str.split(
-                            ":",
-                        )
-                        .str[0]
-                        .astype(int)
-                    )
-                # Sometimes ERCOT handles DST end by putting 25 hours in HourEnding
-                # which makes IntervalStart where HourEnding >= 3 an hour later than
-                # they should be. We correct this by subtracting an hour.
-                assert doc["HourEnding"].max() == 25, (
-                    f"Time parsing error. Did not find HourEnding = 25. {e}"
-                )
-                doc.loc[doc["HourEnding"] >= 3, "Interval Start"] = doc.loc[
-                    doc["HourEnding"] >= 3,
-                    "Interval Start",
-                ] - pd.Timedelta(hours=1)
-
-                # Now there will be a repeated hour and Pandas can infer
-                # the ambiguous value
-                doc["Interval Start"] = doc["Interval Start"].dt.tz_localize(
-                    self.default_timezone,
-                    ambiguous="infer",
-                )
 
             doc["Interval End"] = doc["Interval Start"] + interval_length
 

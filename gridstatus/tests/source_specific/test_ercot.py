@@ -439,6 +439,61 @@ class TestErcot(BaseTestISO):
         assert df["Time"].is_monotonic_increasing
         assert df.duplicated(subset=["Time", "Notice"]).sum() == 0
 
+    @pytest.mark.integration
+    def test_dc_tie_flow_real_time_5_min_dashboard(self: "TestErcot") -> None:
+        with api_vcr.use_cassette("test_dc_tie_flow_real_time_5_min.yaml"):
+            # Anchor the range to the recorded dashboard day so a cassette also
+            # works after ERCOT rolls the dashboard over to a new day.
+            snapshot = self.iso._get_json(self.iso.BASE + "/dc-tie-flows.json")
+            day = pd.Timestamp(snapshot["lastUpdated"]).normalize()
+            df = self.iso.get_dc_tie_flow_real_time_5_min(
+                date=day,
+                end=day + pd.DateOffset(days=2),
+            )
+
+        assert df.columns.tolist() == ["Time", "Tie", "MW"]
+        assert set(df["Tie"]) == {"East", "Laredo", "North", "Railroad"}
+        assert not df.duplicated(["Time", "Tie"]).any()
+        assert df.groupby("Time").size().eq(4).all()
+        assert df["Time"].is_monotonic_increasing
+        assert pd.api.types.is_numeric_dtype(df["MW"])
+
+    def test_dc_tie_flow_real_time_5_min_range(self: "TestErcot") -> None:
+        # The second 01:00 on the fall-back day starts five minutes after 01:55.
+        start = pd.Timestamp("2026-11-01T01:55:00-05:00")
+        step = pd.Timedelta(minutes=5)
+        records = [
+            {
+                "updateTs": int((start + i * step).timestamp()),
+                "dcE": -12,
+                "dcL": 0,
+                "dcN": 32,
+                "dcR": 4,
+            }
+            for i in range(3)
+        ]
+        with mock.patch.object(self.iso, "_get_json", return_value={"data": records}):
+            df = self.iso.get_dc_tie_flow_real_time_5_min((start, start + 2 * step))
+            day = self.iso.get_dc_tie_flow_real_time_5_min("2026-11-01")
+            with pytest.raises(NoDataFoundException):
+                self.iso.get_dc_tie_flow_real_time_5_min("2026-11-02")
+
+        assert len(day) == 12
+        assert len(df) == 8
+        assert str(df["Time"].dt.tz) == self.iso.default_timezone
+        assert df["Time"].unique().tolist() == [start, start + step]
+        assert df.iloc[:4].set_index("Tie")["MW"].to_dict() == {
+            "East": -12,
+            "Laredo": 0,
+            "North": 32,
+            "Railroad": 4,
+        }
+
+    def test_dc_tie_flow_real_time_5_min_empty_dashboard(self: "TestErcot") -> None:
+        with mock.patch.object(self.iso, "_get_json", return_value={"data": []}):
+            with pytest.raises(NoDataFoundException):
+                self.iso.get_dc_tie_flow_real_time_5_min("2026-12-08")
+
     @pytest.mark.parametrize(
         "day",
         ["2024-11-03", "2025-11-02", "2026-11-01", "2027-11-07"],
@@ -921,6 +976,32 @@ class TestErcot(BaseTestISO):
 
         # One day of data
         assert df["Publish Time"].nunique() == 24
+
+    """get_load_forecast_by_weather_zone_5_min"""
+
+    def test_get_load_forecast_by_weather_zone_5_min_date_range(self):
+        start = self.local_start_of_day(
+            self.local_today() - pd.Timedelta(days=2),
+        ) + pd.Timedelta(hours=12)
+        end = start + pd.Timedelta(minutes=30)
+
+        with api_vcr.use_cassette(
+            f"test_get_load_forecast_by_weather_zone_5_min_date_range_{start.date()}.yaml",
+        ):
+            df = self.iso.get_load_forecast_by_weather_zone_5_min(
+                start,
+                end,
+                verbose=True,
+            )
+
+        check_load_forecast_by_weather_zone_5_min(df)
+
+        # Forecasts post every five minutes, each 24 intervals from two models
+        publish_times = df["Publish Time"].drop_duplicates()
+        assert len(publish_times) == 6
+        assert (publish_times > start).all()
+        assert (publish_times <= end).all()
+        assert df.groupby("Publish Time").size().eq(48).all()
 
     """get_capacity_committed"""
 
@@ -3450,6 +3531,77 @@ class TestErcot(BaseTestISO):
             tz="US/Central",
         )
 
+    @pytest.mark.parametrize("hour_ending_format", ["{}", "{:02d}:00"])
+    def test_parse_doc_fall_back_day_numbered_to_25(self, hour_ending_format):
+        """The 60-day DAM disclosures number the fall-back day's hours 1 to 25 with
+        no repeated hour flag. Each hour gets its own interval, and the next day
+        is not shifted."""
+        rows = [
+            ("11/01/2025", hour_ending, resource)
+            for hour_ending in range(1, 25)
+            for resource in ["A", "B"]
+        ]
+        rows += [
+            ("11/02/2025", hour_ending, resource)
+            for hour_ending in range(1, 26)
+            for resource in ["A", "B"]
+        ]
+        rows += [("11/03/2025", 1, resource) for resource in ["A", "B"]]
+        df = pd.DataFrame(
+            [
+                (date, hour_ending_format.format(hour_ending), resource)
+                for date, hour_ending, resource in rows
+            ],
+            columns=["Delivery Date", "Hour Ending", "Resource Name"],
+        )
+
+        df = self.iso.parse_doc(df)
+
+        interval_starts = df["Interval Start"].dt.tz_convert("UTC")
+        assert interval_starts.value_counts().eq(2).all()
+        assert interval_starts.drop_duplicates().tolist() == list(
+            pd.date_range(
+                "2025-11-01 05:00",
+                "2025-11-03 06:00",
+                freq="h",
+                tz="UTC",
+            ),
+        )
+        fall_back_day = df[
+            df["Interval Start"].dt.date == pd.Timestamp("2025-11-02").date()
+        ]
+        assert fall_back_day["Interval Start"].drop_duplicates().iloc[
+            [1, 2, -1]
+        ].tolist() == [
+            pd.Timestamp("2025-11-02 01:00:00-0500", tz="US/Central"),
+            pd.Timestamp("2025-11-02 01:00:00-0600", tz="US/Central"),
+            pd.Timestamp("2025-11-02 23:00:00-0600", tz="US/Central"),
+        ]
+        assert (
+            (df["Interval End"] - df["Interval Start"]).eq(pd.Timedelta(hours=1)).all()
+        )
+
+    def test_60_day_dam_disclosure_fall_back_day(self):
+        """The disclosure files have no repeated hour flag, and their fall-back day
+        hours are numbered 1 to 25."""
+        csv = "Delivery Date,Hour Ending,Resource Name\n" + "".join(
+            f"11/02/2025,{hour_ending},A\n" for hour_ending in range(1, 26)
+        )
+        buffer = BytesIO()
+        with ZipFile(buffer, "w") as archive:
+            archive.writestr("60d_DAM_Gen_Resource_Data-01-JAN-26.csv", csv)
+
+        data = self.iso._handle_60_day_dam_disclosure(
+            ZipFile(buffer),
+            files_prefix={DAM_GEN_RESOURCE_KEY: "60d_DAM_Gen_Resource_Data-"},
+        )
+
+        assert data[DAM_GEN_RESOURCE_KEY]["Interval Start"].dt.tz_convert(
+            "UTC",
+        ).tolist() == list(
+            pd.date_range("2025-11-02 05:00", "2025-11-03 05:00", freq="h", tz="UTC"),
+        )
+
     def test_parse_doc_delivery_interval_timedelta(self):
         """Regression test for #227: parse_doc must handle DeliveryInterval
         data without using timedelta64[h] (unsupported in pandas >=2.0)."""
@@ -3990,6 +4142,76 @@ class TestErcot(BaseTestISO):
 
         assert df["Interval Start"].min() == pd.Timestamp(date, tz="US/Central")
         assert df["Interval End"].max() == pd.Timestamp(end, tz="US/Central")
+
+    @staticmethod
+    def _fake_post_settlements_year(year):
+        """A full year of hourly post settlements data, like one ERCOT file."""
+        interval_start = pd.date_range(
+            pd.Timestamp(f"{year}-01-01", tz="US/Central"),
+            pd.Timestamp(f"{year + 1}-01-01", tz="US/Central"),
+            freq="h",
+            inclusive="left",
+        )
+        df = pd.DataFrame(
+            {
+                "Interval Start": interval_start,
+                "Interval End": interval_start + pd.Timedelta(hours=1),
+            },
+        )
+        for col in [
+            "Coast",
+            "East",
+            "Far West",
+            "North",
+            "North Central",
+            "South",
+            "South Central",
+            "West",
+            "ERCOT",
+        ]:
+            df[col] = 1.0
+        return df
+
+    @pytest.mark.parametrize(
+        "date, end, expected_years",
+        [
+            ("2023-07-01", "2023-08-02", [2023]),
+            ("2023-12-31", "2024-01-01", [2023]),
+            ("2022-11-15", "2024-02-10", [2022, 2023, 2024]),
+        ],
+    )
+    def test_get_hourly_load_post_settlements_filters_to_range(
+        self,
+        date,
+        end,
+        expected_years,
+    ):
+        with mock.patch.object(
+            self.iso,
+            "_download_post_settlements_load_file",
+            side_effect=self._fake_post_settlements_year,
+        ) as mock_download:
+            df = self.iso.get_hourly_load_post_settlements(date, end)
+
+        assert [c.args[0] for c in mock_download.call_args_list] == expected_years
+        self._check_hourly_load_post_settlements(df)
+        assert df["Interval Start"].min() == pd.Timestamp(date, tz="US/Central")
+        assert df["Interval End"].max() == pd.Timestamp(end, tz="US/Central")
+        assert df["Interval Start"].is_unique
+        assert df["Interval Start"].is_monotonic_increasing
+
+    def test_get_hourly_load_post_settlements_single_date_returns_whole_year(self):
+        with mock.patch.object(
+            self.iso,
+            "_download_post_settlements_load_file",
+            side_effect=self._fake_post_settlements_year,
+        ) as mock_download:
+            df = self.iso.get_hourly_load_post_settlements("2023-03-15")
+
+        assert [c.args[0] for c in mock_download.call_args_list] == [2023]
+        assert df["Interval Start"].min() == pd.Timestamp("2023-01-01", tz="US/Central")
+        assert df["Interval End"].max() == pd.Timestamp("2024-01-01", tz="US/Central")
+        assert len(df) == 8760
 
     @pytest.mark.parametrize("date", [("2026-01-01")])
     def test_get_hourly_load_post_settlements_corrupt_zip_central_directory(
@@ -5197,6 +5419,28 @@ def check_load_forecast_by_model(df: pd.DataFrame) -> None:
     assert df["In Use Flag"].dtype == bool
 
 
+def check_load_forecast_by_weather_zone_5_min(df: pd.DataFrame) -> None:
+    """Check the intra-hour load forecast by weather zone DataFrame."""
+    assert df.columns.tolist() == LOAD_FORECAST_BY_MODEL_COLUMNS
+    assert (df["Interval End"] - df["Interval Start"]).eq(pd.Timedelta(minutes=5)).all()
+    assert set(df["Model"]) == {"A6", "E"}
+    assert not df.duplicated(["Publish Time", "Interval Start", "Model"]).any()
+    # ERCOT uses one model's forecast for each interval
+    assert (
+        df.groupby(["Publish Time", "Interval Start"])["In Use Flag"].sum().eq(1).all()
+    )
+    # Each forecast starts with the interval it posts in and covers two hours
+    minutes_ahead = (df["Interval Start"] - df["Publish Time"]).dt.total_seconds() / 60
+    assert minutes_ahead.between(-5, 120).all()
+    assert df["Interval Start"].is_monotonic_increasing
+
+    assert pd.api.types.is_datetime64_any_dtype(df["Interval Start"])
+    assert pd.api.types.is_datetime64_any_dtype(df["Publish Time"])
+    assert df["In Use Flag"].dtype == bool
+    for column in LOAD_FORECAST_BY_MODEL_COLUMNS[4:-1]:
+        assert df[column].dtype == float
+
+
 def check_60_day_sced_disclosure(df_dict: dict[str, pd.DataFrame]) -> None:
     load_resource = df_dict[SCED_LOAD_RESOURCE_KEY]
     gen_resource = df_dict[SCED_GEN_RESOURCE_KEY]
@@ -5953,6 +6197,89 @@ class TestExtractCurveFormats:
         assert CurveOutputFormat.PG_ARRAY_AS_STRING == "pg_array_as_string"
         assert "list" == CurveOutputFormat.LIST
         assert "pg_array_as_string" == CurveOutputFormat.PG_ARRAY_AS_STRING
+
+
+# Actual rows for B_DAVIS_CC1_1 on OD 2026-10-01 HE16 from
+# 60d_DAM_Generation_Resource_ASOffers. Block 3 (60 MW) has prices only for ECRS
+# and ONLINE NONSPIN, so REGUP was not offered at that block.
+_B_DAVIS_CC1_1_DAM_AS_OFFERS_CSV = (
+    '"Delivery Date","Hour Ending","QSE","DME","Generation Resource Name",'
+    '"Multi-Hour Block Flag",'
+    + ",".join(
+        f'"BLOCK INDICATOR{block}",'
+        + ",".join(
+            f'"PRICE{block} {service}"'
+            for service in [
+                "RRSPFR",
+                "RRSFFR",
+                "RRSUFR",
+                "ECRS",
+                "OFFEC",
+                "ONLINE NONSPIN",
+                "REGUP",
+                "REGDOWN",
+                "OFFLINE NONSPIN",
+            ]
+        )
+        + f',"QUANTITY MW{block}"'
+        for block in range(1, 6)
+    )
+    + "\n"
+    '"10/01/2026","16","QCPSE","YCPS","B_DAVIS_CC1_1","N","V","","","",".1","",'
+    '".5","52","","","30","V","","","",".51","","2","57","","","30","V","","","",'
+    '"61","","60","","","","60","","","","","","","","","","","","","","","","",'
+    '"","","","","",""\n'
+    '"10/01/2026","16","QCPSE","YCPS","B_DAVIS_CC1_1","N","V","","","","","","",'
+    '"","20","","20","V","","","","","","","","25","","20","","","","","","","",'
+    '"","","","","","","","","","","","","","","","","","","","","",""\n'
+)
+
+
+def _make_b_davis_dam_as_offers_df():
+    df = pd.read_csv(StringIO(_B_DAVIS_CC1_1_DAM_AS_OFFERS_CSV))
+    df.insert(0, "Interval Start", pd.Timestamp("2026-10-01 15:00", tz="US/Central"))
+    df.insert(1, "Interval End", pd.Timestamp("2026-10-01 16:00", tz="US/Central"))
+    return df.drop(columns=["Delivery Date", "Hour Ending"]).rename(
+        columns={"Generation Resource Name": "Resource Name"},
+    )
+
+
+class TestProcessAsOfferCurvesBlankPrices:
+    """A DAM AS offer block's MW quantity is shared by every service in the row, and
+    a blank price means the service was not offered at that block. The block keeps
+    its position with a null price, so position i is block i in every service's
+    curve from the row."""
+
+    def test_blank_price_blocks_keep_their_position_with_a_null_price(self):
+        result = process_as_offer_curves(_make_b_davis_dam_as_offers_df())
+        row = result.iloc[0]
+
+        assert row["REGUP Offer Curve"] == [[52.0, 30.0], [57.0, 30.0], [None, 60.0]]
+        assert row["ECRS Offer Curve"] == [[0.1, 30.0], [0.51, 30.0], [61.0, 60.0]]
+        assert row["ONLINE NONSPIN Offer Curve"] == [
+            [0.5, 30.0],
+            [2.0, 30.0],
+            [60.0, 60.0],
+        ]
+        assert row["REGDOWN Offer Curve"] == [[20.0, 20.0], [25.0, 20.0]]
+        assert row["RRSPFR Offer Curve"] is pd.NA
+        assert row["OFFLINE NONSPIN Offer Curve"] is pd.NA
+
+    def test_blank_price_blocks_keep_their_position_with_a_null_price_pg_array(self):
+        result = process_as_offer_curves(
+            _make_b_davis_dam_as_offers_df(),
+            output_format=CurveOutputFormat.PG_ARRAY_AS_STRING,
+        )
+        assert (
+            result["REGUP Offer Curve"].iloc[0]
+            == "{{52.0,30.0},{57.0,30.0},{NULL,60.0}}"
+        )
+
+    def test_zero_price_is_kept(self):
+        df = _make_b_davis_dam_as_offers_df()
+        df.loc[1, "PRICE1 REGDOWN"] = 0.0
+        result = process_as_offer_curves(df)
+        assert result["REGDOWN Offer Curve"].iloc[0] == [[0.0, 20.0], [25.0, 20.0]]
 
 
 class TestCategorizeStrings:

@@ -66,6 +66,7 @@ class support_date_range:
             "YEAR_START" (split by year), or None (no splitting, pass date range as-is).
         update_dates: Optional callback to customize date range splitting logic.
         return_raw: If True, return list of results instead of concatenating.
+        default_error: Error mode when the caller does not specify one.
 
     The decorated functions also accept these keyword arguments:
 
@@ -97,10 +98,12 @@ class support_date_range:
             | None
         ) = None,
         return_raw: bool = False,
+        default_error: str = "ignore",
     ) -> None:
         self.frequency = frequency
         self.update_dates = update_dates
         self.return_raw = return_raw
+        self.default_error = default_error
 
     def __call__(self, f: Callable[P, T]) -> Callable[P, T]:
         # Use a loosely-typed reference for internal dynamic argument manipulation
@@ -114,7 +117,7 @@ class support_date_range:
             if "end" in args_dict and not args_dict["end"]:
                 del args_dict["end"]
 
-            error = "ignore"
+            error = self.default_error
             errors = []
             if "error" in args_dict:
                 error = args_dict.pop("error")

@@ -1,8 +1,12 @@
+import io
 import math
+from unittest.mock import Mock
+from zipfile import ZipFile
 
 import numpy as np
 import pandas as pd
 import pytest
+import requests
 
 from gridstatus import CAISO, Markets
 from gridstatus.base import NoDataFoundException, NotSupported
@@ -13,6 +17,7 @@ from gridstatus.caiso.caiso import (
     _read_price_corrections_csv,
 )
 from gridstatus.caiso.caiso_constants import (
+    OASIS_DATASET_CONFIG,
     REAL_TIME_DISPATCH_MARKET_RUN_ID,
     get_dataframe_config_for_renewables_report,
 )
@@ -1815,6 +1820,127 @@ class TestCAISO(BaseTestISO):
             )
 
             assert df.empty
+
+    @pytest.mark.caiso_oasis
+    @pytest.mark.real_sleep
+    @pytest.mark.parametrize("aggregated", [False, True], ids=["pnode", "apnode"])
+    def test_get_pricing_nodes_historical_range(
+        self: "TestCAISO",
+        aggregated: bool,
+    ) -> None:
+        method = (
+            self.iso.get_aggregated_pricing_nodes
+            if aggregated
+            else self.iso.get_pricing_nodes
+        )
+        start = pd.Timestamp("2019-11-01", tz=self.iso.default_timezone)
+        end = pd.Timestamp("2019-12-05", tz=self.iso.default_timezone)
+        with caiso_vcr.use_cassette(f"{method.__name__}_2019-11-01_2019-12-05.yaml"):
+            df = method(date=start, end=end)
+
+        node = "APNode" if aggregated else "PNode"
+        text_columns = [f"{node} ID"]
+        if aggregated:
+            text_columns.extend(["APNode Type", "Description"])
+        text_columns.append("CB Node Flag")
+        date_columns = ["Effective Start Date", "Effective End Date"]
+        assert df.columns.tolist() == [*text_columns, *date_columns]
+        assert not df.empty
+        assert df[f"{node} ID"].notna().all()
+        assert not df.duplicated([f"{node} ID", "Effective Start Date"]).any()
+        assert (df["Effective Start Date"] < end).all()
+        assert (df["Effective End Date"] >= start).all()
+        assert df["Effective Start Date"].min() < start
+        for column in date_columns:
+            assert str(df[column].dt.tz) == "UTC"
+        for column in text_columns:
+            assert isinstance(df[column].dtype, pd.StringDtype)
+
+    @pytest.mark.caiso_oasis
+    @pytest.mark.real_sleep
+    @pytest.mark.parametrize(
+        ("date", "start_utc", "end_utc"),
+        [
+            ("2026-03-08", "20260308T08:00", "20260309T07:00"),
+            ("2026-11-01", "20261101T07:00", "20261102T08:00"),
+        ],
+    )
+    def test_pricing_nodes_dst_market_day(
+        self: "TestCAISO",
+        date: str,
+        start_utc: str,
+        end_utc: str,
+    ) -> None:
+        with caiso_vcr.use_cassette(f"pricing_nodes_dst_{date}.yaml") as cassette:
+            df = self.iso.get_pricing_nodes(date)
+        assert not df.empty
+        url = cassette.requests[-1].uri
+        assert f"startdatetime={start_utc}-0000" in url
+        assert f"enddatetime={end_utc}-0000" in url
+
+    @pytest.mark.caiso_oasis
+    @pytest.mark.real_sleep
+    def test_pricing_nodes_empty_selection(self: "TestCAISO") -> None:
+        with (
+            caiso_vcr.use_cassette("aggregated_pricing_nodes_empty_2000-01-01.yaml"),
+            pytest.raises(NoDataFoundException),
+        ):
+            self.iso.get_aggregated_pricing_nodes("2000-01-01")
+
+    @pytest.mark.caiso_oasis
+    @pytest.mark.real_sleep
+    def test_pricing_nodes_oasis_rejects_oversized_window(self: "TestCAISO") -> None:
+        dataset = OASIS_DATASET_CONFIG["pricing_nodes"]
+        # Bypass automatic range splitting to exercise a real OASIS XML error.
+        with (
+            caiso_vcr.use_cassette("pricing_nodes_oversized_window.yaml"),
+            pytest.raises(RuntimeError, match="OASIS error 1004"),
+        ):
+            self.iso._get_oasis(
+                config={**dataset["query"], **dataset["params"]},
+                start=self.local_start_of_day("2011-01-01"),
+                end=self.local_start_of_day("2011-04-01"),
+                raise_on_oasis_error=True,
+            )
+
+    def test_pricing_nodes_rate_limit_is_a_fetch_failure(
+        self: "TestCAISO",
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        limited = requests.Response()
+        limited.status_code = 429
+        get = Mock(return_value=limited)
+        monkeypatch.setattr(requests, "get", get)
+        with pytest.raises(requests.HTTPError, match="429"):
+            self.iso.get_pricing_nodes("2026-03-08")
+        assert get.call_count == 3
+        # March 8 is a 23-hour Pacific day.
+        assert "enddatetime=20260309T07:00-0000" in get.call_args.args[0]
+
+    @pytest.mark.parametrize(
+        ("code", "error"),
+        [(1000, NoDataFoundException), (1015, RuntimeError)],
+    )
+    def test_pricing_nodes_oasis_xml_errors(
+        self: "TestCAISO",
+        monkeypatch: pytest.MonkeyPatch,
+        code: int,
+        error: type[Exception],
+    ) -> None:
+        archive = io.BytesIO()
+        with ZipFile(archive, "w") as report:
+            report.writestr(
+                "result.xml",
+                f"<m:ERR_CODE>{code}</m:ERR_CODE><m:ERR_DESC>message</m:ERR_DESC>",
+            )
+        get = Mock(
+            return_value=Mock(status_code=200, content=archive.getvalue(), headers={}),
+        )
+        monkeypatch.setattr(requests, "get", get)
+        with pytest.raises(error):
+            self.iso.get_aggregated_pricing_nodes("2026-11-01")
+        # November 1 is a 25-hour Pacific day.
+        assert "enddatetime=20261102T08:00-0000" in get.call_args.args[0]
 
     def test_get_pnodes(self):
         with caiso_vcr.use_cassette("test_get_pnodes.yaml"):

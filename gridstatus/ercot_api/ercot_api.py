@@ -18,6 +18,7 @@ from gridstatus.decorators import support_date_range
 from gridstatus.ercot import (
     CAPPED_TO_LEGACY_COLUMNS,
     ELECTRICAL_BUS_LOCATION_TYPE,
+    SIXTY_DAY_DAM_DISCLOSURE_FILE_PREFIXES,
     Ercot,
 )
 from gridstatus.ercot_60d_utils import CurveOutputFormat
@@ -53,6 +54,8 @@ REQUEST_TIMEOUT = (CONNECT_TIMEOUT_SECONDS, READ_TIMEOUT_SECONDS)
 
 # Number of historical links to fetch at once. The max is 1_000
 DEFAULT_HISTORICAL_SIZE = 1_000
+# The longest wait for a rate limit's Retry-After header to allow
+MAX_RATE_LIMIT_WAIT_SECONDS = 60
 
 # Number of results to fetch per page. It's not clear what the max is (1_000_000 works)
 DEFAULT_PAGE_SIZE = 100_000
@@ -136,6 +139,12 @@ LOAD_DISTRIBUTION_FACTORS_ENDPOINT = "/np4-159-cd/load_distribution_factors"
 # https://data.ercot.com/data-product-archive/NP3-565-CD
 LOAD_FORECAST_BY_MODEL_ENDPOINT = "/np3-565-cd/lf_by_model_weather_zone"
 
+# Intra-Hour Load Forecast by Weather Zone
+# https://data.ercot.com/data-product-archive/NP3-562-CD
+INTRA_HOUR_LOAD_FORECAST_BY_WEATHER_ZONE_ENDPOINT = "/np3-562-cd/ih_load_fcast_by_wzn"
+# The archive serves at most this many documents per bulk download request.
+INTRA_HOUR_LOAD_FORECAST_BY_WEATHER_ZONE_DOWNLOAD_LIMIT = 50
+
 # Actual System Load by Weather Zone
 # https://data.ercot.com/data-product-archive/NP6-345-CD
 ACTUAL_SYSTEM_LOAD_BY_WEATHER_ZONE_ENDPOINT = "/np6-345-cd/act_sys_load_by_wzn"
@@ -182,6 +191,15 @@ DAM_ASDC_AGGREGATED_EMIL_ID = "np4-19-cd"
 DAM_ASDC_AGGREGATED_ENDPOINT = f"/{DAM_ASDC_AGGREGATED_EMIL_ID}"
 
 ESR_ENDPOINT = "/rptesr-m/4_sec_esr_charging_mw"
+
+
+def is_60_day_dam_disclosure(zip_file: ZipFile) -> bool:
+    """Whether the archive document holds every 60-day DAM disclosure file."""
+    names = zip_file.namelist()
+    return all(
+        any(prefix in name for name in names)
+        for prefix in SIXTY_DAY_DAM_DISCLOSURE_FILE_PREFIXES.values()
+    )
 
 
 class ErcotAPI:
@@ -329,6 +347,8 @@ class ErcotAPI:
         delay = self.initial_delay
         reason = ""
         while retries <= self.max_retries:
+            # ERCOT says how long a rate limit lasts in the Retry-After header
+            wait = None
             try:
                 if method == "POST":
                     response = requests.post(
@@ -352,6 +372,9 @@ class ErcotAPI:
                         return response.content
                 elif response.status_code == status_codes.codes.TOO_MANY_REQUESTS:
                     reason = "Rate-limited"
+                    retry_after = response.headers.get("Retry-After", "")
+                    if retry_after.isdigit():
+                        wait = min(int(retry_after), MAX_RATE_LIMIT_WAIT_SECONDS)
                 else:
                     response.raise_for_status()
 
@@ -365,12 +388,14 @@ class ErcotAPI:
                     f" {url} with params {api_params}",
                 )
 
+            if wait is None:
+                wait = delay
             logger.warning(
-                f"Warn: {reason}: waiting {delay} seconds before retry"
+                f"Warn: {reason}: waiting {wait} seconds before retry"
                 f" {retries}/{self.max_retries}"
                 f" requesting url: {url} with params: {api_params}",
             )
-            time.sleep(delay + random.uniform(0, delay * 0.1))
+            time.sleep(wait + random.uniform(0, wait * 0.1))
             delay *= 2
 
     def get_public_reports(self):
@@ -810,6 +835,59 @@ class ErcotAPI:
             .sort_values(["Interval Start", "Publish Time", "Model"])
             .reset_index(drop=True)
         )[LOAD_FORECAST_BY_MODEL_COLUMNS]
+
+    @support_date_range(frequency=None)
+    def get_load_forecast_by_weather_zone_5_min(
+        self,
+        date: str | pd.Timestamp,
+        end: str | pd.Timestamp | None = None,
+        verbose: bool = False,
+    ) -> pd.DataFrame:
+        """Get the Intra-Hour Load Forecast by Weather Zone from the archive.
+
+        Five-minute load forecast by weather zone for the next two hours from two
+        models, E and A6. Returns every forecast published from `date` up to `end`,
+        or through the end of the day when `end` is not given. The archive starts
+        on March 26, 2026.
+
+        Arguments:
+            date: start of the publish time range.
+            end: end of the publish time range. Defaults to None.
+            verbose: print verbose output. Defaults to False.
+
+        Returns:
+            A DataFrame with five-minute load forecasts by weather zone and model.
+
+        Source:
+            https://www.ercot.com/mp/data-products/data-product-details?id=NP3-562-CD
+        """
+        end = self._handle_end_date(date, end, days_to_add_if_no_end=1)
+
+        data = self.get_historical_data(
+            endpoint=INTRA_HOUR_LOAD_FORECAST_BY_WEATHER_ZONE_ENDPOINT,
+            start_date=date,
+            end_date=end,
+            verbose=verbose,
+            add_post_datetime=True,
+            include_source_filename=True,
+            bulk_download_limit=INTRA_HOUR_LOAD_FORECAST_BY_WEATHER_ZONE_DOWNLOAD_LIMIT,
+        )
+
+        # In the repeated hour after clocks fall back, ERCOT posts a second file
+        # with "xhr" in its name at each wall-clock time. Those are in standard time.
+        posted_in_standard_time = (
+            data["_source_filename"]
+            .astype(str)
+            .str.contains("xhr", case=False, regex=False)
+        )
+        data["Publish Time"] = pd.to_datetime(data["postDatetime"]).dt.tz_localize(
+            self.default_timezone,
+            ambiguous=~posted_in_standard_time,
+        )
+
+        return self.ercot._handle_load_forecast_by_weather_zone_5_min(
+            data,
+        ).sort_values(["Interval Start", "Publish Time", "Model"], ignore_index=True)
 
     @support_date_range(frequency=None)
     def get_load_by_weather_zone(
@@ -1920,6 +1998,15 @@ class ErcotAPI:
         for bytes in data_bytes:
             zip_file = ZipFile(bytes)
 
+            # The archive also has supplemental documents that repost only some
+            # files, such as the ones posted 2015-03-03 and 2017-05-23.
+            if not is_60_day_dam_disclosure(zip_file):
+                logger.info(
+                    "Skipping a document without every 60-day DAM disclosure file: "
+                    f"{sorted(zip_file.namelist())}",
+                )
+                continue
+
             # Process load resources
             processed_files = Ercot()._handle_60_day_dam_disclosure(
                 z=zip_file,
@@ -1928,6 +2015,11 @@ class ErcotAPI:
                 output_format=output_format,
             )
             df_list.append(processed_files)
+
+        if not df_list:
+            raise NoDataFoundException(
+                f"No 60-day DAM disclosure found for {date} to {end}",
+            )
 
         # Take the list of dictionaries and concat the dataframes for each key
         return {key: pd.concat([d[key] for d in df_list]) for key in df_list[0]}
@@ -2101,6 +2193,7 @@ class ErcotAPI:
         include_source_filename: bool = False,
         api: APITypeEnum = APITypeEnum.PUBLIC_API,
         read_csv_kwargs: dict | None = None,
+        bulk_download_limit: int | None = None,
     ) -> pd.DataFrame | bytes:
         """Retrieves historical data from the given emil_id from start to end date.
         The historical data endpoint only allows filtering by the postDatetimeTo and
@@ -2131,6 +2224,9 @@ class ErcotAPI:
                 False.
             read_csv_kwargs [dict]: extra keyword arguments passed to pd.read_csv
                 for each file. Defaults to None.
+            bulk_download_limit [int]: the most documents the report's archive
+                serves per bulk download request, when lower than the batch size.
+                Defaults to None.
 
         Returns:
             [pandas.DataFrame]: a dataframe of historical data when read_as_csv is
@@ -2163,6 +2259,7 @@ class ErcotAPI:
                 doc_ids=doc_ids,
                 emil_id=emil_id,
                 api=api,
+                bulk_download_limit=bulk_download_limit,
             )
         else:
             logger.debug("Individually downloading historical data")
@@ -2170,10 +2267,13 @@ class ErcotAPI:
 
         if not read_as_csv:
             # Only return the bytes (not the filenames)
-            return [f[0] for f in files]
+            return [f[0] for f in files if f is not None]
 
         dfs = []
         for file_data, posted_datetime, link in zip(files, posted_datetimes, links):
+            # A document the archive can't serve
+            if file_data is None:
+                continue
             # Handle both tuple (bytes, filename) and plain bytes for backward compatibility
             if isinstance(file_data, tuple):
                 bytes_data, filename = file_data
@@ -2243,23 +2343,42 @@ class ErcotAPI:
         doc_ids: list[str],
         emil_id: str,
         api: APITypeEnum = APITypeEnum.PUBLIC_API,
-    ) -> list[tuple[pd.io.common.BytesIO, str]]:
+        bulk_download_limit: int | None = None,
+    ) -> list[tuple[pd.io.common.BytesIO, str] | None]:
         documents = []
+        batch_size = min(self.batch_size, bulk_download_limit or self.batch_size)
         doc_id_batches = [
-            doc_ids[i : i + self.batch_size]
-            for i in range(0, len(doc_ids), self.batch_size)
+            doc_ids[i : i + batch_size] for i in range(0, len(doc_ids), batch_size)
         ]
         # empty list that is the length of the doc_ids
         # we will fill this list with the documents in the correct order
         documents = [None] * len(doc_ids)
-        for batch in doc_id_batches:
+        unavailable_doc_ids = []
+        while doc_id_batches:
+            batch = doc_id_batches.pop(0)
             payload = {"docIds": batch}
-            response = self.make_api_call(
-                f"{PUBLIC_BASE_URL if api == APITypeEnum.PUBLIC_API else ESR_BASE_URL}/archive/{emil_id}/download",
-                api_params=payload,
-                parse_json=False,
-                method="POST",
-            )
+            try:
+                response = self.make_api_call(
+                    f"{PUBLIC_BASE_URL if api == APITypeEnum.PUBLIC_API else ESR_BASE_URL}/archive/{emil_id}/download",
+                    api_params=payload,
+                    parse_json=False,
+                    method="POST",
+                )
+            except requests.exceptions.HTTPError as error:
+                if error.response.status_code != status_codes.codes.BAD_REQUEST:
+                    raise
+                # The archive answers 400 for a whole request when it can't serve
+                # one of its documents, so split the request to skip that document.
+                if len(batch) == 1:
+                    logger.warning(
+                        f"Skipping document {batch[0]}, which the {emil_id} "
+                        "archive can't serve",
+                    )
+                    unavailable_doc_ids.append(batch[0])
+                else:
+                    middle = len(batch) // 2
+                    doc_id_batches[:0] = [batch[:middle], batch[middle:]]
+                continue
 
             with ZipFile(pd.io.common.BytesIO(response)) as outer_zip:
                 file_list = outer_zip.namelist()
@@ -2279,9 +2398,13 @@ class ErcotAPI:
                             inner_zip_name,  # Store filename for xhr detection
                         )
 
-        # assert there are no None values in the documents list
-        # because this would indicate we missed a document
-        assert None not in documents, "Missing documents in bulk download"
+        # Only documents the archive can't serve may be missing
+        missing = [
+            doc_id
+            for doc_id, document in zip(doc_ids, documents)
+            if document is None and doc_id not in unavailable_doc_ids
+        ]
+        assert not missing, f"Missing documents in bulk download: {missing}"
         return documents
 
     def _get_historical_data_links(

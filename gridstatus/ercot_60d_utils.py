@@ -54,6 +54,7 @@ DAM_RESOURCE_AS_OFFERS_COLUMNS = [
     "Resource Name",
     "Multi-Hour Block Flag",
     "Block Indicators",
+    "RRS Offer Curve",
     "RRSPFR Offer Curve",
     "RRSFFR Offer Curve",
     "RRSUFR Offer Curve",
@@ -86,6 +87,7 @@ DAM_GEN_RESOURCE_COLUMNS = [
     "RegUp MCPC",
     "RegDown Awarded",
     "RegDown MCPC",
+    "RRS Awarded",
     "RRSPFR Awarded",
     "RRSFFR Awarded",
     "RRSUFR Awarded",
@@ -108,6 +110,7 @@ DAM_LOAD_RESOURCE_COLUMNS = [
     "RegUp MCPC",
     "RegDown Awarded",
     "RegDown MCPC",
+    "RRS Awarded",
     "RRSPFR Awarded",
     "RRSFFR Awarded",
     "RRSUFR Awarded",
@@ -551,23 +554,46 @@ def make_storage_resources(data):
     return storage_resources
 
 
+def _value_texts(values: np.ndarray) -> np.ndarray:
+    """Each value as ``f"{value}"`` formats it, formatting each distinct value once."""
+    if values.dtype.kind == "f":
+        # Bit patterns keep -0.0 apart from 0.0, which np.unique would merge.
+        unique_patterns, inverse = np.unique(
+            values.astype(np.float64).view(np.int64),
+            return_inverse=True,
+        )
+        unique_values = unique_patterns.view(np.float64).astype(values.dtype)
+    else:
+        unique_values, inverse = np.unique(values, return_inverse=True)
+    return np.array([f"{value}" for value in unique_values], dtype=object)[inverse]
+
+
 def extract_curve_as_pg_string(df, mw_cols, price_cols):
     """Like extract_curve() but returns PG array strings directly.
 
     Returns pd.Series of strings like '{{100.0,25.5},{200.0,60.0}}'
-    instead of Python list-of-lists. ~3x less peak memory.
+    instead of Python list-of-lists. ~3x less peak memory. Each distinct value is
+    formatted once and the pairs are joined per row from whole-array operations.
     """
     mw_arr = df[mw_cols].round(2).values  # (N, blocks) float64
     price_arr = df[price_cols].round(2).values
     valid = ~(np.isnan(mw_arr) | np.isnan(price_arr))
 
-    result = np.empty(len(df), dtype=object)
-    for i in range(len(df)):
-        pairs = []
-        for j in range(len(mw_cols)):
-            if valid[i, j]:
-                pairs.append(f"{{{mw_arr[i, j]},{price_arr[i, j]}}}")
-        result[i] = "{" + ",".join(pairs) + "}" if pairs else None
+    # Valid pairs in row-major order: each row's pairs in block order.
+    rows, blocks = np.nonzero(valid)
+    mw_texts = _value_texts(mw_arr[rows, blocks]).tolist()
+    price_texts = _value_texts(price_arr[rows, blocks]).tolist()
+    pairs = [f"{{{mw},{price}}}" for mw, price in zip(mw_texts, price_texts)]
+
+    result = np.full(len(df), None, dtype=object)
+    if pairs:
+        boundaries = np.flatnonzero(np.diff(rows)) + 1
+        starts = np.concatenate(([0], boundaries))
+        ends = np.concatenate((boundaries, [len(pairs)]))
+        result[rows[starts]] = [
+            "{" + ",".join(pairs[start:end]) + "}"
+            for start, end in zip(starts.tolist(), ends.tolist())
+        ]
     return pd.Series(result, index=df.index)
 
 
@@ -669,6 +695,7 @@ def process_dam_gen(
         "RegUp MCPC",
         "RegDown Awarded",
         "RegDown MCPC",
+        "RRS Awarded",
         "RRSPFR Awarded",
         "RRSFFR Awarded",
         "RRSUFR Awarded",
@@ -714,6 +741,7 @@ def process_dam_load(df):
         "RegUp MCPC",
         "RegDown Awarded",
         "RegDown MCPC",
+        "RRS Awarded",
         "RRSPFR Awarded",
         "RRSFFR Awarded",
         "RRSUFR Awarded",
@@ -839,15 +867,58 @@ def process_dam_or_gen_load_as_offers(
     return process_as_offer_curves(df, output_format=output_format)
 
 
+def _curve_with_null_prices(
+    pairs: np.ndarray,
+    dtype: np.dtype,
+    use_pg: bool,
+) -> str | list:
+    """A curve of [price, MW] pairs with null in place of each blank value."""
+    if np.issubdtype(dtype, np.integer):
+        # Integer columns have no blanks
+        rows = pairs.astype(dtype).tolist()
+    else:
+        rows = [
+            [None if np.isnan(value) else value for value in pair]
+            for pair in pairs.tolist()
+        ]
+    if not use_pg:
+        return rows
+    return (
+        "{"
+        + ",".join(
+            "{"
+            + ",".join("NULL" if value is None else str(value) for value in pair)
+            + "}"
+            for pair in rows
+        )
+        + "}"
+    )
+
+
 def process_as_offer_curves(
     df,
     output_format: CurveOutputFormat | str = CurveOutputFormat.LIST,
 ):
+    """Build one row per interval, resource, QSE and DME with an offer curve per
+    ancillary service.
+
+    Block Indicators are the block indicators of the group's row with the most of
+    them, among the block columns any row of the group fills. A service's curve
+    comes from the group's row with a price for it (the lowest QUANTITY MW1 when
+    several rows have one), as one [price, MW] pair per block for as many blocks as
+    that row has block indicators. A block's MW quantity is shared by every service
+    offered in the row, and a blank price means the service was not offered at that
+    block, so the block keeps its position with a null price: the pair at position i
+    is block i in every service's curve from that row. A service with no price at any
+    block has no curve. The groups are found with whole-frame operations rather than a
+    pandas call per group.
+    """
     block_columns = [col for col in df.columns if col.startswith("BLOCK INDICATOR")]
     block_count = len(block_columns)
 
     # Older files will not have all of these ancillary services
     all_ancillary_services = [
+        "RRS",
         "RRSPFR",
         "RRSFFR",
         "RRSUFR",
@@ -878,36 +949,63 @@ def process_as_offer_curves(
         set(all_ancillary_services) - set(present_ancillary_services),
     )
 
-    ancillary_services_column_lists = []
+    use_pg = output_format == CurveOutputFormat.PG_ARRAY_AS_STRING
 
-    # Construct a list of lists like [["PRICE1 RRSPFR", "QUANTITY MW1", "PRICE2
-    # RRSPFR", "QUANTITY MW2"], ...] to iterate over them and extract offer curve data
+    group_columns = ["Interval Start", "Interval End", "Resource Name", "QSE", "DME"]
+    # We must use dropna=False because QSE and DME may be all null. Groups are
+    # numbered in sorted key order, the order groupby iterates them.
+    group_numbers = (
+        df.groupby(group_columns, dropna=False, sort=True).ngroup().to_numpy()
+    )
+    # Rows by group, keeping each group's rows in frame order.
+    rows_by_group = np.argsort(group_numbers, kind="stable")
+    sorted_group_numbers = group_numbers[rows_by_group]
+    group_starts = np.flatnonzero(
+        np.concatenate(([True], sorted_group_numbers[1:] != sorted_group_numbers[:-1])),
+    )
+    group_ends = np.concatenate((group_starts[1:], [len(rows_by_group)]))
+
+    key_values = df[group_columns].to_numpy(dtype=object)
+    flags = df["Multi-Hour Block Flag"].to_numpy(dtype=object)
+    block_values = df[block_columns].to_numpy(dtype=object)
+    blocks_present = df[block_columns].notna().to_numpy()
+    block_present_counts = blocks_present.sum(axis=1)
+
+    service_offers = {}
     for service in present_ancillary_services:
-        service_columns = []
+        price_columns = [f"PRICE{i} {service}" for i in range(1, block_count + 1)]
+        # Columns like ["PRICE1 RRSPFR", "QUANTITY MW1", "PRICE2 RRSPFR", ...]
+        column_list = []
         for i in range(1, block_count + 1):
-            service_columns.extend([f"PRICE{i} {service}", f"QUANTITY MW{i}"])
-
-        ancillary_services_column_lists.append(service_columns)
+            column_list.extend([f"PRICE{i} {service}", f"QUANTITY MW{i}"])
+        # A curve's values take the common dtype of the columns it uses: those of
+        # the first k blocks.
+        prefix_dtypes = [None] + [
+            np.result_type(*df[column_list[: 2 * blocks]].dtypes)
+            for blocks in range(1, block_count + 1)
+        ]
+        service_offers[service] = (
+            df[column_list].to_numpy(dtype=np.float64),
+            df[price_columns].notna().any(axis=1).to_numpy(),
+            df["QUANTITY MW1"].to_numpy(dtype=np.float64),
+            prefix_dtypes,
+        )
 
     constructed_data = []
 
-    # Group by each interval and resource name because each resource can have multiple
-    # rows at one interval. These rows represent different AS products.
-    for (interval_start, interval_end, resource_name, qse, dme), group in df.groupby(
-        # We must use dropna=False because QSE and DME may be all null
-        ["Interval Start", "Interval End", "Resource Name", "QSE", "DME"],
-        dropna=False,
-    ):
-        # Find the block list with the most non-null elements which represents the
-        # number of blocks where the resource made an offer
-        block_lists = (
-            group[block_columns].dropna(axis="columns", how="all").values.tolist()
-        )
+    for start, end in zip(group_starts.tolist(), group_ends.tolist()):
+        rows = rows_by_group[start:end]
+        first_row = rows[0]
+        interval_start, interval_end, resource_name, qse, dme = key_values[first_row]
 
-        max_block_list = max(
-            block_lists,
-            key=lambda x: len([elem for elem in x if not pd.isnull(elem)]),
-        )
+        # The block indicators of the row with the most of them, among the columns
+        # with a value in any row of the group.
+        if len(rows) == 1:
+            columns_with_values = blocks_present[first_row]
+            block_row = first_row
+        else:
+            columns_with_values = blocks_present[rows].any(axis=0)
+            block_row = rows[int(np.argmax(block_present_counts[rows]))]
 
         group_data = {
             "Interval Start": interval_start,
@@ -915,63 +1013,51 @@ def process_as_offer_curves(
             "QSE": qse,
             "DME": dme,
             "Resource Name": resource_name,
-            "Multi-Hour Block Flag": group["Multi-Hour Block Flag"].iloc[0],
-            "Block Indicators": max_block_list,
+            "Multi-Hour Block Flag": flags[first_row],
+            "Block Indicators": block_values[block_row][columns_with_values].tolist(),
         }
 
-        # Iterate through each ancillary service and extract the offer curve data
-        for index, column_list in enumerate(ancillary_services_column_lists):
-            # Drop rows where all prices are NaN. This should leave us with only 1 row
-            price_columns = [c for c in column_list if c.startswith("PRICE")]
+        for service, (
+            values,
+            has_price,
+            quantity_mw1,
+            prefix_dtypes,
+        ) in service_offers.items():
+            # Rows with a price for this service. This should be only 1 row
+            offer_rows = rows[has_price[rows]]
+            curve = None
+            if len(offer_rows) > 0:
+                if len(offer_rows) > 1:
+                    # We've identified an issue where
+                    # there are sometimes multiple offers for the same service at
+                    # the same interval. In theory this should never happen. The
+                    # QUANTITY MW are only different by 0.1, so we just take the row
+                    # with the lowest quantity. This is a temporary fix until we can
+                    # figure out why this is happening.
+                    logger.info(
+                        f"Found {len(offer_rows)} rows for {resource_name}across "
+                        f"columns for {service}. Taking the row with the lowest "
+                        "quantity",
+                    )
+                    offer_rows = offer_rows[
+                        np.argsort(quantity_mw1[offer_rows], kind="stable")
+                    ]
+                offer_row = offer_rows[0]
+                # Only keep the number of block indicators that are non-null
+                kept_blocks = int(block_present_counts[offer_row])
+                row_pairs = values[offer_row, : 2 * kept_blocks].reshape(-1, 2)
+                if (~np.isnan(row_pairs[:, 0])).any():
+                    curve = _curve_with_null_prices(
+                        row_pairs,
+                        prefix_dtypes[kept_blocks],
+                        use_pg,
+                    )
 
-            subset = group[column_list + block_columns].dropna(
-                axis="rows",
-                how="all",
-                subset=price_columns,
-            )
-
-            if len(subset) > 1:
-                # We've identified an issue where
-                # there are sometimes multiple offers for the same service at the same
-                # interval. In theory this should never happen. The QUANTITY MW are
-                # only different by 0.1, so we just take the row with the lowest
-                # quantity. This is a temporary fix until we can figure out why this
-                # is happening.
-                logger.info(
-                    f"Found {len(subset)} rows for {resource_name}across columns "
-                    f"{column_list}. Taking the row with the lowest quantity",
-                )
-                subset = subset.sort_values("QUANTITY MW1").head(1)
-
-            # Only keep the number of block indicators that are non-null
-            keep_block_count = subset[block_columns].notna().sum().sum()
-            subset = subset.drop(columns=block_columns).loc[
-                :,
-                column_list[: keep_block_count * 2],
-            ]
-
-            if subset.empty:
-                curve = None
-            else:
-                subset_values = subset.replace({np.nan: 0}).values[0]
-
-                if output_format == CurveOutputFormat.PG_ARRAY_AS_STRING:
-                    pairs = []
-                    for i in range(0, len(subset_values), 2):
-                        pairs.append(
-                            f"{{{subset_values[i]},{subset_values[i + 1]}}}",
-                        )
-                    curve = "{" + ",".join(pairs) + "}"
-                else:
-                    curve = []
-                    for i in range(0, len(subset_values), 2):
-                        curve.append(subset_values[i : i + 2].tolist())
-
-            curve_name = f"{present_ancillary_services[index]} Offer Curve"
+            curve_name = f"{service} Offer Curve"
             group_data[curve_name] = curve
 
-            for service in missing_ancillary_services:
-                group_data[f"{service} Offer Curve"] = None
+            for missing_service in missing_ancillary_services:
+                group_data[f"{missing_service} Offer Curve"] = None
 
         constructed_data.append(group_data)
 
@@ -1159,6 +1245,17 @@ def process_dam_as_only_offers(
     return df
 
 
+# ERCOT renamed the RRS AS Capability columns in the 60-Day SCED Gen and Load
+# Resource files starting with Operating Day March 29, 2026 (RRSPF->RRSPFR,
+# RRSFF->RRSFFR, RRSUF->RRSUFR). Map them back to the original names so the
+# output columns stay the same for both old and new files.
+SCED_AS_CAPABILITY_NEW_TO_OLD = {
+    "AS Capability RRSPFR": "AS Capability RRSPF",
+    "AS Capability RRSFFR": "AS Capability RRSFF",
+    "AS Capability RRSUFR": "AS Capability RRSUF",
+}
+
+
 def process_sced_gen(
     df,
     output_format: CurveOutputFormat | str = CurveOutputFormat.LIST,
@@ -1230,6 +1327,8 @@ def process_sced_gen(
         + [sced1_offer_col, sced2_offer_col]
         + tpo_cols
     )
+
+    df = df.rename(columns=SCED_AS_CAPABILITY_NEW_TO_OLD)
 
     for col in all_cols:
         if col not in df.columns:
@@ -1320,6 +1419,8 @@ def process_sced_load(
     )
 
     all_cols = resource_cols + telemetry_cols + as_cols + [bid_curve_col]
+    df = df.rename(columns=SCED_AS_CAPABILITY_NEW_TO_OLD)
+
     for col in all_cols:
         if col not in df.columns:
             df[col] = np.nan
