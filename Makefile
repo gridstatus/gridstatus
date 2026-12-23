@@ -36,9 +36,10 @@ test-base:
 test-aeso:
 	$(PYTEST_CMD) gridstatus/tests/source_specific/test_aeso.py
 
+# The tests send OASIS one request every 5.2 s, so more workers do not help
 .PHONY: test-caiso
 test-caiso:
-	$(PYTEST_CMD) gridstatus/tests/source_specific/test_caiso.py
+	$(PYTEST_CMD) -n 2 gridstatus/tests/source_specific/test_caiso.py
 
 .PHONY: test-ercot
 test-ercot:

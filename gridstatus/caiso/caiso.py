@@ -1306,13 +1306,16 @@ class CAISO(ISOBase):
             pandas.DataFrame: A DataFrame of solar and wind generation HASP hourly data
         """
         if date == "latest":
+            # Each hour is published 90 minutes ahead, so in the first half of an hour
+            # the latest one starts at the next hour
+            current_hour = pd.Timestamp.now(tz=self.default_timezone).floor("h")
             try:
                 return self.get_renewables_forecast_hasp(
-                    pd.Timestamp.now(tz=self.default_timezone) + pd.Timedelta(hours=2),
+                    current_hour + pd.Timedelta(hours=2),
                 )  # NB: This is a hack to get the latest forecast
             except KeyError:
                 return self.get_renewables_forecast_hasp(
-                    pd.Timestamp.now(tz=self.default_timezone) + pd.Timedelta(hours=1),
+                    current_hour + pd.Timedelta(hours=1),
                 )
 
         df = self.get_oasis_dataset(
@@ -1344,8 +1347,9 @@ class CAISO(ISOBase):
             pandas.DataFrame: A DataFrame of RTD renewable forecast
         """
         if date == "latest":
+            # The next interval is published minutes ahead, so include the current one
             return self.get_renewables_forecast_rtd(
-                pd.Timestamp.now(tz=self.default_timezone),
+                pd.Timestamp.now(tz=self.default_timezone).floor("5min"),
             )
 
         df = self.get_oasis_dataset(
