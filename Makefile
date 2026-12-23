@@ -17,6 +17,7 @@ test: test-base \
 	test-aeso \
 	test-caiso \
 	test-ercot \
+	test-ercot-api \
 	test-isone \
 	test-miso \
 	test-nyiso \
@@ -41,7 +42,12 @@ test-caiso:
 
 .PHONY: test-ercot
 test-ercot:
-	$(PYTEST_CMD) $(NOT_SLOW) gridstatus/tests/source_specific/test_ercot.py gridstatus/tests/source_specific/test_ercot_api.py
+	$(PYTEST_CMD) $(NOT_SLOW) gridstatus/tests/source_specific/test_ercot.py gridstatus/tests/source_specific/test_ercot_60d_utils.py
+
+# ERCOT allows about 30 requests a minute, so more workers only add rate limit waits
+.PHONY: test-ercot-api
+test-ercot-api:
+	$(PYTEST_CMD) -n 2 $(NOT_SLOW) gridstatus/tests/source_specific/test_ercot_api.py
 
 .PHONY: test-isone
 test-isone:

@@ -185,18 +185,15 @@ class ISONEAPI:
                 time.sleep(delay)
                 delay *= 2
             else:
-                if retries > self.max_retries:
-                    error_message = (
-                        f"Error: Rate-limited still after {self.max_retries} retries. "
-                        f"Failed to get data from {url} with params: {api_params}"
-                    )
-                else:
-                    error_message = (
-                        f"Error: Failed to get data from {url} with params:"
-                        f" {api_params}"
-                    )
+                # The URL's query and the response body are left out of the error
+                error_message = (
+                    f"Error: Failed to get data from {url.split('?')[0]}"
+                    f" (HTTP {response.status_code})"
+                )
+                if response.status_code == 429:
+                    error_message += f" after {self.max_retries} retries"
                 log.error(error_message)
-                response.raise_for_status()
+                raise requests.HTTPError(error_message, response=response)
 
         if parse_json:
             return response.json()

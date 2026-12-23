@@ -73,10 +73,12 @@ class TestISONE(BaseTestISO):
         self._check_time_columns(df, "interval")
 
     def test_get_btm_solar_range(self):
-        df = self.iso.get_btm_solar(
-            date=("April 12, 2023", "April 14, 2023"),
-            verbose=VERBOSE,
-        )
+        # ISO-NE drops old system load data, so use recent days
+        end = self.local_start_of_today() - pd.DateOffset(days=2)
+        start = end - pd.DateOffset(days=2)
+        df = self.iso.get_btm_solar(date=(start, end), verbose=VERBOSE)
+
+        assert df["Interval Start"].min() == start
 
         assert df.shape[0] == df.drop_duplicates().shape[0]
 
