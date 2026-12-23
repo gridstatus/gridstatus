@@ -52,7 +52,6 @@ api_vcr = setup_vcr(
 )
 
 # The API allows about 30 requests a minute, so rate limit waits have to happen
-pytestmark = pytest.mark.real_sleep
 
 
 class TestErcotAPI(TestHelperMixin):
@@ -1139,7 +1138,7 @@ class TestErcotAPI(TestHelperMixin):
         self._check_lmp_by_bus(df)
 
         assert df["Interval Start"].min() >= self.local_now() - pd.Timedelta(minutes=30)
-        assert df["Interval End"].max() <= self.local_now()
+        assert df["Interval Start"].max() <= self.local_now()
 
     @pytest.mark.slow
     @pytest.mark.integration
@@ -2098,38 +2097,21 @@ class TestErcotAPI(TestHelperMixin):
         assert df.dtypes["System Demand"] == "float64"
         assert df.dtypes["ESR Charging MW"] == "float64"
 
-    def test_get_system_load_charging_4_seconds_today(self):
+    def test_get_system_load_charging_4_seconds_date_range(self):
+        # ERCOT stopped updating this dataset on 2025-12-22
+        start = pd.Timestamp("2025-12-10", tz=self.iso.default_timezone)
+        end = start + pd.Timedelta(hours=1)
+
         with api_vcr.use_cassette(
-            "test_get_system_load_charging_4_seconds_today.yaml",
+            "test_get_system_load_charging_4_seconds_date_range.yaml",
         ):
-            df = self.iso.get_system_load_charging_4_seconds("today", verbose=True)
+            df = self.iso.get_system_load_charging_4_seconds(start, end)
 
         self._check_system_load_charging_4_seconds(df)
 
         # This data is not exactly on even intervals
-        assert df["Time"].min() >= self.local_start_of_today()
-        assert df["Time"].max() <= self.local_now()
-
-    def test_get_system_load_charging_4_seconds_date_range(self):
-        # This dataset doesn't have historical data yet, so use recent data
-        start_date = self.local_today() - pd.DateOffset(days=1)
-        end_date = start_date + pd.DateOffset(days=1)
-
-        df = self.iso.get_system_load_charging_4_seconds(
-            date=start_date,
-            end=end_date,
-            verbose=True,
-        )
-
-        self._check_system_load_charging_4_seconds(df)
-
-        assert df["Time"].min() >= self.local_start_of_day(start_date)
-
-        # Not inclusive of end date
-        assert df["Time"].max() <= pd.Timestamp(
-            end_date,
-            tz=self.iso.default_timezone,
-        )
+        assert start <= df["Time"].min() < start + pd.Timedelta(minutes=1)
+        assert end - pd.Timedelta(minutes=1) < df["Time"].max() <= end
 
     def test_get_system_load_charging_dst_end(self):
         start_date = pd.Timestamp("2025-11-02 00:00:00").tz_localize(

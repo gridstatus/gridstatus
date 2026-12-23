@@ -1185,6 +1185,7 @@ class PJM(ISOBase):
 
         Every page must report the same ``totalRows`` and the pages together
         must hold that many rows; otherwise raises DataMinerSnapshotMismatch.
+        The exception is a single page with room to spare that holds more rows.
         A varied-size pull that fits in one page has no second page to check
         it against, so it is fetched again with a different size and the two
         copies must match. Each page becomes a DataFrame as it arrives so the
@@ -1227,7 +1228,12 @@ class PJM(ISOBase):
             progress.close()
 
         expected_rows = total_rows - start_row + 1
-        if rows_fetched != expected_rows:
+        # Just after a load, totalRows can lag behind the rows. A single page that is
+        # not full still holds every row.
+        is_whole_page = len(pages) == 1 and rows_fetched < page_params["rowCount"]
+        if rows_fetched < expected_rows or (
+            rows_fetched > expected_rows and not is_whole_page
+        ):
             raise DataMinerSnapshotMismatch(
                 f"{endpoint}: pages returned {rows_fetched} rows, "
                 f"totalRows says {expected_rows}",

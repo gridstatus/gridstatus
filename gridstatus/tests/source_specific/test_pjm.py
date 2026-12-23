@@ -3934,6 +3934,28 @@ class TestPJMDataMinerPagination:
         ):
             pjm._get_pjm_json(self.endpoint, None, self.params, row_count=5)
 
+    @pytest.mark.parametrize("row_count, is_whole_page", [(5, True), (3, False)])
+    def test_more_rows_than_total_rows(self, row_count, is_whole_page):
+        pjm = PJM(api_key="test")
+        fake, _ = self._pages(total_rows=3, per_page_total_rows={1: 2})
+        with mock.patch.object(pjm, "_make_api_call", side_effect=fake):
+            if is_whole_page:
+                df = pjm._get_pjm_json(
+                    self.endpoint,
+                    None,
+                    self.params,
+                    row_count=row_count,
+                )
+                assert df["agg_pnode_id"].tolist() == [1, 2, 3]
+            else:
+                with pytest.raises(gridstatus.pjm.DataMinerSnapshotMismatch):
+                    pjm._get_pjm_json(
+                        self.endpoint,
+                        None,
+                        self.params,
+                        row_count=row_count,
+                    )
+
     def test_single_page_varied_pull_is_checked_against_a_second_size(self):
         pjm = PJM(api_key="test")
         fake, calls = self._pages(total_rows=3)
