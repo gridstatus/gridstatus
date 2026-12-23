@@ -1704,10 +1704,9 @@ class NYISO(ISOBase):
         # NB: pd.read_excel(url) goes through urllib, whose default certificate
         # store often lacks the root that nyiso.com chains to
         response = requests.get(capacity_url_2024, timeout=60)
-        response.raise_for_status()
 
         generators = pd.read_excel(
-            BytesIO(response.content),
+            utils.get_response_blob(response),
             sheet_name=[
                 "Table III-2a",
                 "Table III-2b",
@@ -2130,7 +2129,15 @@ class NYISO(ISOBase):
 
         logger.info(f"Requesting {url}")
 
-        df = pd.read_excel(url, sheet_name="MCP Table", header=[0, 1])
+        # NB: pd.read_excel(url) goes through urllib, whose default certificate
+        # store often lacks the root that nyiso.com chains to
+        response = requests.get(url, timeout=60)
+
+        df = pd.read_excel(
+            utils.get_response_blob(response),
+            sheet_name="MCP Table",
+            header=[0, 1],
+        )
 
         df.rename(columns={"Unnamed: 0_level_0": "", "Date": ""}, inplace=True)
         df.set_index("", inplace=True)
