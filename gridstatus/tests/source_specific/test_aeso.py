@@ -1,4 +1,5 @@
 import os
+from types import SimpleNamespace
 
 import pandas as pd
 import pytest
@@ -676,21 +677,11 @@ class TestAESO(TestHelperMixin):
             assert len(df) > 0
             assert df["Publish Time"].nunique() == 1
 
-    @pytest.mark.parametrize(
-        "start_date,end_date",
-        [
-            (
-                pd.Timestamp("2025-05-01"),
-                pd.Timestamp("2025-06-15"),
-            ),
-        ],
-    )
-    def test_get_transmission_outages_historical_range(
-        self,
-        start_date: pd.Timestamp,
-        end_date: pd.Timestamp,
-    ) -> None:
+    def test_get_transmission_outages_historical_range(self) -> None:
         """Test getting historical transmission outages data."""
+        # Recent dates keep the walk back through previous versions short
+        start_date = self._days_ago(35)
+        end_date = self._days_ago(14)
         with api_vcr.use_cassette(
             f"test_get_transmission_outages_historical_range_{start_date.strftime('%Y-%m-%d')}_{end_date.strftime('%Y-%m-%d')}.yaml",
         ):
@@ -703,17 +694,11 @@ class TestAESO(TestHelperMixin):
             assert df["Publish Time"].min().date() >= start_date.date()
             assert df["Publish Time"].max().date() <= end_date.date()
 
-    @pytest.mark.parametrize(
-        "target_date",
-        [
-            pd.Timestamp("2025-01-17"),
-        ],
-    )
-    def test_get_transmission_outages_single_date(
-        self,
-        target_date: pd.Timestamp,
-    ) -> None:
+    def test_get_transmission_outages_single_date(self) -> None:
         """Test getting transmission outages for a single date (most recent file before target date)."""
+        # AESO does not publish on Sundays, so an earlier file must be returned
+        target_date = self._days_ago(14)
+        target_date -= pd.Timedelta(days=(target_date.dayofweek + 1) % 7)
         with api_vcr.use_cassette(
             f"test_get_transmission_outages_single_date_{target_date.strftime('%Y-%m-%d')}.yaml",
         ):
@@ -725,6 +710,10 @@ class TestAESO(TestHelperMixin):
             assert publish_time.date() < target_date.date(), (
                 f"Publish time {publish_time.date()} should be before target date {target_date.date()}"
             )
+
+    def _days_ago(self, days: int) -> pd.Timestamp:
+        today = pd.Timestamp.now(tz=self.iso.default_timezone).tz_localize(None)
+        return today.normalize() - pd.Timedelta(days=days)
 
     def _check_wind_solar_forecast(self, df: pd.DataFrame, forecast_type: str) -> None:
         """Check wind/solar forecast DataFrame structure and types."""
@@ -1116,3 +1105,45 @@ def test_public_report_fetches_use_request_timeout(fetch, monkeypatch) -> None:
 
     assert calls, "no request went through requests.get"
     assert all(call.get("timeout") == AESO.REQUEST_TIMEOUT for call in calls)
+
+
+def test_transmission_outages_walks_past_one_hundred_versions(monkeypatch) -> None:
+    """Older dates sit more than 100 previous versions behind the latest report."""
+    newest = pd.Timestamp("2026-01-01")
+    versions = 150
+
+    def fake_get(url):
+        number = int(url.rsplit("_", 1)[-1]) if "version_" in url else 0
+        published = newest - pd.Timedelta(days=number)
+        previous = (
+            f'<a href="archives/version_{number + 1}">Previous Version</a>'
+            if number < versions
+            else ""
+        )
+        return SimpleNamespace(
+            text=f'<a href="csvData/_{published:%Y-%m-%d}_12-00-00.csv">CSV</a>{previous}',
+        )
+
+    iso = AESO(api_key="test")
+    monkeypatch.setattr(iso, "_get", fake_get)
+    monkeypatch.setattr(
+        iso,
+        "_read_csv",
+        lambda url, **kwargs: pd.DataFrame(
+            {
+                "From": ["01-Jan-26 00:00"],
+                "To": ["02-Jan-26 00:00"],
+                "Owner": ["owner"],
+                "Type": ["type"],
+                "Element": ["element"],
+                "Scheduled Activity": ["activity"],
+                "Date/Time Comments": ["comment"],
+                "Interconnection": ["interconnection"],
+            },
+        ),
+    )
+    target = newest - pd.Timedelta(days=versions - 1)
+
+    df = iso.get_transmission_outages(date=target)
+
+    assert df["Publish Time"].dt.date.tolist() == [target.date()]

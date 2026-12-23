@@ -1319,6 +1319,15 @@ class PJM(ISOBase):
                 filter_suffix = "utc"
                 filter_start = start.tz_convert("UTC")
                 filter_end = last_filter_time.tz_convert("UTC")
+                # Archived feeds reject a range that spans two calendar years,
+                # which a UTC range ending on December 31 Eastern would. Neither
+                # end is then near the repeated hour, so filter on Eastern time.
+                local_end = last_filter_time.tz_convert(self.default_timezone)
+                if (
+                    filter_start.year != filter_end.year
+                    and start.year == local_end.year
+                ):
+                    filter_suffix, filter_start, filter_end = "ept", start, local_end
             final_params[f"{filter_timestamp_name}_{filter_suffix}"] = (
                 filter_start.strftime("%m/%d/%Y %H:%M")
                 + "to"

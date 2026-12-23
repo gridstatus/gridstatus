@@ -14,7 +14,7 @@ CREDENTIALS_BY_TEST_FILE = {
     "test_eia.py": "EIA_API_KEY",
     "test_epa.py": "EPA_API_KEY",
     "test_ercot_api.py": "ERCOT_API_PASSWORD",
-    "test_get_lmp_split_equivalence.py": "PJM_API_KEY",
+    "test_get_lmp_deprecation.py": "PJM_API_KEY",
     "test_gridstatus.py": "PJM_API_KEY",
     "test_isone_api.py": "ISONE_API_PASSWORD",
     "test_miso_api.py": "MISO_API_PRICING_SUBSCRIPTION_KEY",

@@ -33,7 +33,9 @@ class AESO:
     # NB: Data is also typically provided in UTC. Alberta stays on UTC-6 year
     # round from November 1, 2026, which US/Mountain does not.
     default_timezone = "America/Edmonton"
-    MAX_NAVIGATION_ATTEMPTS = 100
+    # Transmission outage reports chain back one page per publication, about two
+    # a week, so this has to reach well past the earliest available date.
+    MAX_NAVIGATION_ATTEMPTS = 1000
 
     HISTORICAL_FORECAST_EARLIEST = pd.Timestamp("2023-03-01").tz_localize(
         default_timezone,

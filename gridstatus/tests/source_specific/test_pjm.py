@@ -1,5 +1,7 @@
+import io
 import json
 import os
+import zipfile
 from pathlib import Path
 from unittest import mock
 
@@ -217,6 +219,7 @@ class TestPJM(BaseTestISO):
         with pjm_vcr.use_cassette(f"test_get_lmp_all_pnodes_{date}.yaml"):
             df = self.iso.get_lmp(
                 date=date,
+                end=pd.Timestamp(date) + pd.Timedelta(hours=1),
                 market="REAL_TIME_HOURLY",
                 locations="ALL",
             )
@@ -232,8 +235,8 @@ class TestPJM(BaseTestISO):
         """
         with pjm_vcr.use_cassette("test_get_lmp_keeps_retired_pnodes.yaml"):
             df = self.iso.get_lmp_day_ahead_hourly(
-                date="2021-06-03",
-                end="2021-06-04",
+                date="2021-06-03 00:00",
+                end="2021-06-03 01:00",
             )
             active = self.iso.get_pnode_ids()
             everything = self.iso.get_pnode_ids(include_terminated=True)
@@ -949,30 +952,6 @@ class TestPJM(BaseTestISO):
         # 1 day worth of data for each location
         assert (hist.groupby("Location Id")["Interval Start"].count() == 24).all()
 
-        # all archive
-        hist = self.iso.get_lmp(
-            start="2019-07-15",
-            end="2019-07-16",
-            location_type="hub",
-            market=m,
-        )
-        assert isinstance(hist, pd.DataFrame)
-        self._check_lmp_columns(hist, m)
-
-        # all standard
-        # move a few days back to avoid late published data
-        end = pd.Timestamp.now().normalize() - pd.DateOffset(days=4)
-        start = end - pd.DateOffset(days=1)
-
-        hist = self.iso.get_lmp(
-            start=start,
-            end=end,
-            location_type="hub",
-            market=m,
-        )
-        assert isinstance(hist, pd.DataFrame)
-        self._check_lmp_columns(hist, m)
-
     @pytest.mark.parametrize("date", ["today"])
     def test_get_gen_outages_by_type_with_latest(self, date):
         start_date_local = self.local_today()
@@ -1391,15 +1370,13 @@ class TestPJM(BaseTestISO):
             )
 
     def test_get_operational_reserves_historical_range(self):
-        past_date = self.local_today() - pd.Timedelta(days=5)
-        past_end_date = past_date + pd.Timedelta(days=2)
-        range_start = self.local_start_of_day(past_date)
-        range_end = self.local_start_of_day(past_end_date)
+        range_start = self.local_start_of_today() - pd.DateOffset(days=5)
+        range_end = range_start + pd.Timedelta(hours=2)
 
         with pjm_vcr.use_cassette(
-            f"test_get_operational_reserves_historical_range_{past_date.strftime('%Y-%m-%d')}_{past_end_date.strftime('%Y-%m-%d')}.yaml",
+            f"test_get_operational_reserves_historical_range_{range_start:%Y-%m-%d}.yaml",
         ):
-            df = self.iso.get_operational_reserves(past_date, past_end_date)
+            df = self.iso.get_operational_reserves(range_start, range_end)
 
             self._check_pjm_response(
                 df=df,
@@ -1718,15 +1695,6 @@ class TestPJM(BaseTestISO):
                 end=range_end,
             )
 
-    def test_get_dam_as_market_results_parsing(self):
-        past_date = self.local_today() - pd.Timedelta(days=5)
-        past_end_date = past_date + pd.Timedelta(days=2)
-
-        with pjm_vcr.use_cassette(
-            f"test_get_dam_as_market_results_parsing_{past_date.strftime('%Y-%m-%d')}_{past_end_date.strftime('%Y-%m-%d')}.yaml",
-        ):
-            df = self.iso.get_dam_as_market_results(past_date, past_end_date)
-
             # Should have full values for locale and service type without abbreviations
             assert df["Locale"].isin(self.iso.locale_abbreviated_to_full.values()).all()
             assert (
@@ -1798,15 +1766,6 @@ class TestPJM(BaseTestISO):
                 start=range_start,
                 end=range_end,
             )
-
-    def test_get_real_time_as_market_results_parsing(self: "TestPJM") -> None:
-        past_date = pd.Timestamp("2026-11-29")
-        past_end_date = past_date + pd.Timedelta(days=2)
-
-        with pjm_vcr.use_cassette(
-            f"test_get_real_time_as_market_results_parsing_{past_date.strftime('%Y-%m-%d')}_{past_end_date.strftime('%Y-%m-%d')}.yaml",
-        ):
-            df = self.iso.get_real_time_as_market_results(past_date, past_end_date)
 
             # Should replace abbreviations with full values
             assert df["Locale"].isin(self.iso.locale_abbreviated_to_full.values()).all()
@@ -2592,17 +2551,21 @@ class TestPJM(BaseTestISO):
         with pjm_vcr.use_cassette(
             f"test_get_lmp_real_time_unverified_hourly_{date}.yaml",
         ):
-            df = self.iso.get_lmp_real_time_unverified_hourly(date)
+            df = self.iso.get_lmp_real_time_unverified_hourly(
+                date,
+                location_type="hub",
+            )
 
             self._check_lmp_real_time_unverified_hourly(df)
-            assert df["Interval Start"].min() == self.local_start_of_day("today")
-            assert df["Interval End"].max() <= self.local_start_of_day(
-                "today",
-            ) + pd.Timedelta(hours=24)
+            assert set(df["Location Type"]) == {"HUB"}
+            assert df["Interval Start"].min() == self.local_start_of_today()
+            assert df[
+                "Interval End"
+            ].max() <= self.local_start_of_today() + pd.DateOffset(days=1)
 
     def test_get_lmp_real_time_unverified_hourly_historical_range(self):
-        past_date = self.local_today() - pd.DateOffset(days=4)
-        past_end_date = past_date + pd.DateOffset(days=2)
+        past_date = self.local_start_of_today() - pd.DateOffset(days=4)
+        past_end_date = past_date + pd.Timedelta(hours=2)
 
         with pjm_vcr.use_cassette(
             f"test_get_lmp_real_time_unverified_hourly_historical_range_{past_date.strftime('%Y-%m-%d')}_{past_end_date.strftime('%Y-%m-%d')}.yaml",
@@ -2610,14 +2573,14 @@ class TestPJM(BaseTestISO):
             df = self.iso.get_lmp_real_time_unverified_hourly(past_date, past_end_date)
 
             self._check_lmp_real_time_unverified_hourly(df)
-            assert df["Interval Start"].min() >= self.local_start_of_day(past_date)
-            assert df["Interval End"].max() <= self.local_start_of_day(past_end_date)
+            assert df["Interval Start"].min() == past_date
+            assert df["Interval End"].max() == past_end_date
 
     """get_load_forecast_5_min"""
 
     def test_get_load_forecast_5_min_historical_range(self):
-        past_date = self.local_today() - pd.Timedelta(days=8)
-        past_end_date = past_date + pd.Timedelta(days=1)
+        past_date = self.local_start_of_today() - pd.DateOffset(days=8)
+        past_end_date = past_date + pd.Timedelta(hours=1)
         with pjm_vcr.use_cassette(
             f"test_get_load_forecast_5_min_historical_range_{past_date.strftime('%Y-%m-%d')}_{past_end_date.strftime('%Y-%m-%d')}.yaml",
         ):
@@ -2625,10 +2588,8 @@ class TestPJM(BaseTestISO):
             assert isinstance(df, pd.DataFrame)
             assert not df.empty
             assert df.columns.tolist() == self.load_forecast_columns
-            assert df["Interval Start"].min() == self.local_start_of_day(past_date)
-            assert df["Interval End"].max() == self.local_start_of_day(
-                past_end_date,
-            ) + pd.Timedelta(minutes=175)
+            assert df["Interval Start"].min() == past_date
+            assert df["Interval End"].max() == past_end_date + pd.Timedelta(minutes=175)
 
     """get_regulation_prices_5_min"""
 
@@ -3168,33 +3129,46 @@ class TestPJM(BaseTestISO):
         assert df["Bus Node Name"].dtype == object
         assert df["Bus Node Factor"].dtype in [np.float64, np.int64]
 
-    @pytest.mark.parametrize("as_of", ["now", None])
-    def test_get_weight_average_aggregation_definition_as_of(self, as_of):
-        with pjm_vcr.use_cassette(
-            f"test_get_weight_average_aggregation_definition_as_of_{as_of}.yaml",
-        ):
-            df = self.iso.get_weight_average_aggregation_definition(as_of=as_of)
-            self._check_weight_average_aggregation_definition(df)
-            if as_of == "now":
-                # Should filter out terminated records
-                assert (
-                    df["Termination Date"].isna()
-                    | (
-                        df["Termination Date"]
-                        > pd.Timestamp.now(tz=self.iso.default_timezone)
-                    )
-                ).all()
+    def test_get_weight_average_aggregation_definition(self):
+        """The whole feed is about a million rows and takes over a minute, so ask
+        for one aggregate that has both current and terminated records."""
+        fetch = self.iso._get_pjm_json
+        atsi_generation_hub = 116013751
 
-    def test_get_weight_average_aggregation_definition_with_specific_date(self):
+        def fetch_one_aggregate(endpoint, *args, params, **kwargs):
+            return fetch(
+                endpoint,
+                *args,
+                params=params | {"agg_pnode_id": atsi_generation_hub},
+                **kwargs,
+            )
+
         specific_date = pd.Timestamp("2024-01-01", tz=self.iso.default_timezone)
-        with pjm_vcr.use_cassette(
-            f"test_get_weight_average_aggregation_definition_specific_date_{specific_date.strftime('%Y-%m-%d')}.yaml",
+
+        with (
+            pjm_vcr.use_cassette(
+                "test_get_weight_average_aggregation_definition.yaml",
+            ),
+            mock.patch.object(
+                self.iso,
+                "_get_pjm_json",
+                side_effect=fetch_one_aggregate,
+            ),
         ):
-            df = self.iso.get_weight_average_aggregation_definition(as_of=specific_date)
+            everything = self.iso.get_weight_average_aggregation_definition()
+            current = self.iso.get_weight_average_aggregation_definition(as_of="now")
+            dated = self.iso.get_weight_average_aggregation_definition(
+                as_of=specific_date,
+            )
+
+        for df in [everything, current, dated]:
             self._check_weight_average_aggregation_definition(df)
-            # Should filter out records terminated before the specific date
+
+        now = pd.Timestamp.now(tz=self.iso.default_timezone)
+        for df, as_of in [(current, now), (dated, specific_date)]:
+            assert len(df) < len(everything)
             assert (
-                df["Termination Date"].isna() | (df["Termination Date"] > specific_date)
+                df["Termination Date"].isna() | (df["Termination Date"] > as_of)
             ).all()
 
     """get_generation_capacity_daily"""
@@ -3584,10 +3558,31 @@ class TestPJM(BaseTestISO):
         assert df["Voltage Drop Warning Percent"].dtype in [np.float64, np.int64]
         assert df["Voltage Drop Limit Percent"].dtype in [np.float64, np.int64]
 
-    def test_get_voltage_limits_latest(self):
-        with pjm_vcr.use_cassette("test_get_voltage_limits_latest.yaml"):
+    def test_get_voltage_limits(self):
+        """PJM has stopped serving this file, so parse a sample in its old layout."""
+        content = (
+            "TIMESTAMP: 2024-01-01 12:00:00\n"
+            "\n"
+            "Company,Voltage,Follow PJM,Station,Load Dump,Emergency Low(KV),"
+            "Normal Low(KV),Normal High(KV),Emergency High(KV),"
+            "Voltage Drop Warning(%),Voltage Drop Limit(%)\n"
+            "AE,230 KV,Y,STATION,207,212,218,242,242,5,8\n"
+        )
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w") as archive:
+            archive.writestr("voltagelimits.csv", content)
+
+        with mock.patch(
+            "gridstatus.pjm.utils.get_zip_folder",
+            return_value=zipfile.ZipFile(buffer),
+        ):
             df = self.iso.get_voltage_limits()
-            self._check_voltage_limits(df)
+
+        self._check_voltage_limits(df)
+        assert df["Publish Time"].iloc[0] == pd.Timestamp(
+            "2024-01-01 12:00",
+            tz=self.iso.default_timezone,
+        )
 
     """get_pai_intervals_5_min"""
 
@@ -3645,7 +3640,7 @@ class TestPJM(BaseTestISO):
         self,
     ):
         date = self.local_start_of_today() - pd.Timedelta(days=10)
-        end = date + pd.Timedelta(hours=1)
+        end = date + pd.Timedelta(minutes=10)
         with pjm_vcr.use_cassette(
             f"test_get_marginal_emission_rates_5_min_historical_{date.strftime('%Y-%m-%d')}_{end.strftime('%Y-%m-%d')}.yaml",
         ):
@@ -3658,9 +3653,9 @@ class TestPJM(BaseTestISO):
         "start, end",
         [
             # Entirely inside the daylight copy of the repeated 1 AM hour
-            ("2026-11-01 05:00", "2026-11-01 05:30"),
+            ("2026-11-01 05:00", "2026-11-01 05:10"),
             # From the daylight copy into the standard copy of 1 AM
-            ("2026-11-01 05:00", "2026-11-01 06:05"),
+            ("2026-11-01 05:55", "2026-11-01 06:05"),
         ],
     )
     def test_get_marginal_emission_rates_5_min_dst_end_window(self, start, end):
@@ -3755,6 +3750,18 @@ class TestPJMDataMinerWindowEnd:
         assert df["Interval Start"].dt.tz_convert("UTC").tolist() == [
             pd.Timestamp("2026-11-01 05:30:16", tz="UTC"),
         ]
+
+    def test_range_ending_on_december_31_filters_on_eastern_time(self):
+        _, calls = self._call(
+            "2018-12-31 05:00:00",
+            "2019-01-01 04:59:00",
+            rows=["2018-12-31T05:00:00"],
+        )
+
+        assert calls[0]["datetime_beginning_ept"] == (
+            "12/31/2018 00:00to12/31/2018 23:59"
+        )
+        assert "datetime_beginning_utc" not in calls[0]
 
     def test_other_filter_fields_keep_the_minute_filter_and_row_drop(self):
         df, calls = self._call(

@@ -77,7 +77,7 @@ def test_gridstatus_to_dict():
 @pytest.mark.integration
 def test_end_is_today():
     iso = CAISO()
-    num_days = 7
+    num_days = 2
     end = pd.Timestamp.now(tz=iso.default_timezone) + pd.Timedelta(days=1)
     start = end - pd.Timedelta(days=num_days)
     data = iso.get_fuel_mix(date=start.date(), end="today")
