@@ -1837,7 +1837,7 @@ class ISONEAPI:
         df["Interval Start"] = pd.to_datetime(df["MarketDate"], utc=True).dt.tz_convert(
             self.default_timezone,
         )
-        df["Interval End"] = df["Interval Start"] + pd.Timedelta(days=1)
+        df["Interval End"] = df["Interval Start"] + pd.DateOffset(days=1)
 
         df = df.rename(
             columns={
