@@ -2161,7 +2161,7 @@ class MISO(ISOBase):
         data["Interval Start"] = data["Interval End"] - pd.Timedelta(minutes=5)
 
         # The actual data does not go as far back as the scheduled data so it has NAs.
-        # The scheduled data lags the actual by 1 interval so it has NAs as well.
+        # The scheduled data lags the actual by 1 or 2 intervals so it has NAs as well.
         # We must use Pandas nullable integer type to avoid issues with NAs.
         # https://pandas.pydata.org/docs/user_guide/integer_na.html
         for col in data:
