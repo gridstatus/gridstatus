@@ -1,5 +1,5 @@
 import socket
-import time
+import threading
 from unittest.mock import Mock, patch
 
 import pandas as pd
@@ -1462,26 +1462,99 @@ class TestMISOAPIRetryMechanism:
         assert response == mock_response
         assert mock_get.call_count == 1
 
+    @patch("time.sleep")
     def test_make_request_with_retry_times_out_when_server_stops_responding(
         self,
+        mock_sleep,
         monkeypatch,
     ):
         """A server that accepts the connection but never responds raises
-        requests.Timeout instead of blocking forever."""
-        monkeypatch.setattr("gridstatus.miso_api.REQUEST_TIMEOUT", (1, 1))
-        api = MISOAPI()
+        requests.Timeout after two more attempts instead of blocking forever."""
+        monkeypatch.setattr("gridstatus.miso_api.REQUEST_TIMEOUT", (1, 0.3))
+        api = MISOAPI(max_retries=7)
 
         # The listening socket completes the TCP handshake but never answers.
         with socket.create_server(("127.0.0.1", 0)) as server:
             port = server.getsockname()[1]
-            started = time.monotonic()
             with pytest.raises(requests.Timeout):
                 api._make_request_with_retry(
                     url=f"http://127.0.0.1:{port}/",
                     headers={},
                 )
 
-        assert time.monotonic() - started < 10
+            server.setblocking(False)
+            for _ in range(3):
+                server.accept()[0].close()
+            with pytest.raises(BlockingIOError):
+                server.accept()
+
+        assert [call.args[0] for call in mock_sleep.call_args_list] == [2, 4]
+
+    @patch("time.sleep")
+    def test_make_request_with_retry_dropped_connection_and_timeout_then_success(
+        self,
+        mock_sleep,
+        monkeypatch,
+    ):
+        """A dropped connection and a request the server never answers are both
+        retried."""
+        monkeypatch.setattr("gridstatus.miso_api.REQUEST_TIMEOUT", (1, 0.3))
+        api = MISOAPI(max_retries=3)
+
+        with socket.create_server(("127.0.0.1", 0)) as server:
+            connections = []
+
+            def drop_then_hang_then_answer():
+                for answer in (
+                    None,
+                    b"",
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}",
+                ):
+                    connection = server.accept()[0]
+                    connections.append(connection)
+                    connection.recv(65536)
+                    if answer is None:
+                        connection.close()
+                    else:
+                        connection.sendall(answer)
+
+            server_thread = threading.Thread(target=drop_then_hang_then_answer)
+            server_thread.start()
+            response = api._make_request_with_retry(
+                url=f"http://127.0.0.1:{server.getsockname()[1]}/",
+                headers={},
+            )
+            server_thread.join(timeout=5)
+            for connection in connections:
+                connection.close()
+
+        assert response.json() == {}
+        assert len(connections) == 3
+        assert [call.args[0] for call in mock_sleep.call_args_list] == [2, 4]
+
+    @pytest.mark.parametrize(
+        "error_type",
+        [requests.ConnectionError, requests.exceptions.ChunkedEncodingError],
+    )
+    @patch("time.sleep")
+    def test_make_request_with_retry_exhausted_on_dropped_connections(
+        self,
+        mock_sleep,
+        error_type,
+    ):
+        """A connection that keeps dropping, before or during the answer, raises
+        after all the retries."""
+        api = MISOAPI(max_retries=2)
+
+        with patch(
+            "requests.get",
+            side_effect=error_type("Connection aborted."),
+        ) as mock_get:
+            with pytest.raises(error_type):
+                api._make_request_with_retry(url="https://example.com", headers={})
+
+        assert mock_get.call_count == 3
+        assert mock_sleep.call_count == 2
 
     @patch("time.sleep")
     def test_make_request_with_retry_5xx_then_success(self, mock_sleep):

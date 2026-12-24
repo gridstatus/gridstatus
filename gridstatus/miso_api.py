@@ -31,8 +31,11 @@ EX_ANTE = "exante"
 # about 60 seconds, and slow successful responses take up to about 55 seconds, so
 # the read timeout only ends connections that have stopped responding.
 CONNECT_TIMEOUT_SECONDS = 10
-READ_TIMEOUT_SECONDS = 120
+READ_TIMEOUT_SECONDS = 75
 REQUEST_TIMEOUT = (CONNECT_TIMEOUT_SECONDS, READ_TIMEOUT_SECONDS)
+# Fewer than the retries for errors MISO answers at once, because each one can
+# wait the whole read timeout
+MAX_TIMEOUT_RETRIES = 2
 
 # In the body of the 400 MISO answers for a day it hasn't published
 UNPUBLISHED_DAY_REASON = "data not available yet"
@@ -1950,7 +1953,8 @@ class MISOAPI:
     ) -> requests.Response:
         """Make a request with exponential backoff retry logic.
 
-        Only retries on 429 (Too Many Requests) and 5xx server errors.
+        Only retries on 429 (Too Many Requests), 5xx server errors, dropped
+        connections, and timeouts (at most `MAX_TIMEOUT_RETRIES` of those).
         Other HTTP errors are raised immediately without retry.
 
         Args:
@@ -1965,19 +1969,40 @@ class MISOAPI:
         Raises:
             requests.HTTPError: If a non-retryable error occurs or all retries
                 are exhausted.
-            requests.Timeout: If MISO doesn't accept the connection or stops
-                responding within `REQUEST_TIMEOUT`.
+            requests.ConnectionError: If MISO still drops the connection after
+                all retries.
+            requests.Timeout: If MISO still doesn't accept the connection or
+                respond within `REQUEST_TIMEOUT` after the timeout retries.
         """
         last_exception: Exception | None = None
+        timeouts = 0
 
         for attempt in range(self.max_retries + 1):
-            response = requests.get(
-                url,
-                params=params,
-                headers=headers,
-                verify=ca_bundle("miso_api"),
-                timeout=REQUEST_TIMEOUT,
-            )
+            try:
+                response = requests.get(
+                    url,
+                    params=params,
+                    headers=headers,
+                    verify=ca_bundle("miso_api"),
+                    timeout=REQUEST_TIMEOUT,
+                )
+            except (
+                requests.ConnectionError,
+                requests.Timeout,
+                requests.exceptions.ChunkedEncodingError,
+            ) as error:
+                if isinstance(error, requests.Timeout):
+                    timeouts += 1
+                if attempt == self.max_retries or timeouts > MAX_TIMEOUT_RETRIES:
+                    raise
+                sleep_seconds = self.exponential_base ** (attempt + 1)
+                logger.warning(
+                    f"Request failed with {type(error).__name__}. "
+                    f"Retrying in {sleep_seconds} seconds "
+                    f"(attempt {attempt + 1}/{self.max_retries})...",
+                )
+                time.sleep(sleep_seconds)
+                continue
 
             if response.ok:
                 return response

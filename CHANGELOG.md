@@ -101,11 +101,12 @@
 * `ISONEAPI` day-ahead ancillary service strike prices no longer fail when ISO-NE leaves out the closeout charge override.
 
 #### MISO
-* `MISOAPI` requests now time out (10 seconds to connect, 120 seconds without a response) and raise `requests.Timeout`. They previously had no timeout, so a connection the API stopped answering could block a call indefinitely.
+* `MISOAPI` requests now time out (10 seconds to connect, 75 seconds without a response) and raise `requests.Timeout`. They previously had no timeout, so a connection the API stopped answering could block a call indefinitely.
 * `MISOAPI` requests verify again. On October 22, 2026, MISO moved `apim.misoenergy.org` to a certificate issued by GlobalSign GCC R46 OV TLS CA 2025 (GlobalSign Root R46). `MISOAPI` verified against a bundled certificate chain instead of certifi, and that chain didn't include the new root, so every request failed with `SSLCertVerificationError`. Requests now verify against certifi's roots plus the bundled GlobalSign GCC R46 OV TLS CA 2025 intermediate, so a later move to another root that certifi trusts doesn't break them.
 * `get_solar_forecast` and `get_wind_forecast` raise the real HTTP error when MISO's daily `_mom.xlsx` report fails with a status other than 404, such as 503. Those errors were swallowed, so the call raised `UnboundLocalError` instead. The report is now downloaded with `requests`, like NYISO's downloads, so machines whose certificate store lacks MISO's root no longer fail with `SSLCertVerificationError`. A 404 still raises `NoDataFoundException`.
 * `get_fuel_mix` for yesterday returns only yesterday, and the latest zonal load uses EST.
 * `MISOAPI` waits as long as a rate limit's `Retry-After` header asks.
+* `MISOAPI` retries dropped connections and requests MISO stops answering, up to `max_retries` times and at most twice for timeouts. They were raised at once, and in a date range the days they hit went missing.
 * Final five-minute LMP files are read about 10 times faster.
 * `"latest"` for load, solar and wind forecasts, look-ahead and zonal load returns the newest published file instead of failing until the day's file is out.
 * Yesterday's fuel mix and 5-minute LMPs no longer return the day before just after midnight.
