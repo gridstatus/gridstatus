@@ -44,10 +44,32 @@ class TestMISOAPI(TestHelperMixin):
         assert list(df["Market"].unique()) == [market_value]
         assert df["Location Type"].notna().all()
 
-    def _newest_preliminary_day(self) -> pd.Timestamp:
+    @pytest.fixture
+    def newest_preliminary_day(self, monkeypatch) -> pd.Timestamp:
         """MISO releases a day's preliminary prices at 07:00 the next day, and stops
-        serving them when it releases the final prices, as early as two days later."""
-        return (self.local_now() - pd.Timedelta(days=1, hours=8)).normalize()
+        serving them when it releases the final prices, as early as 05:00 two days later.
+        No day has preliminary prices from then until 07:00, so the final prices, which
+        have the same layout, answer the requests for preliminary ones that MISO refuses
+        in the early morning."""
+        now = self.local_now()
+        make_request = self.iso._make_request_with_retry
+
+        def answer_with_final_prices_in_the_gap(url, **arguments):
+            try:
+                return make_request(url=url, **arguments)
+            except requests.HTTPError as error:
+                if now.hour >= 8 or error.response.status_code != 404:
+                    raise
+                assert "preliminaryFinal=Preliminary" in url
+                final_url = url.replace("=Preliminary", "=Final")
+                return make_request(url=final_url, **arguments)
+
+        monkeypatch.setattr(
+            self.iso,
+            "_make_request_with_retry",
+            answer_with_final_prices_in_the_gap,
+        )
+        return (now - pd.Timedelta(days=1, hours=8)).normalize()
 
     """get_lmp_day_ahead_hourly_ex_ante"""
 
@@ -101,8 +123,11 @@ class TestMISOAPI(TestHelperMixin):
 
     @pytest.mark.integration
     @api_vcr.use_cassette("test_get_lmp_real_time_hourly_ex_post_prelim")
-    def test_get_lmp_real_time_hourly_ex_post_prelim_date_range(self):
-        start = self._newest_preliminary_day()
+    def test_get_lmp_real_time_hourly_ex_post_prelim_date_range(
+        self,
+        newest_preliminary_day,
+    ):
+        start = newest_preliminary_day
         end = start + pd.Timedelta(hours=2)
         df = self.iso.get_lmp_real_time_hourly_ex_post_prelim(start, end)
 
@@ -144,8 +169,11 @@ class TestMISOAPI(TestHelperMixin):
 
     @pytest.mark.integration
     @api_vcr.use_cassette("test_get_lmp_real_time_5_min_ex_post_prelim")
-    def test_get_lmp_real_time_5_min_ex_post_prelim_date_range(self):
-        start = self._newest_preliminary_day()
+    def test_get_lmp_real_time_5_min_ex_post_prelim_date_range(
+        self,
+        newest_preliminary_day,
+    ):
+        start = newest_preliminary_day
         end = start + pd.Timedelta(minutes=10)
         df = self.iso.get_lmp_real_time_5_min_ex_post_prelim(start, end)
 
@@ -333,8 +361,11 @@ class TestMISOAPI(TestHelperMixin):
         assert df["Interval Start"].max() == end - pd.Timedelta(minutes=5)
 
     @pytest.mark.integration
-    def test_get_as_mcp_real_time_5_min_ex_post_prelim_date_range(self):
-        start = self._newest_preliminary_day()
+    def test_get_as_mcp_real_time_5_min_ex_post_prelim_date_range(
+        self,
+        newest_preliminary_day,
+    ):
+        start = newest_preliminary_day
         end = start + pd.Timedelta(minutes=10)
 
         with api_vcr.use_cassette(
@@ -351,8 +382,11 @@ class TestMISOAPI(TestHelperMixin):
         assert df["Interval Start"].max() == end - pd.Timedelta(minutes=5)
 
     @pytest.mark.integration
-    def test_get_as_mcp_real_time_hourly_ex_post_prelim_date_range(self):
-        start = self._newest_preliminary_day()
+    def test_get_as_mcp_real_time_hourly_ex_post_prelim_date_range(
+        self,
+        newest_preliminary_day,
+    ):
+        start = newest_preliminary_day
         end = start + pd.Timedelta(hours=1)
 
         with api_vcr.use_cassette(
@@ -461,8 +495,11 @@ class TestMISOAPI(TestHelperMixin):
         assert df["Interval Start"].max() == date + pd.Timedelta(hours=23, minutes=55)
 
     @pytest.mark.integration
-    def test_get_as_mcp_use_daily_requests_real_time_5_min_ex_post_prelim(self):
-        date = self._newest_preliminary_day()
+    def test_get_as_mcp_use_daily_requests_real_time_5_min_ex_post_prelim(
+        self,
+        newest_preliminary_day,
+    ):
+        date = newest_preliminary_day
 
         with api_vcr.use_cassette(
             f"test_get_as_mcp_use_daily_requests_real_time_5_min_ex_post_prelim_{date.date()}",
@@ -481,8 +518,11 @@ class TestMISOAPI(TestHelperMixin):
         assert df["Interval Start"].max() == date + pd.Timedelta(hours=23, minutes=55)
 
     @pytest.mark.integration
-    def test_get_as_mcp_use_daily_requests_real_time_hourly_ex_post_prelim(self):
-        date = self._newest_preliminary_day()
+    def test_get_as_mcp_use_daily_requests_real_time_hourly_ex_post_prelim(
+        self,
+        newest_preliminary_day,
+    ):
+        date = newest_preliminary_day
 
         with api_vcr.use_cassette(
             f"test_get_as_mcp_use_daily_requests_real_time_hourly_ex_post_prelim_{date.date()}",
