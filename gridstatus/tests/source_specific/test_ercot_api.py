@@ -226,6 +226,26 @@ class TestErcotAPI(TestHelperMixin):
             getattr(self.iso, method)("latest")
         assert download.call_args.kwargs["doc_ids"] == ["2"]
 
+    def test_get_historical_data_latest_only_unavailable_document(self):
+        # The archive lists the post at 15:12 but can't serve it
+        def newest_document(start, end):
+            return self.iso.get_historical_data(
+                endpoint="/np3-562-cd/ih_load_fcast_by_wzn",
+                start_date=pd.Timestamp(start, tz=self.iso.default_timezone),
+                end_date=pd.Timestamp(end, tz=self.iso.default_timezone),
+                add_post_datetime=True,
+                latest_only=True,
+            )
+
+        with api_vcr.use_cassette(
+            "test_get_historical_data_latest_only_unavailable_document.yaml",
+        ):
+            df = newest_document("2026-05-19 15:00", "2026-05-19 15:14")
+            with pytest.raises(NoDataFoundException):
+                newest_document("2026-05-19 15:10", "2026-05-19 15:14")
+
+        assert df["postDatetime"].str[:16].unique().tolist() == ["2026-05-19T15:07"]
+
     @pytest.mark.integration
     @api_vcr.use_cassette(
         "test_get_wind_actual_and_forecast_hourly_date_range.yaml",

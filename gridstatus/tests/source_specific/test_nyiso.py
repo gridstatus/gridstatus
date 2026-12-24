@@ -1,5 +1,4 @@
 import io
-from contextlib import nullcontext
 from pathlib import Path
 from typing import Literal
 from unittest.mock import Mock, patch
@@ -9,6 +8,7 @@ import numpy as np
 import pandas as pd
 import pytest
 import requests
+import time_machine
 from openpyxl import Workbook
 
 import gridstatus
@@ -349,9 +349,21 @@ class TestNYISO(BaseTestISO):
             f"test_get_lmp_today_{market}.yaml",
         ):
             if market == Markets.REAL_TIME_15_MIN:
-                # NYISO only has upcoming intervals, so past days have none
+                # NYISO only has upcoming intervals, so past days have none, and
+                # neither does today once its last interval has started
+                today = self.local_start_of_today()
                 df = self.iso.get_lmp("today", market=market)
-                self._check_lmp_columns(df, market)
+                assert set(self.lmp_cols).issubset(df.columns)
+                assert (df["Market"] == market.value).all()
+                assert (
+                    df["Interval Start"]
+                    .between(
+                        today,
+                        today + pd.DateOffset(days=1),
+                        inclusive="left",
+                    )
+                    .all()
+                )
             else:
                 super().test_get_lmp_today(market=market)
 
@@ -405,11 +417,87 @@ class TestNYISO(BaseTestISO):
         # Intervals are published up to 5 minutes before they end
         assert df["Interval End"].max() <= self.local_now() + pd.Timedelta(minutes=10)
 
-    def test_get_lmp_real_time_15_min_today(self):
-        with nyiso_vcr.use_cassette("test_get_lmp_real_time_15_min_today.yaml"):
-            df = self.iso.get_lmp("today", market=Markets.REAL_TIME_15_MIN)
+    def _get_upcoming_lmp_real_time_15_min(self, **kwargs):
+        """The intervals after midnight are in the next day's file, which has all of
+        the upcoming ones just before midnight."""
+        today = self.local_start_of_today()
+        return self.iso.get_lmp(
+            start=today,
+            end=today + pd.DateOffset(days=2),
+            market=Markets.REAL_TIME_15_MIN,
+            **kwargs,
+        )
+
+    def test_get_lmp_real_time_15_min_upcoming(self):
+        with nyiso_vcr.use_cassette("test_get_lmp_real_time_15_min_upcoming.yaml"):
+            df = self._get_upcoming_lmp_real_time_15_min()
 
         self._check_lmp_intervals(df, minutes=15)
+        # Real Time Commitment looks 2.5 hours ahead
+        newest = df["Interval End"].max()
+        assert newest > self.local_now() + pd.Timedelta(hours=1, minutes=30)
+        assert newest <= self.local_now() + pd.Timedelta(hours=3)
+
+    def test_get_lmp_real_time_15_min_latest_just_before_midnight(self, monkeypatch):
+        """At 23:58, today's file has no upcoming intervals left, and all of them are
+        in tomorrow's file."""
+        header = (
+            '"Time Stamp","Name","PTID","LBMP ($/MWHr)",'
+            '"Marginal Cost Losses ($/MWHr)","Marginal Cost Congestion ($/MWHr)"\n'
+        )
+
+        def rows(*interval_ends):
+            return "".join(
+                f'"{interval_end}","{name}",{ptid},{price},1.00,-2.00\n'
+                for interval_end in interval_ends
+                for name, ptid, price in [
+                    ("WEST", 61752, 31.0),
+                    ("CAPITL", 61757, 30.0),
+                ]
+            )
+
+        newest_5_min = rows("12/24/2026 00:00:00")
+        files = {
+            "current.csv": newest_5_min,
+            "realtime_zone-20261223.csv": rows("12/23/2026 23:55:00") + newest_5_min,
+            "realtime_zone-20261224.csv": rows(
+                "12/24/2026 00:15:00",
+                "12/24/2026 00:30:00",
+            ),
+        }
+
+        def get(url, *args, **kwargs):
+            response = requests.Response()
+            text = files.get(url.rsplit("/", 1)[-1])
+            response.status_code = 404 if text is None else 200
+            response._content = (header + text).encode() if text else b""
+            response.headers["Last-Modified"] = "Thu, 24 Dec 2026 04:56:50 GMT"
+            return response
+
+        monkeypatch.setattr(requests, "get", get)
+        monkeypatch.setattr(requests.Session, "get", lambda _, url, **__: get(url))
+
+        with time_machine.travel(
+            pd.Timestamp("2026-12-23 23:58", tz=self.iso.default_timezone),
+        ):
+            today = self.iso.get_lmp("today", market=Markets.REAL_TIME_15_MIN)
+            latest = self.iso.get_lmp("latest", market=Markets.REAL_TIME_15_MIN)
+
+            del files["realtime_zone-20261224.csv"]
+            with pytest.raises(NoDataFoundException):
+                self.iso.get_lmp("latest", market=Markets.REAL_TIME_15_MIN)
+
+        assert today.empty
+        assert latest["Location"].tolist() == ["CAPITL", "WEST"]
+        assert latest["LMP"].tolist() == [30.0, 31.0]
+        assert (
+            latest["Interval Start"]
+            == pd.Timestamp("2026-12-24 00:15", tz=self.iso.default_timezone)
+        ).all()
+        assert (
+            latest["Interval End"]
+            == pd.Timestamp("2026-12-24 00:30", tz=self.iso.default_timezone)
+        ).all()
 
     @pytest.mark.parametrize(
         "market, interval_duration_minutes",
@@ -451,7 +539,7 @@ class TestNYISO(BaseTestISO):
         with nyiso_vcr.use_cassette(
             "test_get_lmp_real_time_15_min_interval_boundaries.yaml",
         ):
-            df = self.iso.get_lmp("today", market=Markets.REAL_TIME_15_MIN)
+            df = self._get_upcoming_lmp_real_time_15_min()
 
             assert len(df) > 0
 
@@ -693,17 +781,17 @@ class TestNYISO(BaseTestISO):
             "test_get_lmp_location_type_generator_today.yaml",
         ):
             # NYISO only has upcoming 15 minute intervals, so past days have none
-            clock = (
-                nullcontext()
-                if market == Markets.REAL_TIME_15_MIN
-                else self.travel_to_yesterday(hours=12)
-            )
-            with clock:
-                df_gen = self.iso.get_lmp(
-                    date="today",
-                    market=market,
+            if market == Markets.REAL_TIME_15_MIN:
+                df_gen = self._get_upcoming_lmp_real_time_15_min(
                     location_type="generator",
                 )
+            else:
+                with self.travel_to_yesterday(hours=12):
+                    df_gen = self.iso.get_lmp(
+                        date="today",
+                        market=market,
+                        location_type="generator",
+                    )
             assert list(df_gen["Location Type"].unique()) == [
                 "Generator",
                 "Reference Bus",

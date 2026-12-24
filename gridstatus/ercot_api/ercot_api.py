@@ -55,6 +55,9 @@ READ_TIMEOUT_SECONDS = 15
 REQUEST_TIMEOUT = (CONNECT_TIMEOUT_SECONDS, READ_TIMEOUT_SECONDS)
 # ERCOT took 21 to 37 seconds to start sending a download of 582 documents
 BULK_DOWNLOAD_READ_TIMEOUT_SECONDS = 90
+# ERCOT can list a document a few minutes before its archive serves it, so "latest"
+# falls back to the documents before it
+LATEST_DOCUMENT_ATTEMPTS = 3
 
 # Number of historical links to fetch at once. The max is 1_000
 DEFAULT_HISTORICAL_SIZE = 1_000
@@ -2277,7 +2280,7 @@ class ErcotAPI:
                 serves per bulk download request, when lower than the batch size.
                 Defaults to None.
             latest_only [bool]: if True, will only download the most recently
-                posted document in the date range.
+                posted document in the date range that the archive can serve.
 
         Returns:
             [pandas.DataFrame]: a dataframe of historical data when read_as_csv is
@@ -2294,32 +2297,46 @@ class ErcotAPI:
             verbose,
             api=api,
         )
-        if latest_only:
-            links_and_post_datetimes = sorted(
-                links_and_post_datetimes,
-                key=lambda link_and_post_datetime: link_and_post_datetime[1],
-            )[-1:]
-        links = [link for link, _ in links_and_post_datetimes]
-        doc_ids = [link.split("=")[-1] for link in links]
-        posted_datetimes = [tup[1] for tup in links_and_post_datetimes]
-
         if not links_and_post_datetimes:
             raise NoDataFoundException(
                 f"No historical data links found for {endpoint} with",
                 f"time range {start_date} to {end_date}",
             )
 
-        if bulk_download:
-            logger.debug("Bulk downloading historical data")
-            files = self._bulk_download_documents(
-                doc_ids=doc_ids,
-                emil_id=emil_id,
-                api=api,
-                bulk_download_limit=bulk_download_limit,
+        if latest_only:
+            newest_first = sorted(
+                links_and_post_datetimes,
+                key=lambda link_and_post_datetime: link_and_post_datetime[1],
+                reverse=True,
             )
+            document_groups = [
+                [document] for document in newest_first[:LATEST_DOCUMENT_ATTEMPTS]
+            ]
         else:
-            logger.debug("Individually downloading historical data")
-            files = self._individually_download_documents(links=links, verbose=verbose)
+            document_groups = [links_and_post_datetimes]
+
+        for document_group in document_groups:
+            links = [link for link, _ in document_group]
+            doc_ids = [link.split("=")[-1] for link in links]
+            posted_datetimes = [posted for _, posted in document_group]
+
+            if bulk_download:
+                logger.debug("Bulk downloading historical data")
+                files = self._bulk_download_documents(
+                    doc_ids=doc_ids,
+                    emil_id=emil_id,
+                    api=api,
+                    bulk_download_limit=bulk_download_limit,
+                )
+            else:
+                logger.debug("Individually downloading historical data")
+                files = self._individually_download_documents(
+                    links=links,
+                    verbose=verbose,
+                )
+
+            if any(file_data is not None for file_data in files):
+                break
 
         if not read_as_csv:
             # Only return the bytes (not the filenames)
@@ -2344,6 +2361,12 @@ class ErcotAPI:
                 # Store filename for xhr detection (prefer filename from zip, fallback to link)
                 df["_source_filename"] = filename if filename else link
             dfs.append(df)
+
+        if not dfs:
+            raise NoDataFoundException(
+                f"The {emil_id} archive can't serve any document posted from "
+                f"{start_date} to {end_date}",
+            )
 
         return pd.concat(dfs)
 

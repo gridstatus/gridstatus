@@ -1132,8 +1132,14 @@ class NYISO(ISOBase):
             locations = "ALL"
 
         if date == "latest":
+            if market == Markets.REAL_TIME_15_MIN:
+                return self._get_latest_lmp_real_time_15_min(
+                    locations=locations,
+                    location_type=location_type,
+                    verbose=verbose,
+                )
             # The 5 minute data has a dedicated latest interval file
-            if market != Markets.REAL_TIME_5_MIN:
+            elif market != Markets.REAL_TIME_5_MIN:
                 return self._latest_lmp_from_today(
                     market=market,
                     locations=locations,
@@ -1161,6 +1167,32 @@ class NYISO(ISOBase):
             )
 
         return self._process_lmp_data(df, date, market, location_type, locations)
+
+    def _get_latest_lmp_real_time_15_min(
+        self,
+        locations: list | str,
+        location_type: NYISOLocationType,
+        verbose: bool = False,
+    ) -> pd.DataFrame:
+        # The 15 minute intervals are upcoming ones, and those after midnight are in
+        # the next day's file. Just before midnight, that file has all of them.
+        today = pd.Timestamp.now(tz=self.default_timezone).normalize()
+        df = self._get_lmp(
+            today,
+            end=today + pd.DateOffset(days=2),
+            market=Markets.REAL_TIME_15_MIN,
+            locations=locations,
+            location_type=location_type,
+            verbose=verbose,
+        )
+        if df.empty:
+            raise NoDataFoundException("No upcoming 15 minute intervals published")
+
+        return (
+            df[df["Interval Start"] == df["Interval Start"].max()]
+            .sort_values("Location")
+            .reset_index(drop=True)
+        )
 
     def _process_lmp_data(
         self,

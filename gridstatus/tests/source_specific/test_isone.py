@@ -145,9 +145,11 @@ class TestISONE(BaseTestISO):
         super().test_get_lmp_today(market=market)
 
     def test_get_lmp_real_time_5_min_today(self):
-        with self.travel_to_yesterday(hours=14):
+        # The rolling file still has yesterday's intervals after midnight, so go back
+        # a day further than that
+        midnight = self.local_start_of_today() - pd.DateOffset(days=2)
+        with time_machine.travel(midnight.replace(hour=14)):
             df = self.iso.get_lmp_real_time_5_min("today")
-            midnight = self.local_start_of_today()
 
         # Files cover four hours each, so at 14:00 three are out
         assert df["Interval Start"].min() == midnight
