@@ -934,6 +934,29 @@ class TestAESO(TestHelperMixin):
             self._check_daily_average_pool_price(df)
             assert len(df) > 0
 
+    def test_get_daily_average_pool_price_before_on_peak_hours(self, monkeypatch):
+        """AESO lists hours without a price until they are over, so there are no on-peak
+        prices before 8 AM."""
+        make_request = self.iso._make_request
+
+        def answer_as_at_3_am(endpoint):
+            answer = make_request(endpoint)
+            for hour in answer["return"]["Pool Price Report"][3:]:
+                hour.update(pool_price="", rolling_30day_avg="")
+            return answer
+
+        yesterday = self.local_start_of_today() - pd.DateOffset(days=1)
+        hourly = self.iso.get_pool_price(yesterday)
+        monkeypatch.setattr(self.iso, "_make_request", answer_as_at_3_am)
+        df = self.iso.get_daily_average_pool_price(yesterday)
+
+        self._check_daily_average_pool_price(df)
+        assert df["Interval Start"].tolist() == [yesterday]
+        average = round(hourly["Pool Price"].iloc[:3].mean(), 2)
+        assert df["Daily Average"].tolist() == [average]
+        assert df["Daily Off Peak Average"].tolist() == [average]
+        assert df["Daily On Peak Average"].isna().all()
+
     @pytest.mark.parametrize(
         "start_date,end_date,expected_days",
         [
@@ -990,7 +1013,21 @@ class TestAESO(TestHelperMixin):
                     },
                 },
             ),
-            ("get_daily_average_pool_price", {"return": {"Pool Price Report": []}}),
+            (
+                "get_daily_average_pool_price",
+                {
+                    "return": {
+                        "Pool Price Report": [
+                            {
+                                "begin_datetime_utc": "2026-12-24 06:00",
+                                "pool_price": "",
+                                "forecast_pool_price": "34.60",
+                                "rolling_30day_avg": "",
+                            },
+                        ],
+                    },
+                },
+            ),
             ("get_forecast_pool_price", {"return": {"Pool Price Report": []}}),
             ("get_system_marginal_price", {"responseCode": "200"}),
         ],

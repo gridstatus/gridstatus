@@ -565,6 +565,8 @@ class AESO:
             return self._get_latest_day(self.get_daily_average_pool_price)
 
         hourly_df = self._get_pool_price_data(date, end, actual_or_forecast="actual")
+        if hourly_df.empty:
+            raise NoDataFoundException(f"No pool prices published yet for {date}")
         hourly_df["Is On Peak"] = hourly_df["Interval End"].dt.hour.isin(range(8, 24))
         hourly_df["Pool Price"] = pd.to_numeric(
             hourly_df["Pool Price"],
@@ -603,15 +605,12 @@ class AESO:
             day_date = day_row["Interval Start"]
             day_hourly = hourly_df[hourly_df["Interval Start"].dt.date == day_date]
 
+            # The mean of no prices is NaN, as for today's on-peak hours before 8 AM
             on_peak_prices = day_hourly[day_hourly["Is On Peak"]]["Pool Price"]
-            daily_on_peak_avg = (
-                on_peak_prices.mean() if not on_peak_prices.empty else None
-            )
+            daily_on_peak_avg = on_peak_prices.mean()
 
             off_peak_prices = day_hourly[~day_hourly["Is On Peak"]]["Pool Price"]
-            daily_off_peak_avg = (
-                off_peak_prices.mean() if not off_peak_prices.empty else None
-            )
+            daily_off_peak_avg = off_peak_prices.mean()
 
             daily_averages.append(
                 {

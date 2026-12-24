@@ -3415,18 +3415,26 @@ class TestSPP(BaseTestISO):
         "method",
         ["get_interchange_real_time", "get_west_interchange_real_time"],
     )
-    def test_interchange_latest_retries_incomplete_download(self, method):
-        """SPP sometimes sends fewer bytes than its Content-Length header states."""
+    @pytest.mark.parametrize("length_header_matches", [True, False])
+    def test_interchange_latest_retries_incomplete_download(
+        self,
+        method,
+        length_header_matches,
+    ):
+        """SPP sometimes sends part of the file, with a Content-Length header that states
+        the length of either that part or the whole file."""
         body = self._fake_tie_flow_csv("GMTTime").to_csv(index=False).encode()
         requested_paths = []
 
         class IncompleteFirstResponse(BaseHTTPRequestHandler):
             def do_GET(self):
                 requested_paths.append(self.path)
+                sent = body[:-20] if len(requested_paths) == 1 else body
+                stated = sent if length_header_matches else body
                 self.send_response(200)
-                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Content-Length", str(len(stated)))
                 self.end_headers()
-                self.wfile.write(body[:-20] if len(requested_paths) == 1 else body)
+                self.wfile.write(sent)
 
         server = HTTPServer(("127.0.0.1", 0), IncompleteFirstResponse)
         threading.Thread(target=server.serve_forever, daemon=True).start()

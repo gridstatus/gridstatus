@@ -40,6 +40,7 @@
 #### AESO
 * Transmission outage reports can be read back to the earliest one. The search stopped after 100 publications, about a year.
 * `"latest"` load and prices return the previous day until AESO publishes the new one, and price methods raise `NoDataFoundException` instead of `KeyError` when there is no data.
+* `get_daily_average_pool_price` returns `Daily On Peak Average` as a number (`NaN`) for today before 8 AM, when no on-peak hour is over. The whole column held `None` objects.
 
 #### CAISO
 * `get_curtailment`, `get_caiso_renewables_report` and the nine daily energy storage methods (`get_storage_awards_fmm`, `get_storage_awards_ifm`, `get_storage_awards_rtd`, `get_storage_energy_awards_ruc`, `get_storage_energy_bids_fmm`, `get_storage_energy_bids_ifm`, `get_storage_soc_fmm`, `get_storage_soc_hourly`, `get_storage_soc_rtd`) place values on the right hour on DST change days. CAISO's daily reports always hold a 24-hour wall clock (288 five-minute values), but the values were laid out as consecutive intervals from midnight. On a DST end day every value after 1 AM was stamped one hour early and the last hour of the day was missing; on a DST start day every value after 2 AM was stamped one hour late and the last hour spilled into the next day. The report's single 1 AM hour on a DST end day is placed in the first (daylight time) hour, and the 2 AM slots of a DST start day, which CAISO leaves empty, are dropped.
@@ -135,7 +136,7 @@
 * `get_interchange_real_time` returns historical data again. The cutoff for SPP's March 2026 file rename (`TieFlows_SPP_` prefix) was a timezone-naive timestamp compared with the timezone-aware start date, so every date more than two days old, such as `get_interchange_real_time("2025-01-01")`, raised `TypeError: Cannot compare tz-naive and tz-aware timestamps`, and date ranges raised `ValueError: No objects to concatenate`. The cutoff is now in Central time, and the start of a date range goes through the same date handling as a single date.
 * `get_west_interchange_real_time` reads SWPW historical files from April 2026 on. Since `TieFlows_SWPW_Apr2026.csv`, SPP names the time column `#GMTTIME` instead of `GMTTIME`, so `get_west_interchange_real_time("2026-04-01")` raised `KeyError: 'GMTTime'` and a March to May 2026 range returned only March. A leading `#` is now stripped from column names in both interchange methods.
 * `get_market_clearing_real_time("latest")` looks back up to three days for the newest published file.
-* `get_interchange_real_time` and `get_west_interchange_real_time` retry a download that SPP interrupts while it rewrites the file.
+* `get_interchange_real_time` and `get_west_interchange_real_time` retry a download that SPP interrupts, or cuts off in the middle of a line, while it rewrites the file.
 
 #### All ISOs
 * `viz.load_over_time` works with load data that has `Interval Start` and `Interval End` columns instead of raising `ValueError`.

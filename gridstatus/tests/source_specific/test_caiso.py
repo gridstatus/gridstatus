@@ -784,6 +784,7 @@ class TestCAISO(BaseTestISO):
             "test_get_seven_day_resource_adequacy_outlook_latest.yaml",
             match_on=["method", "scheme", "host", "port", "path"],
         ):
+            start_of_today = self.local_start_of_today()
             latest_df = self.iso.get_seven_day_resource_adequacy_outlook("latest")
             today_df = self.iso.get_seven_day_resource_adequacy_outlook("today")
         assert latest_df.equals(today_df)
@@ -791,7 +792,7 @@ class TestCAISO(BaseTestISO):
             latest_df.columns.tolist()
             == self._seven_day_resource_adequacy_outlook_columns()
         )
-        assert (latest_df["Publish Time"] == self.local_start_of_today()).all()
+        assert (latest_df["Publish Time"] == start_of_today).all()
 
     """get_solar_and_wind_forecast_dam"""
 
@@ -870,13 +871,12 @@ class TestCAISO(BaseTestISO):
         with caiso_vcr.use_cassette(
             "test_get_renewables_forecast_dam_latest.yaml",
         ):
+            start_of_today = self.local_start_of_today()
             df = self.iso.get_renewables_forecast_dam("latest")
             self._check_solar_and_wind_forecast(df, 1)
 
-            assert df["Interval Start"].min() == self.local_start_of_today()
-            assert df[
-                "Interval End"
-            ].max() == self.local_start_of_today() + pd.DateOffset(days=1)
+            assert df["Interval Start"].min() == start_of_today
+            assert df["Interval End"].max() == start_of_today + pd.DateOffset(days=1)
 
     @pytest.mark.parametrize("start, end", [(HISTORICAL_START, HISTORICAL_TWO_DAY_END)])
     def test_get_renewables_forecast_dam_historical_range(self, start, end):
@@ -913,13 +913,12 @@ class TestCAISO(BaseTestISO):
         with caiso_vcr.use_cassette(
             "test_get_edam_wind_solar_forecast_today.yaml",
         ):
+            start_of_today = self.local_start_of_today()
             df = self.iso.get_edam_wind_solar_forecast("today")
         self._check_edam_wind_solar_forecast(df)
 
-        assert df["Interval Start"].min() == self.local_start_of_today()
-        assert df["Interval End"].max() == self.local_start_of_today() + pd.DateOffset(
-            days=1,
-        )
+        assert df["Interval Start"].min() == start_of_today
+        assert df["Interval End"].max() == start_of_today + pd.DateOffset(days=1)
 
     def test_get_renewables_forecast_hasp_latest(self):
         with caiso_vcr.use_cassette(
@@ -1003,6 +1002,7 @@ class TestCAISO(BaseTestISO):
         with caiso_vcr.use_cassette(
             "test_get_renewables_forecast_rtd_latest.yaml",
         ):
+            start_of_today = self.local_start_of_today()
             df = self.iso.get_renewables_forecast_rtd("latest")
             assert df.shape[0] > 0
             assert df.columns.tolist() == [
@@ -1013,7 +1013,7 @@ class TestCAISO(BaseTestISO):
                 "Solar",
                 "Wind",
             ]
-            assert df["Interval Start"].min() >= self.local_start_of_today()
+            assert df["Interval Start"].min() >= start_of_today
 
     @pytest.mark.parametrize(
         "date, end",
@@ -1048,6 +1048,7 @@ class TestCAISO(BaseTestISO):
         with caiso_vcr.use_cassette(
             "test_get_renewables_forecast_rtpd_latest.yaml",
         ):
+            start_of_today = self.local_start_of_today()
             df = self.iso.get_renewables_forecast_rtpd("latest")
             assert df.shape[0] > 0
             assert df.columns.tolist() == [
@@ -1058,7 +1059,7 @@ class TestCAISO(BaseTestISO):
                 "Solar",
                 "Wind",
             ]
-            assert df["Interval Start"].min() >= self.local_start_of_today()
+            assert df["Interval Start"].min() >= start_of_today
 
     @pytest.mark.parametrize(
         "date, end",
@@ -2068,6 +2069,7 @@ class TestCAISO(BaseTestISO):
         with caiso_vcr.use_cassette(
             "test_get_nomogram_branch_shadow_prices_day_ahead_hourly_latest.yaml",
         ):
+            start_of_today = self.local_start_of_today()
             df = self.iso.get_nomogram_branch_shadow_prices_day_ahead_hourly("latest")
             assert df.shape[0] > 0
             assert df.columns.tolist() == [
@@ -2081,7 +2083,7 @@ class TestCAISO(BaseTestISO):
                 "Groups",
             ]
             assert df["Groups"].apply(type).eq(list).all()
-            assert df["Interval Start"].min() >= self.local_start_of_today()
+            assert df["Interval Start"].min() >= start_of_today
 
     @pytest.mark.parametrize(
         "method",

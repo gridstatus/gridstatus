@@ -1,3 +1,4 @@
+import time
 import urllib
 from collections.abc import Callable
 from enum import StrEnum
@@ -2863,9 +2864,14 @@ class SPP(ISOBase):
             logger.info(f"Downloading {url}")
             try:
                 response = requests.get(url, timeout=5)
+                if response.ok and not response.content.endswith(b"\n"):
+                    raise requests.exceptions.ChunkedEncodingError(
+                        "The file is cut off in the middle of a line",
+                    )
                 break
             # SPP rewrites its files for about 25 seconds of each minute. A request made
-            # then can get part of the file and a connection held open for a minute.
+            # then can get part of the file, with or without a connection held open for a
+            # minute.
             except (
                 requests.exceptions.ChunkedEncodingError,
                 requests.exceptions.ConnectionError,
@@ -2874,6 +2880,7 @@ class SPP(ISOBase):
                 if attempt == max_attempts:
                     raise
                 logger.warning(f"Incomplete download of {url}, retrying: {error}")
+                time.sleep(1)
         response.raise_for_status()
         return pd.read_csv(BytesIO(response.content))
 
