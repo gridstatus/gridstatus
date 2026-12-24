@@ -39,12 +39,15 @@ class TestISONE(BaseTestISO):
         return self.local_start_of_today() + pd.DateOffset(days=2)
 
     def _check_latest_after_next_midnight(self, method, time_column):
-        """The newest data stays the latest until ISO-NE publishes the next day."""
+        """The newest data stays the latest until ISO-NE publishes the next day. Some of
+        ISO-NE's servers are a few minutes behind the others, so the second answer can be
+        slightly older than the first."""
         newest = method("latest")[time_column].max()
         next_midnight = newest.normalize() + pd.DateOffset(days=1)
         with time_machine.travel(next_midnight + pd.Timedelta(seconds=30)):
             df = method("latest")
-        assert newest <= df[time_column].max() < next_midnight
+        oldest_expected = newest - pd.Timedelta(minutes=15)
+        assert oldest_expected <= df[time_column].max() < next_midnight
 
     """get_fuel_mix"""
 
