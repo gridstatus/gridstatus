@@ -17,6 +17,7 @@ import pandas as pd
 import requests
 
 from gridstatus import utils
+from gridstatus.base import LATEST_NOT_SUPPORTED, NotSupported
 from gridstatus.caiso.caiso_utils import wall_clock_interval_starts
 from gridstatus.gs_logging import logger
 
@@ -33,6 +34,8 @@ def load_daily_energy_storage_report(
     tz: str,
     verbose: bool = False,
 ) -> tuple[str, pd.Timestamp]:
+    if date == "latest":
+        raise NotSupported(LATEST_NOT_SUPPORTED)
     html = _fetch_daily_energy_storage_html(date, tz, verbose)
     report_start = _report_day_start(date, tz)
     return html, report_start

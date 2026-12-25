@@ -4,9 +4,9 @@ import re
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from enum import Enum
-from io import BytesIO, StringIO
+from io import BytesIO
 from typing import Literal
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 from urllib.request import urlopen
 from warnings import warn
 from xml.etree import ElementTree
@@ -20,7 +20,12 @@ from bs4 import BeautifulSoup
 from lxml import etree as lxml_etree
 
 from gridstatus import utils
-from gridstatus.base import ISOBase, NoDataFoundException, NotSupported
+from gridstatus.base import (
+    LATEST_NOT_SUPPORTED,
+    ISOBase,
+    NoDataFoundException,
+    NotSupported,
+)
 from gridstatus.decorators import support_date_range
 from gridstatus.gs_logging import logger
 from gridstatus.ieso_constants import (
@@ -42,6 +47,7 @@ from gridstatus.public_certificates import ca_bundle
 # Longest wait to connect, and between bytes of a response. Without a limit, a
 # connection the server stops answering holds its thread forever.
 REQUEST_TIMEOUT_SECONDS = 30
+MAXIMUM_REQUEST_ATTEMPTS = 3
 
 # Date when IESO switched to new market and retired several datasets
 RETIRED_DATE = datetime.date(2025, 5, 1)
@@ -254,7 +260,7 @@ class IESO(ISOBase):
         Args:
             date (datetime.date | datetime.datetime | str): The date to get the load for
                 Can be a `datetime.date` or `datetime.datetime` object, or a string
-                with the values "today" or "latest". If `end` is None, returns
+                with the value "today". If `end` is None, returns
                 only data for this date.
             end (datetime.date | datetime.datetime, optional): End date. Defaults None
                 If provided, returns data from `date` to `end` date. The `end` can be a
@@ -264,6 +270,9 @@ class IESO(ISOBase):
         Returns:
             pd.DataFrame: fuel mix
         """
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         # Required because this method is not decorated with support_date_range
         if isinstance(date, tuple):
             date, end = date
@@ -271,16 +280,15 @@ class IESO(ISOBase):
         # Boolean for whether to use the historical fuel mix data
         use_historical = False
 
-        if date != "latest":
-            today = utils._handle_date("today", tz=self.default_timezone)
-            date = utils._handle_date(date, tz=self.default_timezone)
+        today = utils._handle_date("today", tz=self.default_timezone)
+        date = utils._handle_date(date, tz=self.default_timezone)
 
-            if date.date() < today.date() - pd.Timedelta(
-                days=MAXIMUM_DAYS_IN_PAST_FOR_COMPLETE_GENERATOR_REPORT,
-            ):
-                use_historical = True
-            elif date.date() > today.date():
-                raise NotSupported("Fuel mix data is not available for future dates.")
+        if date.date() < today.date() - pd.Timedelta(
+            days=MAXIMUM_DAYS_IN_PAST_FOR_COMPLETE_GENERATOR_REPORT,
+        ):
+            use_historical = True
+        elif date.date() > today.date():
+            raise NotSupported("Fuel mix data is not available for future dates.")
 
         if use_historical:
             data = self._retrieve_historical_fuel_mix(date, end, verbose)
@@ -329,9 +337,6 @@ class IESO(ISOBase):
                 (data["Interval Start"] >= date) & (data["Interval Start"] <= end)
             ].reset_index(drop=True)
 
-        elif date == "latest":
-            return data
-
         return data[data["Interval Start"] >= date].reset_index(drop=True)
 
     def get_generator_report_hourly(
@@ -348,7 +353,7 @@ class IESO(ISOBase):
         Args:
             date (datetime.date | datetime.datetime | str): The date to get the load for
                 Can be a `datetime.date` or `datetime.datetime` object, or a string
-                with the values "today" or "latest". If `end` is None, returns
+                with the value "today". If `end` is None, returns
                 only data for this date.
             end (datetime.date | datetime.datetime, optional): End date. Defaults None
                 If provided, returns data from `date` to `end` date. The `end` can be a
@@ -358,27 +363,29 @@ class IESO(ISOBase):
         Returns:
             pd.DataFrame: generator output and capability/available capacity
         """
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         # Required because this method is not decorated with support_date_range
         if isinstance(date, tuple):
             date, end = date
 
-        if date != "latest":
-            today = utils._handle_date("today", tz=self.default_timezone)
-            date = utils._handle_date(date, tz=self.default_timezone)
+        today = utils._handle_date("today", tz=self.default_timezone)
+        date = utils._handle_date(date, tz=self.default_timezone)
 
-            if date.date() < today.date() - pd.Timedelta(
-                days=MAXIMUM_DAYS_IN_PAST_FOR_COMPLETE_GENERATOR_REPORT,
-            ):
-                raise NotSupported(
-                    f"Generator output and capability data is not available for dates "
-                    f"more than {MAXIMUM_DAYS_IN_PAST_FOR_COMPLETE_GENERATOR_REPORT} "
-                    "days in the past.",
-                )
-            elif date.date() > today.date():
-                raise NotSupported(
-                    "Generator output and capability data is not available for future "
-                    "dates.",
-                )
+        if date.date() < today.date() - pd.Timedelta(
+            days=MAXIMUM_DAYS_IN_PAST_FOR_COMPLETE_GENERATOR_REPORT,
+        ):
+            raise NotSupported(
+                f"Generator output and capability data is not available for dates "
+                f"more than {MAXIMUM_DAYS_IN_PAST_FOR_COMPLETE_GENERATOR_REPORT} "
+                "days in the past.",
+            )
+        elif date.date() > today.date():
+            raise NotSupported(
+                "Generator output and capability data is not available for future "
+                "dates.",
+            )
 
         data = self._retrieve_fuel_mix(date, end, verbose)
 
@@ -402,9 +409,6 @@ class IESO(ISOBase):
             return data[
                 (data["Interval Start"] >= date) & (data["Interval Start"] <= end)
             ].reset_index(drop=True)
-
-        if date == "latest":
-            return data.reset_index(drop=True)
 
         return data[data["Interval Start"] >= date].reset_index(drop=True)
 
@@ -433,7 +437,7 @@ class IESO(ISOBase):
         """
         url = FUEL_MIX_TEMPLATE_URL.replace(
             "_YYYYMMDD",
-            date.strftime("_%Y%m%d") if date != "latest" else "",
+            date.strftime("_%Y%m%d"),
         )
 
         r = self._request(url, verbose)
@@ -773,10 +777,10 @@ class IESO(ISOBase):
         end: datetime.date | datetime.datetime | None = None,
         verbose: bool = False,
     ) -> pd.DataFrame:
-        retired_data_warning()
-
         if date == "latest":
-            return self.get_hoep_real_time_hourly("today", verbose=verbose)
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
+        retired_data_warning()
 
         if utils.is_today(date, tz=self.default_timezone):
             # This file always contains the most recent file for today
@@ -849,7 +853,7 @@ class IESO(ISOBase):
     def _request(self, url: str, verbose: bool = False):
         logger.info(f"Fetching URL: {url}")
 
-        max_retries = 3
+        max_retries = MAXIMUM_REQUEST_ATTEMPTS
         retry_num = 0
         sleep = 5
 
@@ -861,11 +865,21 @@ class IESO(ISOBase):
             tls_verify = True
 
         while retry_num < max_retries:
-            r = requests.get(
-                url,
-                verify=tls_verify,
-                timeout=REQUEST_TIMEOUT_SECONDS,
-            )
+            try:
+                r = requests.get(
+                    url,
+                    verify=tls_verify,
+                    timeout=REQUEST_TIMEOUT_SECONDS,
+                )
+            except requests.Timeout:
+                raise
+            except requests.ConnectionError as error:
+                retry_num += 1
+                if retry_num == max_retries:
+                    raise
+                logger.info(f"Request failed. Error: {error}. Retrying {retry_num}...")
+                time.sleep(retry_num)
+                continue
 
             if r.ok:
                 break
@@ -891,13 +905,24 @@ class IESO(ISOBase):
         return r
 
     def _read_csv(self, url: str, **read_csv_kwargs) -> pd.DataFrame:
-        """Read a CSV report, giving up when the server stops responding.
+        """Read a CSV report, giving up when the server stops responding and trying
+        again when it drops the connection.
 
         ``pd.read_csv(url)`` opens the URL with no timeout. This raises the same
         ``urllib.error.HTTPError`` for a missing file.
         """
-        with urlopen(url, timeout=REQUEST_TIMEOUT_SECONDS) as response:
-            content = response.read()
+        for attempt in range(1, MAXIMUM_REQUEST_ATTEMPTS + 1):
+            try:
+                with urlopen(url, timeout=REQUEST_TIMEOUT_SECONDS) as response:
+                    content = response.read()
+                break
+            except (ConnectionError, URLError) as error:
+                # A connection dropped while it opens is the reason of a URLError
+                dropped = isinstance(getattr(error, "reason", error), ConnectionError)
+                if not dropped or attempt == MAXIMUM_REQUEST_ATTEMPTS:
+                    raise
+                logger.info(f"Request failed. Error: {error}. Retrying {attempt}...")
+                time.sleep(attempt)
         return pd.read_csv(BytesIO(content), **read_csv_kwargs)
 
     @support_date_range(frequency="DAY_START")
@@ -1590,10 +1615,7 @@ class IESO(ISOBase):
                 - Minimum Generation Status: The minimum generation status
         """
         if date == "latest":
-            yesterday = pd.Timestamp.now(
-                tz=self.default_timezone,
-            ).normalize() - pd.Timedelta(days=1)
-            return self.get_forecast_surplus_baseload_generation(yesterday)
+            raise NotSupported(LATEST_NOT_SUPPORTED)
 
         if isinstance(date, tuple):
             publish_date_str = pd.Timestamp(date[0]).strftime("%Y%m%d")
@@ -1605,6 +1627,9 @@ class IESO(ISOBase):
         )
         url = f"https://www.ieso.ca/-/media/Files/IESO/uploaded/sbg/PUB_SurplusBaseloadGen_{publish_date_str}_v1"
         r = self._request(url)
+        # www.ieso.ca redirects a missing file to an error page with status 200
+        if r.url.endswith("/Error-404"):
+            raise NoDataFoundException(f"File not found at {url}")
         json_data = xmltodict.parse(r.text)
 
         publish_time = pd.Timestamp(
@@ -1694,21 +1719,15 @@ class IESO(ISOBase):
         Returns:
             DataFrame with hourly intertie schedule flow data.
         """
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         if last_modified:
             last_modified = utils._handle_date(last_modified, tz=self.default_timezone)
 
         today = utils._handle_date("today", tz=self.default_timezone)
 
-        if date == "latest":
-            target_year = today.year
-            return self._get_intertie_schedule_flow_data(
-                target_year,
-                vintage=vintage,
-                last_modified=last_modified,
-                verbose=verbose,
-            )
-
-        if isinstance(date, str) and date not in ["today", "latest"]:
+        if isinstance(date, str) and date != "today":
             date = utils._handle_date(date, tz=self.default_timezone)
         elif date == "today":
             date = today
@@ -1938,6 +1957,9 @@ class IESO(ISOBase):
         end: pd.Timestamp | None = None,
         verbose: bool = False,
     ) -> pd.DataFrame:
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         return self._get_and_parse_intertie_schedule_flow(
             date,
             return_five_minute_data=False,
@@ -1951,6 +1973,9 @@ class IESO(ISOBase):
         end: pd.Timestamp | None = None,
         verbose: bool = False,
     ) -> pd.DataFrame:
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         return self._get_and_parse_intertie_schedule_flow(
             date,
             return_five_minute_data=True,
@@ -1966,10 +1991,7 @@ class IESO(ISOBase):
         directory_path = "IntertieScheduleFlow"
         file_directory = f"{PUBLIC_REPORTS_URL_PREFIX}/{directory_path}"
 
-        if date == "latest":
-            url = f"{file_directory}/PUB_{directory_path}.xml"
-        else:
-            url = f"{file_directory}/PUB_{directory_path}_{date.strftime('%Y%m%d')}.xml"
+        url = f"{file_directory}/PUB_{directory_path}_{date.strftime('%Y%m%d')}.xml"
 
         xml_content = self._request(url, verbose=verbose).text
 
@@ -2293,7 +2315,7 @@ class IESO(ISOBase):
         for each of Ontario's intertie zones.
 
         Args:
-            date: Date or date range to get data for, or "latest"
+            date: Date or date range to get data for
             end: End date for date range (optional)
             verbose: Whether to print verbose output
 
@@ -2301,16 +2323,16 @@ class IESO(ISOBase):
             DataFrame with columns for interval start/end and import/export
             limits for each intertie zone
         """
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         directory_path = "RealtimeIntertieSchedLimits"
         file_directory = f"{PUBLIC_REPORTS_URL_PREFIX}/{directory_path}"
 
-        if date == "latest":
-            url = f"{file_directory}/PUB_{directory_path}.xml"
-        else:
-            hour = date.hour
-            # Hour numbers are 1-24, so we need to add 1
-            file_hour = f"{hour + 1}".zfill(2)
-            url = f"{file_directory}/PUB_{directory_path}_{date.strftime('%Y%m%d')}{file_hour}.xml"
+        hour = date.hour
+        # Hour numbers are 1-24, so we need to add 1
+        file_hour = f"{hour + 1}".zfill(2)
+        url = f"{file_directory}/PUB_{directory_path}_{date.strftime('%Y%m%d')}{file_hour}.xml"
 
         xml_content = self._request(url, verbose=verbose).text
 
@@ -2336,7 +2358,7 @@ class IESO(ISOBase):
         of Ontario's intertie zones used in the day-ahead market.
 
         Args:
-            date: Date or date range to get data for, or "latest"
+            date: Date or date range to get data for
             end: End date for date range (optional)
             verbose: Whether to print verbose output
 
@@ -2344,13 +2366,13 @@ class IESO(ISOBase):
             DataFrame with columns for interval start/end and import/export
             limits for each intertie zone
         """
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         directory_path = "DAIntertieSchedLimits2"
         file_directory = f"{PUBLIC_REPORTS_URL_PREFIX}/{directory_path}"
 
-        if date == "latest":
-            url = f"{file_directory}/PUB_{directory_path}.xml"
-        else:
-            url = f"{file_directory}/PUB_{directory_path}_{date.strftime('%Y%m%d')}.xml"
+        url = f"{file_directory}/PUB_{directory_path}_{date.strftime('%Y%m%d')}.xml"
 
         xml_content = self._request(url, verbose=verbose).text
 
@@ -2370,18 +2392,17 @@ class IESO(ISOBase):
         end: pd.Timestamp | None = None,
         verbose: bool = False,
     ):
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         directory_path = "RealtimeEnergyLMP"
         file_directory = f"{PUBLIC_REPORTS_URL_PREFIX}/{directory_path}"
 
-        if date == "latest":
-            url = f"{file_directory}/PUB_{directory_path}.csv"
-            date = pd.Timestamp.now(tz=self.default_timezone)
-        else:
-            hour = date.hour
-            # Hour numbers are 1-24, so we need to add 1
-            file_hour = f"{hour + 1}".zfill(2)
+        hour = date.hour
+        # Hour numbers are 1-24, so we need to add 1
+        file_hour = f"{hour + 1}".zfill(2)
 
-            url = f"{file_directory}/PUB_{directory_path}_{date.strftime('%Y%m%d')}{file_hour}.csv"
+        url = f"{file_directory}/PUB_{directory_path}_{date.strftime('%Y%m%d')}{file_hour}.csv"
 
         return self._get_lmp_csv_data(
             url,
@@ -2404,14 +2425,13 @@ class IESO(ISOBase):
         Returns:
             DataFrame with LMP data.
         """
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         directory_path = "DAHourlyEnergyLMP"
         file_directory = f"{PUBLIC_REPORTS_URL_PREFIX}/{directory_path}"
 
-        if date == "latest":
-            url = f"{file_directory}/PUB_{directory_path}.csv"
-            date = pd.Timestamp.now(tz=self.default_timezone)
-        else:
-            url = f"{file_directory}/PUB_{directory_path}_{date.strftime('%Y%m%d')}.csv"
+        url = f"{file_directory}/PUB_{directory_path}_{date.strftime('%Y%m%d')}.csv"
 
         return self._get_lmp_csv_data(
             url,
@@ -2426,25 +2446,24 @@ class IESO(ISOBase):
         end: pd.Timestamp | None = None,
         verbose: bool = False,
     ) -> pd.DataFrame:
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         directory_path = "PredispHourlyEnergyLMP"
         file_directory = f"{PUBLIC_REPORTS_URL_PREFIX}/{directory_path}"
 
-        if date == "latest":
-            urls = [f"{file_directory}/PUB_{directory_path}.csv"]
-            date = pd.Timestamp.now(tz=self.default_timezone)
-        else:
-            files_and_times = self._get_directory_files_and_timestamps(
-                file_directory,
-                file_name_prefix=f"PUB_{directory_path}",
-            )
+        files_and_times = self._get_directory_files_and_timestamps(
+            file_directory,
+            file_name_prefix=f"PUB_{directory_path}",
+        )
 
-            end = end or (date + pd.Timedelta(hours=1))
+        end = end or (date + pd.Timedelta(hours=1))
 
-            urls = [
-                f"{file_directory}/{file}"
-                for file, file_time in files_and_times
-                if date <= file_time < end
-            ]
+        urls = [
+            f"{file_directory}/{file}"
+            for file, file_time in files_and_times
+            if date <= file_time < end
+        ]
 
         if not urls:
             raise NoDataFoundException(
@@ -2579,17 +2598,17 @@ class IESO(ISOBase):
         end: pd.Timestamp | None = None,
         verbose: bool = False,
     ):
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         directory_path = "RealtimeZonalEnergyPrices"
         file_directory = f"{PUBLIC_REPORTS_URL_PREFIX}/{directory_path}"
 
-        if date == "latest":
-            url = f"{file_directory}/PUB_{directory_path}.xml"
-        else:
-            hour = date.hour
-            # Hour numbers are 1-24, so we need to add 1
-            file_hour = f"{hour + 1}".zfill(2)
+        hour = date.hour
+        # Hour numbers are 1-24, so we need to add 1
+        file_hour = f"{hour + 1}".zfill(2)
 
-            url = f"{file_directory}/PUB_{directory_path}_{date.strftime('%Y%m%d')}{file_hour}.xml"
+        url = f"{file_directory}/PUB_{directory_path}_{date.strftime('%Y%m%d')}{file_hour}.xml"
 
         xml_content = self._request(url, verbose).text
 
@@ -2673,13 +2692,13 @@ class IESO(ISOBase):
         Returns:
             DataFrame with LMP data.
         """
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         directory_path = "DAHourlyZonal"
         file_directory = f"{PUBLIC_REPORTS_URL_PREFIX}/{directory_path}"
 
-        if date == "latest":
-            url = f"{file_directory}/PUB_{directory_path}.xml"
-        else:
-            url = f"{file_directory}/PUB_{directory_path}_{date.strftime('%Y%m%d')}.xml"
+        url = f"{file_directory}/PUB_{directory_path}_{date.strftime('%Y%m%d')}.xml"
 
         return self._parse_lmp_hourly_virtual_zonal(
             url,
@@ -2693,24 +2712,24 @@ class IESO(ISOBase):
         end: pd.Timestamp | None = None,
         verbose: bool = False,
     ):
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         directory_path = "PredispHourlyZonal"
         file_directory = f"{PUBLIC_REPORTS_URL_PREFIX}/{directory_path}"
 
-        if date == "latest":
-            urls = [f"{file_directory}/PUB_{directory_path}.xml"]
-        else:
-            end = end or (date + pd.Timedelta(hours=1))
+        end = end or (date + pd.Timedelta(hours=1))
 
-            files_and_timestamps = self._get_directory_files_and_timestamps(
-                file_directory,
-                file_name_prefix=f"PUB_{directory_path}",
-            )
+        files_and_timestamps = self._get_directory_files_and_timestamps(
+            file_directory,
+            file_name_prefix=f"PUB_{directory_path}",
+        )
 
-            urls = [
-                f"{file_directory}/{file}"
-                for file, file_time in files_and_timestamps
-                if date <= file_time < end
-            ]
+        urls = [
+            f"{file_directory}/{file}"
+            for file, file_time in files_and_timestamps
+            if date <= file_time < end
+        ]
 
         if not urls:
             raise NoDataFoundException(
@@ -2837,17 +2856,17 @@ class IESO(ISOBase):
         end: pd.Timestamp | None = None,
         verbose: bool = False,
     ):
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         directory_path = "RealTimeIntertieLMP"
         file_directory = f"{PUBLIC_REPORTS_URL_PREFIX}/{directory_path}"
 
-        if date == "latest":
-            url = f"{file_directory}/PUB_{directory_path}.xml"
-        else:
-            hour = date.hour
-            # Hour numbers are 1-24, so we need to add 1
-            file_hour = f"{hour + 1}".zfill(2)
+        hour = date.hour
+        # Hour numbers are 1-24, so we need to add 1
+        file_hour = f"{hour + 1}".zfill(2)
 
-            url = f"{file_directory}/PUB_{directory_path}_{date.strftime('%Y%m%d')}{file_hour}.xml"
+        url = f"{file_directory}/PUB_{directory_path}_{date.strftime('%Y%m%d')}{file_hour}.xml"
 
         xml_content = self._request(url, verbose).text
 
@@ -2961,13 +2980,13 @@ class IESO(ISOBase):
         end: pd.Timestamp | None = None,
         verbose: bool = False,
     ) -> pd.DataFrame:
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         directory_path = "DAHourlyIntertieLMP"
         file_directory = f"{PUBLIC_REPORTS_URL_PREFIX}/{directory_path}"
 
-        if date == "latest":
-            url = f"{file_directory}/PUB_{directory_path}.xml"
-        else:
-            url = f"{file_directory}/PUB_{directory_path}_{date.strftime('%Y%m%d')}.xml"
+        url = f"{file_directory}/PUB_{directory_path}_{date.strftime('%Y%m%d')}.xml"
 
         return self._parse_lmp_hourly_intertie(url, verbose=verbose)
 
@@ -2978,25 +2997,25 @@ class IESO(ISOBase):
         end: pd.Timestamp | None = None,
         verbose: bool = False,
     ) -> pd.DataFrame:
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         directory_path = "PredispHourlyIntertieLMP"
         file_directory = f"{PUBLIC_REPORTS_URL_PREFIX}/{directory_path}"
 
-        if date == "latest":
-            urls = [f"{file_directory}/PUB_{directory_path}.xml"]
-        else:
-            end = end or (date + pd.Timedelta(hours=1))
+        end = end or (date + pd.Timedelta(hours=1))
 
-            # Get all links matching the date and there corresponding last modified time
-            files_and_datetimes = self._get_directory_files_and_timestamps(
-                file_directory,
-                file_name_prefix=f"PUB_{directory_path}",
-            )
+        # Get all links matching the date and there corresponding last modified time
+        files_and_datetimes = self._get_directory_files_and_timestamps(
+            file_directory,
+            file_name_prefix=f"PUB_{directory_path}",
+        )
 
-            urls = [
-                f"{file_directory}/{file}"
-                for file, date_time in files_and_datetimes
-                if date <= date_time <= end
-            ]
+        urls = [
+            f"{file_directory}/{file}"
+            for file, date_time in files_and_datetimes
+            if date <= date_time <= end
+        ]
 
         if not urls:
             raise NoDataFoundException(
@@ -3137,17 +3156,17 @@ class IESO(ISOBase):
         end: pd.Timestamp | None = None,
         verbose: bool = False,
     ):
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         directory_path = "RealtimeOntarioZonalPrice"
         file_directory = f"{PUBLIC_REPORTS_URL_PREFIX}/{directory_path}"
 
-        if date == "latest":
-            url = f"{file_directory}/PUB_{directory_path}.xml"
-        else:
-            hour = date.hour
-            # Hour numbers are 1-24, so we need to add 1
-            file_hour = f"{hour + 1}".zfill(2)
+        hour = date.hour
+        # Hour numbers are 1-24, so we need to add 1
+        file_hour = f"{hour + 1}".zfill(2)
 
-            url = f"{file_directory}/PUB_{directory_path}_{date.strftime('%Y%m%d')}{file_hour}.xml"
+        url = f"{file_directory}/PUB_{directory_path}_{date.strftime('%Y%m%d')}{file_hour}.xml"
 
         xml_content = self._request(url, verbose).text
         root = ElementTree.fromstring(xml_content)
@@ -3278,13 +3297,13 @@ class IESO(ISOBase):
         end: pd.Timestamp | None = None,
         verbose: bool = False,
     ):
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         directory_path = "DAHourlyOntarioZonalPrice"
         file_directory = f"{PUBLIC_REPORTS_URL_PREFIX}/{directory_path}"
 
-        if date == "latest":
-            url = f"{file_directory}/PUB_{directory_path}.xml"
-        else:
-            url = f"{file_directory}/PUB_{directory_path}_{date.strftime('%Y%m%d')}.xml"
+        url = f"{file_directory}/PUB_{directory_path}_{date.strftime('%Y%m%d')}.xml"
 
         return self._process_lmp_hourly_ontario_zonal(url, verbose)
 
@@ -3295,25 +3314,25 @@ class IESO(ISOBase):
         end: pd.Timestamp | None = None,
         verbose: bool = False,
     ):
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         directory_path = "PredispHourlyOntarioZonalPrice"
         file_directory = f"{PUBLIC_REPORTS_URL_PREFIX}/{directory_path}"
 
-        if date == "latest":
-            urls = [f"{file_directory}/PUB_{directory_path}.xml"]
-        else:
-            files_and_datetimes = self._get_directory_files_and_timestamps(
-                file_directory,
-                file_name_prefix=f"PUB_{directory_path}",
-            )
+        files_and_datetimes = self._get_directory_files_and_timestamps(
+            file_directory,
+            file_name_prefix=f"PUB_{directory_path}",
+        )
 
-            # Default to using 1 hour if no end is provided
-            end = end or (date + pd.Timedelta(hours=1))
+        # Default to using 1 hour if no end is provided
+        end = end or (date + pd.Timedelta(hours=1))
 
-            urls = [
-                f"{file_directory}/{file}"
-                for file, date_time in files_and_datetimes
-                if date <= date_time <= end
-            ]
+        urls = [
+            f"{file_directory}/{file}"
+            for file, date_time in files_and_datetimes
+            if date <= date_time <= end
+        ]
 
         if not urls:
             raise NoDataFoundException(
@@ -3505,24 +3524,18 @@ class IESO(ISOBase):
         verbose: bool = False,
     ):
         if date == "latest":
-            urls = [
-                f"{PUBLIC_REPORTS_URL_PREFIX}/TxOutagesTodayAll/PUB_TxOutagesTodayAll.xml",
-                f"{PUBLIC_REPORTS_URL_PREFIX}/TxOutages1to30DaysPlanned/PUB_TxOutages1to30DaysPlanned.xml",
-                f"{PUBLIC_REPORTS_URL_PREFIX}/TxOutages31to90DaysPlanned/PUB_TxOutages31to90DaysPlanned.xml",
-                f"{PUBLIC_REPORTS_URL_PREFIX}/TxOutages91to180DaysPlanned/PUB_TxOutages91to180DaysPlanned.xml",
-                f"{PUBLIC_REPORTS_URL_PREFIX}/TxOutages181to730DaysPlanned/PUB_TxOutages181to730DaysPlanned.xml",
-            ]
-        else:
-            date_fmt = "%Y%m%d"
-            urls = [
-                # The offset for each file is the minimum days - 1. So the file for
-                # 31 to 90 days planned is 30 days from the date, and so on.
-                f"{PUBLIC_REPORTS_URL_PREFIX}/TxOutagesTodayAll/PUB_TxOutagesTodayAll_{date.strftime(date_fmt)}.xml",
-                f"{PUBLIC_REPORTS_URL_PREFIX}/TxOutages1to30DaysPlanned/PUB_TxOutages1to30DaysPlanned_{date.strftime(date_fmt)}.xml",
-                f"{PUBLIC_REPORTS_URL_PREFIX}/TxOutages31to90DaysPlanned/PUB_TxOutages31to90DaysPlanned_{(date + pd.DateOffset(days=30)).strftime(date_fmt)}.xml",
-                f"{PUBLIC_REPORTS_URL_PREFIX}/TxOutages91to180DaysPlanned/PUB_TxOutages91to180DaysPlanned_{(date + pd.DateOffset(days=90)).strftime(date_fmt)}.xml",
-                f"{PUBLIC_REPORTS_URL_PREFIX}/TxOutages181to730DaysPlanned/PUB_TxOutages181to730DaysPlanned_{(date + pd.DateOffset(days=180)).strftime(date_fmt)}.xml",
-            ]
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
+        date_fmt = "%Y%m%d"
+        urls = [
+            # The offset for each file is the minimum days - 1. So the file for
+            # 31 to 90 days planned is 30 days from the date, and so on.
+            f"{PUBLIC_REPORTS_URL_PREFIX}/TxOutagesTodayAll/PUB_TxOutagesTodayAll_{date.strftime(date_fmt)}.xml",
+            f"{PUBLIC_REPORTS_URL_PREFIX}/TxOutages1to30DaysPlanned/PUB_TxOutages1to30DaysPlanned_{date.strftime(date_fmt)}.xml",
+            f"{PUBLIC_REPORTS_URL_PREFIX}/TxOutages31to90DaysPlanned/PUB_TxOutages31to90DaysPlanned_{(date + pd.DateOffset(days=30)).strftime(date_fmt)}.xml",
+            f"{PUBLIC_REPORTS_URL_PREFIX}/TxOutages91to180DaysPlanned/PUB_TxOutages91to180DaysPlanned_{(date + pd.DateOffset(days=90)).strftime(date_fmt)}.xml",
+            f"{PUBLIC_REPORTS_URL_PREFIX}/TxOutages181to730DaysPlanned/PUB_TxOutages181to730DaysPlanned_{(date + pd.DateOffset(days=180)).strftime(date_fmt)}.xml",
+        ]
 
         outage_data = []
 
@@ -3604,10 +3617,9 @@ class IESO(ISOBase):
         verbose: bool = False,
     ):
         if date == "latest":
-            url = f"{PUBLIC_REPORTS_URL_PREFIX}/TxLimitsAllInService0to34Days/PUB_TxLimitsAllInService0to34Days.xml"
-            date = pd.Timestamp.now(tz=self.default_timezone)
-        else:
-            url = f"{PUBLIC_REPORTS_URL_PREFIX}/TxLimitsAllInService0to34Days/PUB_TxLimitsAllInService0to34Days_{date.strftime('%Y%m%d')}.xml"
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
+        url = f"{PUBLIC_REPORTS_URL_PREFIX}/TxLimitsAllInService0to34Days/PUB_TxLimitsAllInService0to34Days_{date.strftime('%Y%m%d')}.xml"
 
         xml_content = self._request(url, verbose).text
 
@@ -3727,85 +3739,87 @@ class IESO(ISOBase):
 
         return df
 
-    @support_date_range(frequency="YEAR_START")
+    @support_date_range(frequency=None, default_error="raise")
     def get_load_zonal_5_min(
         self,
         date: str | pd.Timestamp | tuple[pd.Timestamp, pd.Timestamp],
         end: pd.Timestamp | None = None,
         verbose: bool = False,
     ) -> pd.DataFrame:
+        """Get the 5-minute load of each zone.
+
+        IESO keeps one file per year and serves only the current one, so a range that
+        starts in a year it has removed raises NoDataFoundException.
+        """
         if date == "latest":
-            url = f"{PUBLIC_REPORTS_URL_PREFIX}/RealtimeDemandZonal/PUB_RealtimeDemandZonal.csv"
-        else:
-            url = f"{PUBLIC_REPORTS_URL_PREFIX}/RealtimeDemandZonal/PUB_RealtimeDemandZonal_{date.year}.csv"
+            raise NotSupported(LATEST_NOT_SUPPORTED)
 
-        return self._parse_load_zonal_data(url, date, end)
+        return self._get_load_zonal("RealtimeDemandZonal", date, end)
 
-    @support_date_range(frequency="YEAR_START")
+    @support_date_range(frequency=None, default_error="raise")
     def get_load_zonal_hourly(
         self,
         date: str | pd.Timestamp | tuple[pd.Timestamp, pd.Timestamp],
         end: pd.Timestamp | None = None,
         verbose: bool = False,
     ) -> pd.DataFrame:
+        """Get the hourly load of each zone. IESO keeps one file per year."""
         if date == "latest":
-            url = f"{PUBLIC_REPORTS_URL_PREFIX}/DemandZonal/PUB_DemandZonal.csv"
-        else:
-            url = f"{PUBLIC_REPORTS_URL_PREFIX}/DemandZonal/PUB_DemandZonal_{date.year}.csv"
+            raise NotSupported(LATEST_NOT_SUPPORTED)
 
-        return self._parse_load_zonal_data(url, date, end)
+        return self._get_load_zonal("DemandZonal", date, end)
 
-    def _parse_load_zonal_data(
+    def _get_load_zonal(
         self,
-        url: str,
-        date: str | pd.Timestamp | tuple[pd.Timestamp, pd.Timestamp],
+        report: str,
+        date: str | pd.Timestamp,
         end: pd.Timestamp | None = None,
     ) -> pd.DataFrame:
+        report_url = f"{PUBLIC_REPORTS_URL_PREFIX}/{report}/PUB_{report}"
+
+        if end is None:
+            end = date + pd.DateOffset(days=1)
+
+        # The end is exclusive, so a range ending at New Year needs only the old year
+        last_year = (end - pd.Timedelta(nanoseconds=1)).year
+        years = []
+        for year in range(date.year, last_year + 1):
+            try:
+                years.append(self._read_load_zonal_file(f"{report_url}_{year}.csv"))
+            except HTTPError as error:
+                if error.code != 404:
+                    raise
+                # A new year's file doesn't exist until IESO has load to put in it,
+                # and IESO removes the old year's 5-minute file in the new year. The
+                # other years' files still hold their part of the range.
+                logger.info(f"IESO doesn't serve the {report} file for {year}")
+
+        if not years:
+            raise NoDataFoundException(
+                f"IESO doesn't serve a {report} file for {date.year} to {last_year}",
+            )
+
+        df = pd.concat(years)
+        in_range = (df["Interval Start"] >= date) & (df["Interval Start"] < end)
+        return df[in_range].reset_index(drop=True)
+
+    def _read_load_zonal_file(self, url: str) -> pd.DataFrame:
         df = self._read_csv(url, skiprows=3, parse_dates=["Date"])
 
+        interval_start = df["Date"] + pd.to_timedelta(df["Hour"] - 1, unit="h")
+        interval_length = pd.Timedelta(hours=1)
         if "Interval" in df.columns:
-            interval_start = (
-                df["Date"]
-                + pd.to_timedelta(df["Hour"] - 1, unit="h")
-                + pd.to_timedelta((df["Interval"] - 1) * 5, unit="m")
-            ).dt.tz_localize(self.default_timezone)
-            df = df.assign(
-                **{
-                    "Interval Start": interval_start,
-                    "Interval End": interval_start + pd.Timedelta(minutes=5),
-                },
-            )
-        else:
-            interval_start = (
-                df["Date"] + pd.to_timedelta(df["Hour"] - 1, unit="h")
-            ).dt.tz_localize(self.default_timezone)
-            df = df.assign(
-                **{
-                    "Interval Start": interval_start,
-                    "Interval End": interval_start + pd.Timedelta(hours=1),
-                },
-            )
-            df.rename(columns={"Zone Total": "Zones Total"}, inplace=True)
+            interval_length = pd.Timedelta(minutes=5)
+            interval_start += (df["Interval"] - 1) * interval_length
+
+        df["Interval Start"] = interval_start.dt.tz_localize(self.default_timezone)
+        df["Interval End"] = df["Interval Start"] + interval_length
+
+        # The hourly file calls it "Zone Total" and the 5-minute file "Zones Total"
+        df = df.rename(columns={"Zone Total": "Zones Total"})
         df.columns = df.columns.str.title()
-        if date == "latest":
-            latest_date = df["Interval Start"].dt.date.max()
-            df = df[df["Interval Start"].dt.date == latest_date]
-        else:
-            if isinstance(date, str):
-                date = pd.Timestamp(date, tz=self.default_timezone)
-            if end is None:
-                mask = (df["Interval Start"] >= date) & (
-                    df["Interval Start"] < (date + pd.DateOffset(days=1))
-                )
-                df = df[mask]
-            else:
-                mask = (df["Interval Start"] >= date) & (df["Interval Start"] < end)
-                df = df[mask]
-        return (
-            df[ZONAL_LOAD_COLUMNS]
-            .sort_values(["Interval Start"])
-            .reset_index(drop=True)
-        )
+
+        return df[ZONAL_LOAD_COLUMNS].sort_values("Interval Start")
 
     @support_date_range(frequency="HOUR_START")
     def get_real_time_totals(
@@ -3815,13 +3829,13 @@ class IESO(ISOBase):
         verbose: bool = False,
     ) -> pd.DataFrame:
         if date == "latest":
-            url = f"{PUBLIC_REPORTS_URL_PREFIX}/RealtimeTotals/PUB_RealtimeTotals.xml"
-        else:
-            hour = date.hour
-            # Hour numbers are 1-24, so we need to add 1
-            file_hour = f"{hour + 1}".zfill(2)
+            raise NotSupported(LATEST_NOT_SUPPORTED)
 
-            url = f"{PUBLIC_REPORTS_URL_PREFIX}/RealtimeTotals/PUB_RealtimeTotals_{date.strftime('%Y%m%d')}{file_hour}.xml"
+        hour = date.hour
+        # Hour numbers are 1-24, so we need to add 1
+        file_hour = f"{hour + 1}".zfill(2)
+
+        url = f"{PUBLIC_REPORTS_URL_PREFIX}/RealtimeTotals/PUB_RealtimeTotals_{date.strftime('%Y%m%d')}{file_hour}.xml"
 
         xml_content = self._request(url, verbose).text
 
@@ -3905,6 +3919,9 @@ class IESO(ISOBase):
         vintage: Literal["latest", "all"] = "latest",
         verbose: bool = False,
     ) -> pd.DataFrame:
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         json_data_with_times = self._get_variable_generation_forecast_json(
             date,
             end,
@@ -3931,6 +3948,9 @@ class IESO(ISOBase):
         vintage: Literal["latest", "all"] = "latest",
         verbose: bool = False,
     ) -> pd.DataFrame:
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         json_data_with_times = self._get_variable_generation_forecast_json(
             date,
             end,
@@ -3957,6 +3977,9 @@ class IESO(ISOBase):
         vintage: Literal["latest", "all"] = "latest",
         verbose: bool = False,
     ) -> pd.DataFrame:
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         json_data_with_times = self._get_variable_generation_forecast_json(
             date,
             end,
@@ -3983,6 +4006,9 @@ class IESO(ISOBase):
         vintage: Literal["latest", "all"] = "latest",
         verbose: bool = False,
     ) -> pd.DataFrame:
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         json_data_with_times = self._get_variable_generation_forecast_json(
             date,
             end,
@@ -4021,15 +4047,12 @@ class IESO(ISOBase):
             f"Getting variable generation forecast for {date} to {end} for {vintage} vintage...",
         )
         base_url = f"{PUBLIC_REPORTS_URL_PREFIX}/VGForecastSummary"
-        if date == "latest":
-            file_prefix = "PUB_VGForecastSummary"
+        if isinstance(date, (pd.Timestamp, pd.Timestamp)):
+            date_str = date.strftime("%Y%m%d")
         else:
-            if isinstance(date, (pd.Timestamp, pd.Timestamp)):
-                date_str = date.strftime("%Y%m%d")
-            else:
-                date_str = date.replace("-", "")
+            date_str = date.replace("-", "")
 
-            file_prefix = f"PUB_VGForecastSummary_{date_str}"
+        file_prefix = f"PUB_VGForecastSummary_{date_str}"
 
         r = self._request(base_url)
 
@@ -4172,19 +4195,16 @@ class IESO(ISOBase):
         end: pd.Timestamp | None = None,
         verbose: bool = False,
     ):
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         file_directory = "RealtimeORLMP"
 
-        if date == "latest":
-            url = (
-                f"{PUBLIC_REPORTS_URL_PREFIX}/{file_directory}/PUB_{file_directory}.csv"
-            )
-            date = pd.Timestamp.now(tz=self.default_timezone)
-        else:
-            hour = date.hour
-            # Hour numbers are 1-24, so we need to add 1
-            file_hour = f"{hour + 1}".zfill(2)
+        hour = date.hour
+        # Hour numbers are 1-24, so we need to add 1
+        file_hour = f"{hour + 1}".zfill(2)
 
-            url = f"{PUBLIC_REPORTS_URL_PREFIX}/{file_directory}/PUB_{file_directory}_{date.strftime('%Y%m%d')}{file_hour}.csv"
+        url = f"{PUBLIC_REPORTS_URL_PREFIX}/{file_directory}/PUB_{file_directory}_{date.strftime('%Y%m%d')}{file_hour}.csv"
 
         data = self._read_csv(url, skiprows=1)
 
@@ -4244,34 +4264,15 @@ class IESO(ISOBase):
         Returns:
             DataFrame with operating reserves LMP data.
         """
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         file_directory = "DAHourlyORLMP"
 
-        if date == "latest":
-            url = (
-                f"{PUBLIC_REPORTS_URL_PREFIX}/{file_directory}/PUB_{file_directory}.csv"
-            )
-            # We don't know which date the latest file is for because it depends on the
-            # time of day. So, we have to extract the date from the file
-            # The first row of the file tells us the date it is for
-            # Example: CREATED AT 2025/08/27 12:31:08 FOR 2025/08/28
-            text = self._request(url, verbose=False).text
-            lines = text.splitlines()
-            first_line = lines[0]
+        url = f"{PUBLIC_REPORTS_URL_PREFIX}/{file_directory}/PUB_{file_directory}_{date.strftime('%Y%m%d')}.csv"
 
-            # Extract the delivery date from the header
-            match = re.search(r"FOR (\d{4}/\d{2}/\d{2})", first_line)
-
-            delivery_date = pd.Timestamp(match.group(1), tz=self.default_timezone)
-            base_datetime = delivery_date.normalize()
-
-            # Read the CSV data from the remaining lines (skip the first header line)
-            csv_text = "\n".join(lines[1:])
-            data = pd.read_csv(StringIO(csv_text))
-        else:
-            url = f"{PUBLIC_REPORTS_URL_PREFIX}/{file_directory}/PUB_{file_directory}_{date.strftime('%Y%m%d')}.csv"
-
-            data = self._read_csv(url, skiprows=1)
-            base_datetime = date.normalize()
+        data = self._read_csv(url, skiprows=1)
+        base_datetime = date.normalize()
 
         data["Interval Start"] = base_datetime + pd.to_timedelta(
             data["Delivery Hour"] - 1,
@@ -4313,31 +4314,11 @@ class IESO(ISOBase):
         verbose: bool = False,
         last_modified: str | pd.Timestamp | None = None,
     ) -> pd.DataFrame:
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         if last_modified:
             last_modified = utils._handle_date(last_modified, tz=self.default_timezone)
-        if date == "latest":
-            base_url = f"{PUBLIC_REPORTS_URL_PREFIX}/RealtimeConstrShadowPrices"
-            file = "PUB_RealtimeConstrShadowPrices.xml"
-            file_last_modified = self._get_shadow_prices_file_last_modified(
-                base_url,
-                file,
-            )
-            json_data = self._fetch_and_parse_shadow_prices_file(base_url, file)
-            df = self._parse_real_time_shadow_prices_report(json_data)
-            df["Publish Time"] = file_last_modified
-            df.sort_values(
-                ["Interval Start", "Publish Time", "Constraint"],
-                inplace=True,
-            )
-            return df[
-                [
-                    "Interval Start",
-                    "Interval End",
-                    "Publish Time",
-                    "Constraint",
-                    "Shadow Price",
-                ]
-            ].reset_index(drop=True)
 
         json_data_with_times = self._get_all_shadow_prices_jsons(
             date,
@@ -4381,31 +4362,11 @@ class IESO(ISOBase):
         verbose: bool = False,
         last_modified: str | pd.Timestamp | None = None,
     ) -> pd.DataFrame:
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         if last_modified:
             last_modified = utils._handle_date(last_modified, tz=self.default_timezone)
-        if date == "latest":
-            base_url = f"{PUBLIC_REPORTS_URL_PREFIX}/DAConstrShadowPrices"
-            file = "PUB_DAConstrShadowPrices.xml"
-            file_last_modified = self._get_shadow_prices_file_last_modified(
-                base_url,
-                file,
-            )
-            json_data = self._fetch_and_parse_shadow_prices_file(base_url, file)
-            df = self._parse_day_ahead_shadow_prices_report(json_data)
-            df["Publish Time"] = file_last_modified
-            df.sort_values(
-                ["Interval Start", "Publish Time", "Constraint"],
-                inplace=True,
-            )
-            return df[
-                [
-                    "Interval Start",
-                    "Interval End",
-                    "Publish Time",
-                    "Constraint",
-                    "Shadow Price",
-                ]
-            ].reset_index(drop=True)
 
         json_data_with_times = self._get_all_shadow_prices_jsons(
             date,
@@ -4446,23 +4407,6 @@ class IESO(ISOBase):
         r = self._request(url)
         json_data = xmltodict.parse(r.text)
         return json_data
-
-    def _get_shadow_prices_file_last_modified(
-        self,
-        base_url: str,
-        file: str,
-    ) -> pd.Timestamp:
-        r = self._request(base_url)
-        pattern = (
-            rf'<a href="{re.escape(file)}">.*?</a>'
-            r"\s+(\d{2}-\w{3}-\d{4} \d{2}:\d{2})"
-        )
-        match = re.search(pattern, r.text)
-        if not match:
-            raise FileNotFoundError(
-                f"Could not find {file} in index at {base_url}",
-            )
-        return pd.Timestamp(match.group(1), tz=self.default_timezone)
 
     def _get_all_shadow_prices_jsons(
         self,

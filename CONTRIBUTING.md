@@ -77,9 +77,6 @@ To ensure that your changes are correct and follow our style guide, we ask you t
 # Run all tests
 make test
 
-# Run slow tests marked with @pytest.mark.slow
-make test-slow
-
 # Lint the code
 make lint
 

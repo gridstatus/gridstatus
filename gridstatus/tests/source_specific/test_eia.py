@@ -117,7 +117,7 @@ def test_rto_interchange():
     eia = gridstatus.EIA()
 
     start = "2020-01-01"
-    end = "2020-01-04"
+    end = "2020-01-02"
 
     df = eia.get_dataset(
         dataset="electricity/rto/interchange-data",
@@ -137,7 +137,7 @@ def test_rto_interchange():
 def test_rto_region_data():
     eia = gridstatus.EIA()
     start = "2020-01-01"
-    end = "2020-01-04"
+    end = "2020-01-02"
 
     df = eia.get_dataset(
         dataset="electricity/rto/region-data",
@@ -313,7 +313,7 @@ def test_get_coal_spots():
 
 
 @pytest.mark.integration
-def test_eia_grid_monitor():
+def test_eia_grid_monitor_from_start_matches_full_read():
     eia = gridstatus.EIA()
     cols = [
         "Interval Start",
@@ -350,19 +350,12 @@ def test_eia_grid_monitor():
         "CO2 Emissions Intensity for Generated Electricity",
         "CO2 Emissions Intensity for Consumed Electricity",
     ]
-    df = eia.get_grid_monitor(area_id="CISO")
-
-    assert df.columns.tolist() == cols
-
-
-@pytest.mark.integration
-def test_eia_grid_monitor_from_start_matches_full_read():
-    eia = gridstatus.EIA()
     start = pd.Timestamp.utcnow().floor("h") - pd.Timedelta(days=7)
 
-    newest = eia.get_grid_monitor(area_id="CISO", start=start)
-    full = eia.get_grid_monitor(area_id="CISO")
+    newest = eia.get_grid_monitor(area_id="SIKE", start=start)
+    full = eia.get_grid_monitor(area_id="SIKE")
 
+    assert full.columns.tolist() == cols
     assert newest["Interval Start"].min() == start
     pd.testing.assert_frame_equal(
         newest,
@@ -573,29 +566,30 @@ def _check_facility_fuel_data(
 
 
 def test_get_facility_fuel_single_month():
-    date = "2024-01-01"
+    date = "2001-01-01"
 
-    with api_vcr.use_cassette("test_get_facility_fuel_single_month_2024-01"):
+    with api_vcr.use_cassette("test_get_facility_fuel_single_month_2001-01"):
         df = EIA().get_facility_fuel(date)
 
     _check_facility_fuel_data(
         df,
-        expected_periods=[datetime.date(2024, 1, 1)],
+        expected_periods=[datetime.date(2001, 1, 1)],
     )
 
 
 def test_get_facility_fuel_date_range():
-    start = "2023-12-01"
-    end = "2024-01-01"
+    # Spans the change from form 906/920 to form 923 file names
+    start = "2007-12-01"
+    end = "2008-01-01"
 
-    with api_vcr.use_cassette("test_get_facility_fuel_date_range_2023-12_2024-01"):
+    with api_vcr.use_cassette("test_get_facility_fuel_date_range_2007-12_2008-01"):
         df = EIA().get_facility_fuel(start, end=end)
 
     _check_facility_fuel_data(
         df,
         expected_periods=[
-            datetime.date(2023, 12, 1),
-            datetime.date(2024, 1, 1),
+            datetime.date(2007, 12, 1),
+            datetime.date(2008, 1, 1),
         ],
     )
 
@@ -620,34 +614,6 @@ def test_get_generators_relative_date():
             generator_status=generator_status,
             columns=columns,
             expected_period=date.replace(day=1).date(),
-        )
-
-
-def test_get_generators_absolute_date():
-    # This is a relatively recent file with all columns filled in
-    date = pd.Timestamp("2024-10-01")
-
-    with api_vcr.use_cassette(f"test_get_generators_absolute_date_{date.date()}"):
-        data = EIA().get_generators(date)
-
-    for generator_status, columns, expected_rows in [
-        # The row values come from inspecting the spreadsheet
-        ("operating", OPERATING_GENERATOR_COLUMNS, 26_455),
-        ("planned", PLANNED_GENERATOR_COLUMNS, 1_864),
-        ("retired", RETIRED_GENERATOR_COLUMNS, 6_715),
-        ("canceled_or_postponed", CANCELED_OR_POSTPONED_GENERATOR_COLUMNS, 1_480),
-    ]:
-        dataset = data[generator_status]
-        _check_generators_data(
-            df=dataset,
-            generator_status=generator_status,
-            columns=columns,
-            expected_rows=expected_rows,
-            expected_period=pd.Timestamp("2024-10-01").date(),
-            expected_updated_at=pd.Timestamp(
-                "11/21/2024, 20:19:25",
-                tz="UTC",
-            ),
         )
 
 

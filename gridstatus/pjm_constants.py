@@ -1,10 +1,6 @@
 # PJM requires retries because the API is flaky
 DEFAULT_RETRIES: int = 3
 
-EMERGENCY_POSTINGS_GUEST_DASHBOARD_URL: str = (
-    "https://emergencyprocedures.pjm.com/ep/pages/dashboard.jsf"
-)
-
 EMERGENCY_POSTINGS_PUBLIC_REST_URL: str = (
     "https://emergencyprocedures.pjm.com/ep/rest/public/posting"
 )

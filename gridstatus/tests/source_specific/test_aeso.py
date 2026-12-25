@@ -1,7 +1,9 @@
 import os
+from types import SimpleNamespace
 
 import pandas as pd
 import pytest
+import time_machine
 from requests.exceptions import RequestException
 
 from gridstatus.aeso.aeso import AESO
@@ -11,7 +13,7 @@ from gridstatus.aeso.aeso_constants import (
     RESERVES_COLUMN_MAPPING,
     SUPPLY_DEMAND_COLUMN_MAPPING,
 )
-from gridstatus.base import NotSupported
+from gridstatus.base import NoDataFoundException, NotSupported
 from gridstatus.tests.base_test_iso import TestHelperMixin
 from gridstatus.tests.vcr_utils import RECORD_MODE, setup_vcr
 
@@ -32,6 +34,23 @@ class TestAESO(TestHelperMixin):
     @classmethod
     def setup_class(cls):
         cls.iso = AESO(api_key=os.getenv("AESO_API_KEY"))
+
+    @pytest.mark.parametrize(
+        "method",
+        [
+            "get_daily_average_pool_price",
+            "get_forecast_pool_price",
+            "get_generator_outages_hourly",
+            "get_load",
+            "get_load_forecast",
+            "get_pool_price",
+            "get_system_marginal_price",
+            "get_transmission_outages",
+        ],
+    )
+    def test_latest_not_supported(self, method):
+        with pytest.raises(NotSupported, match="latest"):
+            getattr(self.iso, method)("latest")
 
     def _check_supply_and_demand(self, df: pd.DataFrame) -> None:
         expected_columns = list(SUPPLY_DEMAND_COLUMN_MAPPING.values())
@@ -182,13 +201,6 @@ class TestAESO(TestHelperMixin):
                     minutes=5,
                 )
 
-    def test_get_pool_price_latest(self):
-        """Test getting latest pool price data."""
-        with api_vcr.use_cassette("test_get_pool_price_latest.yaml"):
-            df = self.iso.get_pool_price(date="latest")
-            self._check_pool_price(df)
-            assert len(df) > 0
-
     @pytest.mark.parametrize(
         "start_date,end_date,expected_hours",
         [
@@ -216,12 +228,12 @@ class TestAESO(TestHelperMixin):
             self._check_pool_price(df)
             assert len(df) == expected_hours
 
-    def test_get_forecast_pool_price_latest(self):
-        """Test getting latest forecast pool price data."""
-        with api_vcr.use_cassette("test_get_forecast_pool_price_latest.yaml"):
-            df = self.iso.get_forecast_pool_price(date="latest")
-            self._check_forecast_pool_price(df)
-            assert len(df) > 0
+    def freeze_time(self):
+        """Stop the clock, because publish times are derived from the request time."""
+        return time_machine.travel(
+            pd.Timestamp.now(tz=self.iso.default_timezone),
+            tick=False,
+        )
 
     @pytest.mark.parametrize(
         "start_date,end_date,expected_hours",
@@ -276,16 +288,6 @@ class TestAESO(TestHelperMixin):
         assert df["Interval End"].is_monotonic_increasing
         assert not df["System Marginal Price"].isna().any()
         assert not df["Volume"].isna().any()
-
-    def test_get_system_marginal_price_latest(self):
-        """Test getting latest system marginal price data."""
-        with api_vcr.use_cassette("test_get_system_marginal_price_latest.yaml"):
-            df = self.iso.get_system_marginal_price(date="latest")
-            self._check_system_marginal_price(df)
-            assert len(df) > 0
-
-            current_time = pd.Timestamp.now(tz=self.iso.default_timezone)
-            assert df["Interval End"].max() >= current_time.floor("min")
 
     @pytest.mark.parametrize(
         "start_date,end_date,expected_minutes",
@@ -388,14 +390,6 @@ class TestAESO(TestHelperMixin):
                 )
                 assert row["Publish Time"] == expected_publish
 
-    def test_get_load_latest(self):
-        """Test getting latest load data."""
-        with api_vcr.use_cassette("test_get_load_latest.yaml"):
-            df = self.iso.get_load(date="latest")
-            self._check_load(df)
-            assert len(df) > 0
-            assert not df["Load"].isna().any()
-
     @pytest.mark.parametrize(
         "start_date,end_date,expected_hours",
         [
@@ -422,13 +416,6 @@ class TestAESO(TestHelperMixin):
             )
             self._check_load(df)
             assert len(df) == expected_hours
-
-    def test_get_load_forecast_latest(self):
-        """Test getting latest load forecast data."""
-        with api_vcr.use_cassette("test_get_load_forecast_latest.yaml"):
-            df = self.iso.get_load_forecast(date="latest")
-            self._check_load_forecast(df)
-            assert len(df) > 0
 
     @pytest.mark.parametrize(
         "start_date,end_date,expected_hours",
@@ -459,7 +446,10 @@ class TestAESO(TestHelperMixin):
 
     def test_get_load_forecast_future_publish_times(self):
         """Test that future intervals have correct publish times."""
-        with api_vcr.use_cassette("test_get_load_forecast_future_publish_times.yaml"):
+        with (
+            api_vcr.use_cassette("test_get_load_forecast_future_publish_times.yaml"),
+            self.freeze_time(),
+        ):
             future_date = pd.Timestamp.now(tz=self.iso.default_timezone) + pd.Timedelta(
                 days=1,
             )
@@ -592,13 +582,6 @@ class TestAESO(TestHelperMixin):
         ]
         assert (df["Total Outage"] == df[outage_columns].sum(axis=1)).all()
 
-    def test_get_generator_outages_hourly_latest(self):
-        """Test getting latest generator outages data."""
-        with api_vcr.use_cassette("test_get_generator_outages_hourly_latest.yaml"):
-            df = self.iso.get_generator_outages_hourly(date="latest")
-            self._check_generator_outages_hourly(df)
-            assert len(df) > 0
-
     @pytest.mark.parametrize(
         "start_date,end_date",
         [
@@ -668,29 +651,11 @@ class TestAESO(TestHelperMixin):
 
         assert (df["Interval End"] >= df["Interval Start"]).all()
 
-    def test_get_transmission_outages_latest(self):
-        """Test getting latest transmission outages data."""
-        with api_vcr.use_cassette("test_get_transmission_outages_latest.yaml"):
-            df = self.iso.get_transmission_outages(date="latest")
-            self._check_transmission_outages(df)
-            assert len(df) > 0
-            assert df["Publish Time"].nunique() == 1
-
-    @pytest.mark.parametrize(
-        "start_date,end_date",
-        [
-            (
-                pd.Timestamp("2025-05-01"),
-                pd.Timestamp("2025-06-15"),
-            ),
-        ],
-    )
-    def test_get_transmission_outages_historical_range(
-        self,
-        start_date: pd.Timestamp,
-        end_date: pd.Timestamp,
-    ) -> None:
+    def test_get_transmission_outages_historical_range(self) -> None:
         """Test getting historical transmission outages data."""
+        # Recent dates keep the walk back through previous versions short
+        start_date = self._days_ago(35)
+        end_date = self._days_ago(14)
         with api_vcr.use_cassette(
             f"test_get_transmission_outages_historical_range_{start_date.strftime('%Y-%m-%d')}_{end_date.strftime('%Y-%m-%d')}.yaml",
         ):
@@ -703,17 +668,11 @@ class TestAESO(TestHelperMixin):
             assert df["Publish Time"].min().date() >= start_date.date()
             assert df["Publish Time"].max().date() <= end_date.date()
 
-    @pytest.mark.parametrize(
-        "target_date",
-        [
-            pd.Timestamp("2025-01-17"),
-        ],
-    )
-    def test_get_transmission_outages_single_date(
-        self,
-        target_date: pd.Timestamp,
-    ) -> None:
+    def test_get_transmission_outages_single_date(self) -> None:
         """Test getting transmission outages for a single date (most recent file before target date)."""
+        # AESO does not publish on Sundays, so an earlier file must be returned
+        target_date = self._days_ago(14)
+        target_date -= pd.Timedelta(days=(target_date.dayofweek + 1) % 7)
         with api_vcr.use_cassette(
             f"test_get_transmission_outages_single_date_{target_date.strftime('%Y-%m-%d')}.yaml",
         ):
@@ -725,6 +684,10 @@ class TestAESO(TestHelperMixin):
             assert publish_time.date() < target_date.date(), (
                 f"Publish time {publish_time.date()} should be before target date {target_date.date()}"
             )
+
+    def _days_ago(self, days: int) -> pd.Timestamp:
+        today = pd.Timestamp.now(tz=self.iso.default_timezone).tz_localize(None)
+        return today.normalize() - pd.Timedelta(days=days)
 
     def _check_wind_solar_forecast(self, df: pd.DataFrame, forecast_type: str) -> None:
         """Check wind/solar forecast DataFrame structure and types."""
@@ -921,12 +884,28 @@ class TestAESO(TestHelperMixin):
                 f"Column {col} should be numeric"
             )
 
-    def test_get_daily_average_pool_price_latest(self):
-        """Test getting latest daily average pool price data."""
-        with api_vcr.use_cassette("test_get_daily_average_pool_price_latest.yaml"):
-            df = self.iso.get_daily_average_pool_price(date="latest")
-            self._check_daily_average_pool_price(df)
-            assert len(df) > 0
+    def test_get_daily_average_pool_price_before_on_peak_hours(self, monkeypatch):
+        """AESO lists hours without a price until they are over, so there are no on-peak
+        prices before 8 AM."""
+        make_request = self.iso._make_request
+
+        def answer_as_at_3_am(endpoint):
+            answer = make_request(endpoint)
+            for hour in answer["return"]["Pool Price Report"][3:]:
+                hour.update(pool_price="", rolling_30day_avg="")
+            return answer
+
+        yesterday = self.local_start_of_today() - pd.DateOffset(days=1)
+        hourly = self.iso.get_pool_price(yesterday)
+        monkeypatch.setattr(self.iso, "_make_request", answer_as_at_3_am)
+        df = self.iso.get_daily_average_pool_price(yesterday)
+
+        self._check_daily_average_pool_price(df)
+        assert df["Interval Start"].tolist() == [yesterday]
+        average = round(hourly["Pool Price"].iloc[:3].mean(), 2)
+        assert df["Daily Average"].tolist() == [average]
+        assert df["Daily Off Peak Average"].tolist() == [average]
+        assert df["Daily On Peak Average"].isna().all()
 
     @pytest.mark.parametrize(
         "start_date,end_date,expected_days",
@@ -951,6 +930,13 @@ class TestAESO(TestHelperMixin):
             df = self.iso.get_daily_average_pool_price(date=start_date, end=end_date)
             self._check_daily_average_pool_price(df)
             assert len(df) == expected_days
+
+    @pytest.mark.parametrize("method", ["get_pool_price", "get_system_marginal_price"])
+    def test_unpublished_day_raises_no_data_found(self, method):
+        with pytest.raises(NoDataFoundException):
+            getattr(self.iso, method)(
+                date=self.local_start_of_today() + pd.DateOffset(days=2),
+            )
 
     def _check_wind_solar(self, df: pd.DataFrame, generation_type: str) -> None:
         """Check wind/solar actual generation DataFrame structure and types."""
@@ -995,6 +981,13 @@ class TestAESO(TestHelperMixin):
             self._check_wind_solar(df, "solar")
             assert len(df) > 0
 
+    def test_get_wind_hourly_latest(self):
+        """Test getting latest hourly wind generation data."""
+        with api_vcr.use_cassette("test_get_wind_hourly_latest.yaml"):
+            df = self.iso.get_wind_hourly(date="latest")
+            self._check_wind_solar(df, "wind")
+            assert len(df) > 0
+
     @pytest.mark.parametrize(
         "start_date,end_date",
         [
@@ -1021,6 +1014,13 @@ class TestAESO(TestHelperMixin):
             assert len(df) > 0
             assert df["Interval Start"].min().date() >= start_date.date()
             assert df["Interval Start"].max().date() <= end_date.date()
+
+    def test_get_solar_hourly_latest(self):
+        """Test getting latest hourly solar generation data."""
+        with api_vcr.use_cassette("test_get_solar_hourly_latest.yaml"):
+            df = self.iso.get_solar_hourly(date="latest")
+            self._check_wind_solar(df, "solar")
+            assert len(df) > 0
 
     @pytest.mark.parametrize(
         "start_date,end_date",
@@ -1057,10 +1057,6 @@ class _StopFetch(Exception):
 @pytest.mark.parametrize(
     "fetch",
     [
-        pytest.param(
-            lambda iso: iso.get_transmission_outages(date="latest"),
-            id="transmission_outages_latest",
-        ),
         pytest.param(
             lambda iso: iso.get_transmission_outages(date="2026-01-01"),
             id="transmission_outages_historical",
@@ -1116,3 +1112,45 @@ def test_public_report_fetches_use_request_timeout(fetch, monkeypatch) -> None:
 
     assert calls, "no request went through requests.get"
     assert all(call.get("timeout") == AESO.REQUEST_TIMEOUT for call in calls)
+
+
+def test_transmission_outages_walks_past_one_hundred_versions(monkeypatch) -> None:
+    """Older dates sit more than 100 previous versions behind the latest report."""
+    newest = pd.Timestamp("2026-01-01")
+    versions = 150
+
+    def fake_get(url):
+        number = int(url.rsplit("_", 1)[-1]) if "version_" in url else 0
+        published = newest - pd.Timedelta(days=number)
+        previous = (
+            f'<a href="archives/version_{number + 1}">Previous Version</a>'
+            if number < versions
+            else ""
+        )
+        return SimpleNamespace(
+            text=f'<a href="csvData/_{published:%Y-%m-%d}_12-00-00.csv">CSV</a>{previous}',
+        )
+
+    iso = AESO(api_key="test")
+    monkeypatch.setattr(iso, "_get", fake_get)
+    monkeypatch.setattr(
+        iso,
+        "_read_csv",
+        lambda url, **kwargs: pd.DataFrame(
+            {
+                "From": ["01-Jan-26 00:00"],
+                "To": ["02-Jan-26 00:00"],
+                "Owner": ["owner"],
+                "Type": ["type"],
+                "Element": ["element"],
+                "Scheduled Activity": ["activity"],
+                "Date/Time Comments": ["comment"],
+                "Interconnection": ["interconnection"],
+            },
+        ),
+    )
+    target = newest - pd.Timedelta(days=versions - 1)
+
+    df = iso.get_transmission_outages(date=target)
+
+    assert df["Publish Time"].dt.date.tolist() == [target.date()]

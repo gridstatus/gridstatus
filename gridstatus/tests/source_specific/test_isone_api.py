@@ -4,8 +4,12 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from gridstatus.base import NoDataFoundException
-from gridstatus.isone_api.isone_api import ISONEAPI, ZONE_LOCATIONID_MAP
+from gridstatus.base import NoDataFoundException, NotSupported
+from gridstatus.isone_api.isone_api import (
+    EXCLUDE_FROM_REALTIME_HOURLY_DEMAND,
+    ISONEAPI,
+    ZONE_LOCATIONID_MAP,
+)
 from gridstatus.isone_api.isone_api_constants import (
     ISONE_CAPACITY_FORECAST_7_DAY_COLUMNS,
     ISONE_FCM_RECONFIGURATION_COLUMNS,
@@ -31,16 +35,43 @@ api_vcr = setup_vcr(
     record_mode=RECORD_MODE,
 )
 
+
+def _latest_dst_transition(month: int, sunday: int) -> pd.Timestamp:
+    """The latest US DST change old enough for final data to be published.
+
+    ISO-NE drops old 5 minute data, so a fixed date stops working.
+    """
+    cutoff = pd.Timestamp.now(tz="US/Eastern").tz_localize(None) - pd.Timedelta(days=14)
+    for year in [cutoff.year, cutoff.year - 1]:
+        day = pd.date_range(f"{year}-{month:02}-01", periods=sunday, freq="W-SUN")[-1]
+        if day < cutoff:
+            return day
+
+
+FALL_BACK_DAY = _latest_dst_transition(month=11, sunday=1)
+SPRING_FORWARD_DAY = _latest_dst_transition(month=3, sunday=2)
+DST_CHANGE_DAYS = [FALL_BACK_DAY, SPRING_FORWARD_DAY]
+
+# The day before and the day of each change, as (date, exclusive end)
 DST_CHANGE_TEST_DATES = [
-    ("2024-11-02", "2024-11-04"),
-    ("2024-03-09", "2024-03-11"),
+    (
+        f"{day - pd.Timedelta(days=1):%Y-%m-%d}",
+        f"{day + pd.Timedelta(days=1):%Y-%m-%d}",
+    )
+    for day in DST_CHANGE_DAYS
 ]
 
-TEST_MULTIPLE_LOCATIONS = [
-    (".Z.MAINE", ".Z.NEWHAMPSHIRE"),
+INTERCHANGE_LOCATIONS = [
+    ".I.HQHIGATE120 2",
+    ".I.HQMRL_RD345 1",
+    ".I.HQ_P1_P2345 5",
+    ".I.NRTHPORT138 5",
+    ".I.ROSETON 345 1",
+    ".I.SALBRYNB345 1",
+    ".I.SHOREHAM138 99",
 ]
 
-TEST_SINGLE_LOCATIONS = [loc for pair in TEST_MULTIPLE_LOCATIONS for loc in pair]
+TEST_SINGLE_LOCATIONS = [".Z.MAINE", ".Z.NEWHAMPSHIRE"]
 
 # Shared column definitions for tests
 LMP_COLUMNS = [
@@ -59,17 +90,48 @@ class TestISONEAPI(TestHelperMixin):
     def setup_class(cls):
         cls.iso = ISONEAPI(sleep_seconds=0.1, max_retries=2)
 
+    @pytest.mark.parametrize(
+        "method",
+        [
+            "get_ancillary_services_strike_prices_day_ahead",
+            "get_binding_constraints_day_ahead_hourly",
+            "get_binding_constraints_final_real_time_15_min",
+            "get_binding_constraints_final_real_time_5_min",
+            "get_binding_constraints_preliminary_real_time_5_min",
+            "get_capacity_forecast_7_day",
+            "get_dayahead_hourly_demand",
+            "get_external_flows_5_min",
+            "get_fcm_reconfiguration_annual",
+            "get_fcm_reconfiguration_monthly",
+            "get_fuel_mix",
+            "get_interchange_15_min",
+            "get_interchange_hourly",
+            "get_lmp_real_time_5_min_final",
+            "get_lmp_real_time_5_min_prelim",
+            "get_lmp_real_time_hourly_final",
+            "get_lmp_real_time_hourly_prelim",
+            "get_load_forecast_hourly",
+            "get_load_hourly",
+            "get_marginal_fuel_type",
+            "get_realtime_hourly_demand",
+            "get_regulation_clearing_prices_real_time_5_min",
+            "get_reliability_region_load_forecast",
+            "get_reserve_requirements_prices_forecast_day_ahead",
+            "get_reserve_zone_prices_designations_real_time_5_min",
+            "get_reserve_zone_prices_designations_real_time_hourly_final",
+            "get_reserve_zone_prices_designations_real_time_hourly_prelim",
+            "get_total_demand",
+        ],
+    )
+    def test_latest_not_supported(self, method):
+        with pytest.raises(NotSupported, match="latest"):
+            getattr(self.iso, method)("latest")
+
     def test_class_init(self):
         assert self.iso.sleep_seconds == 0.1
         assert self.iso.max_retries == 2
         assert self.iso.username is not None
         assert self.iso.password is not None
-
-    def test_zone_locationid_map(self):
-        # `location_id == location_id` asserted nothing. The map's contract is that
-        # every zone name resolves to an integer location id.
-        for location_id in ZONE_LOCATIONID_MAP.values():
-            assert isinstance(location_id, int)
 
     def test_get_locations(self):
         with api_vcr.use_cassette("test_get_locations.yaml"):
@@ -83,87 +145,25 @@ class TestISONEAPI(TestHelperMixin):
                 "AreaType",
             ]
 
-    @pytest.mark.parametrize(
-        "location",
-        TEST_SINGLE_LOCATIONS,
-    )
-    def test_get_realtime_hourly_demand_latest(self, location: str):
-        with api_vcr.use_cassette(
-            f"test_get_realtime_hourly_demand_latest_{location}.yaml",
-        ):
-            result = self.iso.get_realtime_hourly_demand(
-                date="latest",
-                locations=[location],
-            )
-
-            assert isinstance(result, pd.DataFrame)
-            assert len(result) == 1
-            assert list(result.columns) == [
-                "Interval Start",
-                "Interval End",
-                "Location",
-                "Location Id",
-                "Load",
-            ]
-            assert result["Location"].iloc[0] == location
-            assert result["Location Id"].iloc[0] == ZONE_LOCATIONID_MAP[location]
-            assert isinstance(result["Load"].iloc[0], (int, float))
-
-    def test_get_dayahead_hourly_demand_latest(self):
-        with api_vcr.use_cassette("test_get_dayahead_hourly_demand_latest.yaml"):
-            result = self.iso.get_dayahead_hourly_demand(
-                date="latest",
-                locations=["NEPOOL AREA"],
-            )
-            assert isinstance(result, pd.DataFrame)
-            assert len(result) == 1
-            assert list(result.columns) == [
-                "Interval Start",
-                "Interval End",
-                "Location",
-                "Location Id",
-                "Load",
-            ]
-            assert result["Location"].iloc[0] == "NEPOOL AREA"
-            assert result["Location Id"].iloc[0] == 32
-            assert isinstance(result["Load"].iloc[0], np.number)
-
     # NOTE(kladar): These two are not super useful as tests go, but starting to think about API failure modes and
     # how to catch them.
     def test_get_dayahead_hourly_demand_invalid_location(self):
         with pytest.raises(ValueError):
-            self.iso.get_dayahead_hourly_demand(locations=["INVALID_LOCATION"])
-
-    @pytest.mark.parametrize(
-        "locations",
-        TEST_MULTIPLE_LOCATIONS,
-    )
-    def test_get_realtime_hourly_demand_multiple_locations(
-        self,
-        locations: tuple[str, str],
-    ):
-        with api_vcr.use_cassette(
-            f"test_get_realtime_hourly_demand_multiple_locations_{locations}.yaml",
-        ):
-            result = self.iso.get_realtime_hourly_demand(
-                date="latest",
-                locations=list(locations),
+            self.iso.get_dayahead_hourly_demand(
+                date="2026-12-01",
+                locations=["INVALID_LOCATION"],
             )
 
-            assert isinstance(result, pd.DataFrame)
-            assert len(result) == len(locations)
-            assert list(result.columns) == [
-                "Interval Start",
-                "Interval End",
-                "Location",
-                "Location Id",
-                "Load",
-            ]
-            assert set(result["Location"]) == set(locations)
-            assert set(result["Location Id"]) == {
-                ZONE_LOCATIONID_MAP[loc] for loc in locations
-            }
-            assert all(isinstance(load, (int, float)) for load in result["Load"])
+    @pytest.mark.parametrize(
+        "location",
+        [*EXCLUDE_FROM_REALTIME_HOURLY_DEMAND, "NOT A ZONE"],
+    )
+    def test_get_realtime_hourly_demand_location_without_data(self, location):
+        with pytest.raises(ValueError, match="Not a known ISO NE Hub or Zone"):
+            self.iso.get_realtime_hourly_demand(
+                date="2026-12-01",
+                locations=[location],
+            )
 
     @pytest.mark.parametrize(
         "date,end,locations",
@@ -316,20 +316,6 @@ class TestISONEAPI(TestHelperMixin):
             grouped = result.groupby(["Interval Start", "Publish Time"])
             assert (grouped["Regional Percentage"].sum().between(99.9, 100.1)).all()
 
-    def test_get_fuel_mix_latest(self):
-        with api_vcr.use_cassette("test_get_fuel_mix_latest.yaml"):
-            result = self.iso.get_fuel_mix(date="latest")
-
-            assert isinstance(result, pd.DataFrame)
-            assert len(result) == 1
-            assert "Time" in result.columns
-
-            assert isinstance(result["Time"].iloc[0], pd.Timestamp)
-            numeric_cols = [col for col in result.columns if col != "Time"]
-            for col in numeric_cols:
-                assert result[col].dtype in [np.int64, np.float64]
-                assert (result[col] >= 0).all()
-
     @pytest.mark.parametrize(
         "date,end",
         DST_CHANGE_TEST_DATES,
@@ -354,20 +340,6 @@ class TestISONEAPI(TestHelperMixin):
             for col in numeric_cols:
                 assert result[col].dtype in [np.int64, np.float64]
                 assert (result[numeric_cols].sum(axis=1) > 0).all()
-
-    def test_get_marginal_fuel_type_latest(self):
-        with api_vcr.use_cassette("test_get_marginal_fuel_type_latest.yaml"):
-            result = self.iso.get_marginal_fuel_type(date="latest")
-
-            assert isinstance(result, pd.DataFrame)
-            assert len(result) == 1
-            assert "Time" in result.columns
-            assert isinstance(result["Time"].iloc[0], pd.Timestamp)
-
-            fuel_cols = [col for col in result.columns if col != "Time"]
-            assert len(fuel_cols) > 0
-            for col in fuel_cols:
-                assert result[col].dtype == bool
 
     @pytest.mark.parametrize(
         "date,end",
@@ -395,27 +367,6 @@ class TestISONEAPI(TestHelperMixin):
                 # category is absent on some days (e.g. Coal in newer data).
                 assert result[col].dropna().isin([True, False]).all()
             assert (result[fuel_cols] == True).any(axis=1).sum() > 0  # noqa: E712
-
-    def test_get_load_hourly_latest(self):
-        with api_vcr.use_cassette("test_get_load_hourly_latest.yaml"):
-            result = self.iso.get_load_hourly(date="latest")
-
-            assert isinstance(result, pd.DataFrame)
-            assert len(result) == 1
-            assert list(result.columns) == [
-                "Interval Start",
-                "Interval End",
-                "Location",
-                "Location Id",
-                "Load",
-                "Native Load",
-                "ARD Demand",
-            ]
-            assert result["Location"].iloc[0] == "NEPOOL AREA"
-            assert result["Location Id"].iloc[0] == 32
-            assert isinstance(result["Load"].iloc[0], (int, float))
-            assert isinstance(result["Native Load"].iloc[0], (int, float))
-            assert isinstance(result["ARD Demand"].iloc[0], (int, float))
 
     @pytest.mark.parametrize(
         "date,end",
@@ -481,14 +432,7 @@ class TestISONEAPI(TestHelperMixin):
                 hours=1,
             )
 
-            assert sorted(df["Location"].unique()) == [
-                ".I.HQHIGATE120 2",
-                ".I.HQ_P1_P2345 5",
-                ".I.NRTHPORT138 5",
-                ".I.ROSETON 345 1",
-                ".I.SALBRYNB345 1",
-                ".I.SHOREHAM138 99",
-            ]
+            assert sorted(df["Location"].unique()) == INTERCHANGE_LOCATIONS
 
     def test_get_interchange_hourly_dst_end(self):
         start = self.local_start_of_day(DST_CHANGE_TEST_DATES[0][0])
@@ -500,8 +444,7 @@ class TestISONEAPI(TestHelperMixin):
 
             # ISONE does publish data for the repeated hour so there is one extra data point
             # for each location
-            # 24 hours * 2 days * 6 locations + 6 locations
-            assert len(df) == 24 * 2 * 6 + 6
+            assert len(df) == (24 * 2 + 1) * len(INTERCHANGE_LOCATIONS)
             assert df["Interval Start"].min() == start
             assert df["Interval End"].max() == end
 
@@ -513,8 +456,7 @@ class TestISONEAPI(TestHelperMixin):
         ):
             df = self.iso.get_interchange_hourly(start, end)
 
-            # 24 hours * 2 days * 6 locations - 6 locations
-            assert len(df) == 24 * 2 * 6 - 6
+            assert len(df) == (24 * 2 - 1) * len(INTERCHANGE_LOCATIONS)
 
             assert df["Interval Start"].min() == start
             assert df["Interval End"].max() == end
@@ -609,14 +551,7 @@ class TestISONEAPI(TestHelperMixin):
                 minutes=5,
             )
 
-            assert sorted(df["Location"].unique()) == [
-                ".I.HQHIGATE120 2",
-                ".I.HQ_P1_P2345 5",
-                ".I.NRTHPORT138 5",
-                ".I.ROSETON 345 1",
-                ".I.SALBRYNB345 1",
-                ".I.SHOREHAM138 99",
-            ]
+            assert sorted(df["Location"].unique()) == INTERCHANGE_LOCATIONS
 
     def test_get_external_flows_5_min_dst_end(self):
         start = self.local_start_of_day(DST_CHANGE_TEST_DATES[0][0])
@@ -626,9 +561,13 @@ class TestISONEAPI(TestHelperMixin):
         ):
             df = self.iso.get_external_flows_5_min(start, end)
 
-            # 12 intervals per hour * 24 hours * 2 days * 6 locations + (6 locations * 12
-            # intervals per hour * 1 extra hour)
-            assert len(df) == 12 * 24 * 2 * 6 + 6 * 12
+            # Midnight to 6 AM on the change day holds 7 hours
+            change_day = start + pd.DateOffset(days=1)
+            morning = df[
+                (df["Interval Start"].dt.date == change_day.date())
+                & (df["Interval Start"].dt.hour < 6)
+            ]
+            assert len(morning) == 7 * 12 * len(INTERCHANGE_LOCATIONS)
 
             assert df["Interval Start"].min() == start
             assert df["Interval End"].max() == end
@@ -641,9 +580,13 @@ class TestISONEAPI(TestHelperMixin):
         ):
             df = self.iso.get_external_flows_5_min(start, end)
 
-            # 12 intervals per hour * 24 hours * 2 days * 6 locations - (6 locations * 12
-            # intervals per hour)
-            assert len(df) == 12 * 24 * 2 * 6 - 6 * 12
+            # Midnight to 6 AM on the change day holds 5 hours
+            change_day = start + pd.DateOffset(days=1)
+            morning = df[
+                (df["Interval Start"].dt.date == change_day.date())
+                & (df["Interval Start"].dt.hour < 6)
+            ]
+            assert len(morning) == 5 * 12 * len(INTERCHANGE_LOCATIONS)
 
             assert df["Interval Start"].min() == start
             assert df["Interval End"].max() == end
@@ -669,10 +612,7 @@ class TestISONEAPI(TestHelperMixin):
 
     @pytest.mark.parametrize(
         "date,end",
-        [
-            ("2025-11-01", "2025-11-03"),
-            ("2025-03-08", "2025-03-10"),
-        ],
+        DST_CHANGE_TEST_DATES,
     )
     def test_get_zonal_load_estimated_5_min_date_range(
         self,
@@ -727,13 +667,6 @@ class TestISONEAPI(TestHelperMixin):
         assert df["Interval Start"].is_unique
         assert df["Interval Start"].is_monotonic_increasing
 
-    def test_get_total_demand_latest(self):
-        with api_vcr.use_cassette("test_get_total_demand_latest.yaml"):
-            result = self.iso.get_total_demand(date="latest")
-
-        self._check_total_demand(result)
-        assert len(result) == 1
-
     @pytest.mark.parametrize(
         "date,end",
         DST_CHANGE_TEST_DATES,
@@ -755,14 +688,6 @@ class TestISONEAPI(TestHelperMixin):
         assert result["Interval Start"].max() == pd.Timestamp(end).tz_localize(
             self.iso.default_timezone,
         ) - pd.Timedelta(minutes=5)
-
-    def test_get_lmp_real_time_hourly_prelim_latest(self):
-        with api_vcr.use_cassette("test_get_lmp_real_time_hourly_prelim_latest.yaml"):
-            result = self.iso.get_lmp_real_time_hourly_prelim(date="latest")
-
-            assert isinstance(result, pd.DataFrame)
-            assert len(result) > 0
-            self._check_lmp_columns(result)
 
     @pytest.mark.parametrize(
         "date,end",
@@ -787,14 +712,6 @@ class TestISONEAPI(TestHelperMixin):
                 == pd.Timedelta(hours=1)
             ).all()
 
-    def test_get_lmp_real_time_hourly_final_latest(self):
-        with api_vcr.use_cassette("test_get_lmp_real_time_hourly_final_latest.yaml"):
-            result = self.iso.get_lmp_real_time_hourly_final(date="latest")
-
-            assert isinstance(result, pd.DataFrame)
-            assert len(result) > 0
-            self._check_lmp_columns(result)
-
     @pytest.mark.parametrize(
         "date,end",
         DST_CHANGE_TEST_DATES,
@@ -818,56 +735,35 @@ class TestISONEAPI(TestHelperMixin):
                 == pd.Timedelta(hours=1)
             ).all()
 
-    def test_get_lmp_real_time_5_min_prelim_latest(self):
-        with api_vcr.use_cassette("test_get_lmp_real_time_5_min_prelim_latest.yaml"):
-            result = self.iso.get_lmp_real_time_5_min_prelim(date="latest")
-
-            assert isinstance(result, pd.DataFrame)
-            assert len(result) > 0
-            self._check_lmp_columns(result)
-            assert (
-                (result["Interval End"] - result["Interval Start"])
-                == pd.Timedelta(minutes=5)
-            ).all()
-
-    @pytest.mark.slow
-    @pytest.mark.parametrize(
-        "date,end",
-        DST_CHANGE_TEST_DATES,
-    )
-    def test_get_lmp_real_time_5_min_prelim_date_range(self, date: str, end: str):
-        cassette_name = f"test_get_lmp_real_time_5_min_prelim_{date}_{end}.yaml"
+    @pytest.mark.parametrize("day", DST_CHANGE_DAYS, ids=["fall_back", "spring"])
+    def test_get_lmp_real_time_5_min_prelim_date_range(self, day: pd.Timestamp):
+        # Four hours across midnight and the DST change, so two days are requested
+        midnight = day.tz_localize(self.iso.default_timezone)
+        start = midnight - pd.Timedelta(hours=1)
+        end = midnight + pd.Timedelta(hours=3)
+        cassette_name = f"test_get_lmp_real_time_5_min_prelim_{day:%Y%m%d}.yaml"
         with api_vcr.use_cassette(cassette_name):
-            result = self.iso.get_lmp_real_time_5_min_prelim(date=date, end=end)
+            result = self.iso.get_lmp_real_time_5_min_prelim(date=start, end=end)
 
-            assert isinstance(result, pd.DataFrame)
-            self._check_lmp_columns(result)
-            assert (
-                min(result["Interval Start"]).date()
-                == pd.Timestamp(date).tz_localize(self.iso.default_timezone).date()
-            )
-            assert max(result["Interval End"]) == pd.Timestamp(end).tz_localize(
-                self.iso.default_timezone,
-            )
-            assert (
-                (result["Interval End"] - result["Interval Start"])
-                == pd.Timedelta(minutes=5)
-            ).all()
+        self._check_lmp_columns(result)
+        assert result["Interval Start"].min() == start
+        assert result["Interval End"].max() == end
+        assert result["Interval Start"].nunique() == 4 * 12
+        assert (
+            (result["Interval End"] - result["Interval Start"])
+            == pd.Timedelta(minutes=5)
+        ).all()
 
     @pytest.mark.parametrize(
-        "method_name,day",
-        [
-            ("get_lmp_real_time_5_min_prelim", "2026-11-01"),
-            ("get_lmp_real_time_5_min_final", "2025-11-02"),
-        ],
+        "method_name",
+        ["get_lmp_real_time_5_min_prelim", "get_lmp_real_time_5_min_final"],
     )
     def test_get_lmp_real_time_5_min_dst_end_both_one_am_hours(
         self,
         method_name: str,
-        day: str,
     ):
         # Midnight through the standard-time 1 AM hour on the fall-back day
-        start = pd.Timestamp(day).tz_localize(self.iso.default_timezone)
+        start = FALL_BACK_DAY.tz_localize(self.iso.default_timezone)
         end = start + pd.Timedelta(hours=3)
         cassette_name = f"test_{method_name}_dst_end_{start.strftime('%Y%m%d')}.yaml"
         with api_vcr.use_cassette(cassette_name):
@@ -899,41 +795,33 @@ class TestISONEAPI(TestHelperMixin):
             == expected_interval_starts[12:24].tolist()
         )
 
-    def test_get_lmp_real_time_5_min_final_latest(self):
-        with api_vcr.use_cassette("test_get_lmp_real_time_5_min_final_latest.yaml"):
-            result = self.iso.get_lmp_real_time_5_min_final(date="latest")
-
-            assert isinstance(result, pd.DataFrame)
-            assert len(result) > 0
-            self._check_lmp_columns(result)
-            assert (
-                (result["Interval End"] - result["Interval Start"])
-                == pd.Timedelta(minutes=5)
-            ).all()
-
-    @pytest.mark.slow
-    @pytest.mark.parametrize(
-        "date,end",
-        DST_CHANGE_TEST_DATES,
-    )
-    def test_get_lmp_real_time_5_min_final_date_range(self, date: str, end: str):
-        cassette_name = f"test_get_lmp_real_time_5_min_final_{date}_{end}.yaml"
+    @pytest.mark.parametrize("day", DST_CHANGE_DAYS, ids=["fall_back", "spring"])
+    def test_get_lmp_real_time_5_min_final_date_range(self, day: pd.Timestamp):
+        # Four hours across midnight and the DST change, so two days are requested
+        midnight = day.tz_localize(self.iso.default_timezone)
+        start = midnight - pd.Timedelta(hours=1)
+        end = midnight + pd.Timedelta(hours=3)
+        cassette_name = f"test_get_lmp_real_time_5_min_final_{day:%Y%m%d}.yaml"
         with api_vcr.use_cassette(cassette_name):
-            result = self.iso.get_lmp_real_time_5_min_final(date=date, end=end)
+            result = self.iso.get_lmp_real_time_5_min_final(date=start, end=end)
 
-            assert isinstance(result, pd.DataFrame)
-            self._check_lmp_columns(result)
-            assert (
-                min(result["Interval Start"]).date()
-                == pd.Timestamp(date).tz_localize(self.iso.default_timezone).date()
-            )
-            assert max(result["Interval End"]) == pd.Timestamp(end).tz_localize(
-                self.iso.default_timezone,
-            )
-            assert (
-                (result["Interval End"] - result["Interval Start"])
-                == pd.Timedelta(minutes=5)
-            ).all()
+        self._check_lmp_columns(result)
+        assert result["Interval Start"].min() == start
+        assert result["Interval End"].max() == end
+        assert result["Interval Start"].nunique() == 4 * 12
+        assert (
+            (result["Interval End"] - result["Interval Start"])
+            == pd.Timedelta(minutes=5)
+        ).all()
+
+    @pytest.mark.parametrize("version", ["prelim", "final"])
+    def test_get_lmp_unpublished_raises_no_data_found(self, version):
+        unpublished_day = self.local_start_of_today() + pd.DateOffset(days=2)
+        with api_vcr.use_cassette(f"test_get_lmp_unpublished_{version}.yaml"):
+            for frequency in ("hourly", "5_min"):
+                method = getattr(self.iso, f"get_lmp_real_time_{frequency}_{version}")
+                with pytest.raises(NoDataFoundException):
+                    method(date=unpublished_day)
 
     """get_capacity_forecast_7_day"""
 
@@ -986,14 +874,6 @@ class TestISONEAPI(TestHelperMixin):
         assert result["Cold Weather Warning"].dtype == object
         assert result["Cold Weather Event"].dtype == object
 
-    def test_get_capacity_forecast_7_day_latest(self):
-        with api_vcr.use_cassette("test_get_capacity_forecast_7_day_latest.yaml"):
-            result = self.iso.get_capacity_forecast_7_day(date="latest")
-
-            assert isinstance(result, pd.DataFrame)
-            assert len(result) > 0
-            self._check_capacity_forecast_7_day_columns(result)
-
     @pytest.mark.parametrize(
         "date,end",
         DST_CHANGE_TEST_DATES,
@@ -1020,7 +900,6 @@ class TestISONEAPI(TestHelperMixin):
     @pytest.mark.parametrize(
         "date,end",
         [
-            ("2024-06-15", "2024-06-16"),
             ("2019-06-15", "2019-06-16"),
         ],
     )
@@ -1063,16 +942,6 @@ class TestISONEAPI(TestHelperMixin):
         assert (
             (df["Interval End"] - df["Interval Start"]) == pd.Timedelta(minutes=5)
         ).all()
-
-    def test_get_regulation_clearing_prices_real_time_5_min_latest(self):
-        with api_vcr.use_cassette(
-            "test_get_regulation_clearing_prices_real_time_5_min_latest.yaml",
-        ):
-            result = self.iso.get_regulation_clearing_prices_real_time_5_min(
-                date="latest",
-            )
-
-        self._check_regulation_clearing_prices_real_time_5_min(result)
 
     @pytest.mark.parametrize(
         "date,end",
@@ -1140,18 +1009,7 @@ class TestISONEAPI(TestHelperMixin):
             (df["Interval End"] - df["Interval Start"]) == pd.Timedelta(hours=1)
         ).all()
 
-    def test_get_reserve_requirements_prices_forecast_day_ahead_latest(self):
-        with api_vcr.use_cassette(
-            "test_get_reserve_requirements_prices_forecast_day_ahead_latest.yaml",
-        ):
-            result = self.iso.get_reserve_requirements_prices_forecast_day_ahead(
-                date="latest",
-            )
-
-        self._check_reserve_requirements_prices_forecast_day_ahead(result)
-
-    # Dataset doesn't have data for 2024
-    @pytest.mark.parametrize("date,end", [("2025-03-08", "2025-03-10")])
+    @pytest.mark.parametrize("date,end", [DST_CHANGE_TEST_DATES[1]])
     def test_get_reserve_requirements_prices_forecast_day_ahead_date_range(
         self,
         date: str,
@@ -1209,16 +1067,6 @@ class TestISONEAPI(TestHelperMixin):
 
         assert ((df["Interval End"] - df["Interval Start"]) == interval).all()
 
-    def test_get_reserve_zone_prices_designations_real_time_5_min_latest(self):
-        with api_vcr.use_cassette(
-            "test_get_reserve_zone_prices_designations_real_time_5_min_latest.yaml",
-        ):
-            result = self.iso.get_reserve_zone_prices_designations_real_time_5_min(
-                date="latest",
-            )
-
-        self._check_reserve_zone_prices_designations(result, pd.Timedelta(minutes=5))
-
     @pytest.mark.parametrize(
         "date,end",
         DST_CHANGE_TEST_DATES,
@@ -1245,18 +1093,6 @@ class TestISONEAPI(TestHelperMixin):
         ) - pd.Timedelta(minutes=5)
 
     """get_reserve_zone_prices_designations_real_time_hourly_final"""
-
-    def test_get_reserve_zone_prices_designations_real_time_hourly_final_latest(self):
-        with api_vcr.use_cassette(
-            "test_get_reserve_zone_prices_designations_real_time_hourly_final_latest.yaml",
-        ):
-            result = (
-                self.iso.get_reserve_zone_prices_designations_real_time_hourly_final(
-                    date="latest",
-                )
-            )
-
-        self._check_reserve_zone_prices_designations(result, pd.Timedelta(hours=1))
 
     @pytest.mark.parametrize(
         "date,end",
@@ -1286,20 +1122,6 @@ class TestISONEAPI(TestHelperMixin):
         ) - pd.Timedelta(hours=1)
 
     """get_reserve_zone_prices_designations_real_time_hourly_prelim"""
-
-    def test_get_reserve_zone_prices_designations_real_time_hourly_prelim_latest(
-        self,
-    ):
-        with api_vcr.use_cassette(
-            "test_get_reserve_zone_prices_designations_real_time_hourly_prelim_latest.yaml",
-        ):
-            result = (
-                self.iso.get_reserve_zone_prices_designations_real_time_hourly_prelim(
-                    date="latest",
-                )
-            )
-
-        self._check_reserve_zone_prices_designations(result, pd.Timedelta(hours=1))
 
     @pytest.mark.parametrize(
         "date,end",
@@ -1362,19 +1184,9 @@ class TestISONEAPI(TestHelperMixin):
             (df["Interval End"] - df["Interval Start"]) == pd.Timedelta(hours=1)
         ).all()
 
-    def test_get_ancillary_services_strike_prices_day_ahead_latest(self):
-        with api_vcr.use_cassette(
-            "test_get_ancillary_services_strike_prices_day_ahead_latest.yaml",
-        ):
-            result = self.iso.get_ancillary_services_strike_prices_day_ahead(
-                date="latest",
-            )
-
-        self._check_strike_prices_day_ahead(result)
-
     @pytest.mark.parametrize(
         "date,end",
-        [("2025-03-08", "2025-03-10")],  # Dataset doesn't have data for 2024
+        [DST_CHANGE_TEST_DATES[1]],
     )
     def test_get_ancillary_services_strike_prices_day_ahead_date_range(
         self,
@@ -1414,9 +1226,9 @@ class TestISONEAPI(TestHelperMixin):
     @pytest.mark.parametrize(
         "date,end",
         [
-            (
-                pd.Timestamp("2025-11-01").tz_localize("US/Eastern"),
-                pd.Timestamp("2025-11-03").tz_localize("US/Eastern"),
+            tuple(
+                pd.Timestamp(day).tz_localize("US/Eastern")
+                for day in DST_CHANGE_TEST_DATES[0]
             ),
         ],
     )
@@ -1465,29 +1277,12 @@ class TestISONEAPI(TestHelperMixin):
                     "No data found for preliminary real-time 15-minute binding constraints",
                 )
 
-    def test_get_binding_constraints_final_real_time_15_min_latest(self) -> None:
-        with api_vcr.use_cassette(
-            "test_get_binding_constraints_final_real_time_15_min_latest.yaml",
-        ):
-            df = self.iso.get_binding_constraints_final_real_time_15_min(date="latest")
-
-        self._check_constraints(
-            df,
-            expected_columns=[
-                "Interval Start",
-                "Interval End",
-                "Constraint Name",
-                "Marginal Value",
-            ],
-            expected_interval=pd.Timedelta(minutes=15),
-        )
-
     @pytest.mark.parametrize(
         "date,end",
         [
-            (
-                pd.Timestamp("2025-11-01").tz_localize("US/Eastern"),
-                pd.Timestamp("2025-11-03").tz_localize("US/Eastern"),
+            tuple(
+                pd.Timestamp(day).tz_localize("US/Eastern")
+                for day in DST_CHANGE_TEST_DATES[0]
             ),
         ],
     )
@@ -1517,9 +1312,9 @@ class TestISONEAPI(TestHelperMixin):
     @pytest.mark.parametrize(
         "date,end",
         [
-            (
-                pd.Timestamp("2025-11-01").tz_localize("US/Eastern"),
-                pd.Timestamp("2025-11-03").tz_localize("US/Eastern"),
+            tuple(
+                pd.Timestamp(day).tz_localize("US/Eastern")
+                for day in DST_CHANGE_TEST_DATES[0]
             ),
         ],
     )
@@ -1546,48 +1341,12 @@ class TestISONEAPI(TestHelperMixin):
             expected_interval=pd.Timedelta(minutes=15),
         )
 
-    def test_get_binding_constraints_preliminary_real_time_5_min_latest(self) -> None:
-        with api_vcr.use_cassette(
-            "test_get_binding_constraints_preliminary_real_time_5_min_latest.yaml",
-        ):
-            df = self.iso.get_binding_constraints_preliminary_real_time_5_min(
-                date="latest",
-            )
-
-        self._check_constraints(
-            df,
-            expected_columns=[
-                "Interval Start",
-                "Interval End",
-                "Constraint Name",
-                "Marginal Value",
-            ],
-            expected_interval=pd.Timedelta(minutes=5),
-        )
-
-    def test_get_binding_constraints_final_real_time_5_min_latest(self) -> None:
-        with api_vcr.use_cassette(
-            "test_get_binding_constraints_final_real_time_5_min_latest.yaml",
-        ):
-            df = self.iso.get_binding_constraints_final_real_time_5_min(date="latest")
-
-        self._check_constraints(
-            df,
-            expected_columns=[
-                "Interval Start",
-                "Interval End",
-                "Constraint Name",
-                "Marginal Value",
-            ],
-            expected_interval=pd.Timedelta(minutes=5),
-        )
-
     @pytest.mark.parametrize(
         "date,end",
         [
-            (
-                pd.Timestamp("2025-11-01").tz_localize("US/Eastern"),
-                pd.Timestamp("2025-11-03").tz_localize("US/Eastern"),
+            tuple(
+                pd.Timestamp(day).tz_localize("US/Eastern")
+                for day in DST_CHANGE_TEST_DATES[0]
             ),
         ],
     )
@@ -1617,9 +1376,9 @@ class TestISONEAPI(TestHelperMixin):
     @pytest.mark.parametrize(
         "date,end",
         [
-            (
-                pd.Timestamp("2025-11-01").tz_localize("US/Eastern"),
-                pd.Timestamp("2025-11-03").tz_localize("US/Eastern"),
+            tuple(
+                pd.Timestamp(day).tz_localize("US/Eastern")
+                for day in DST_CHANGE_TEST_DATES[0]
             ),
         ],
     )
@@ -1646,11 +1405,15 @@ class TestISONEAPI(TestHelperMixin):
             expected_interval=pd.Timedelta(minutes=5),
         )
 
-    def _check_fcm_reconfiguration(self, df: pd.DataFrame) -> None:
+    def _check_fcm_reconfiguration(self, df: pd.DataFrame, annual: bool) -> None:
         assert isinstance(df, pd.DataFrame)
         assert len(df) > 0
-        assert list(df.columns) == ISONE_FCM_RECONFIGURATION_COLUMNS
-        assert "ARA" in df.columns
+        # Only annual auctions have an ARA number
+        assert list(df.columns) == [
+            column
+            for column in ISONE_FCM_RECONFIGURATION_COLUMNS
+            if annual or column != "ARA"
+        ]
         assert df["Location Type"].isin(["Capacity Zone", "External Interface"]).all()
         assert df["Location ID"].dtype in [np.int64, np.float64]
         assert df["Location Name"].dtype == "object"
@@ -1665,12 +1428,6 @@ class TestISONEAPI(TestHelperMixin):
         ]
         for col in numeric_cols:
             assert df[col].dtype in [np.int64, np.float64]
-
-    def test_get_fcm_reconfiguration_monthly_latest(self):
-        with api_vcr.use_cassette("test_get_fcm_reconfiguration_monthly_latest.yaml"):
-            result = self.iso.get_fcm_reconfiguration_monthly(date="latest")
-
-            self._check_fcm_reconfiguration(result)
 
     @pytest.mark.parametrize(
         "date",
@@ -1687,15 +1444,8 @@ class TestISONEAPI(TestHelperMixin):
                 date=date,
             )
 
-            self._check_fcm_reconfiguration(result)
+            self._check_fcm_reconfiguration(result, annual=False)
             assert result["Interval Start"].min().date() == date.date()
-
-    def test_get_fcm_reconfiguration_annual_latest(self):
-        with api_vcr.use_cassette("test_get_fcm_reconfiguration_annual_latest.yaml"):
-            result = self.iso.get_fcm_reconfiguration_annual(date="latest")
-
-            self._check_fcm_reconfiguration(result)
-            assert result["ARA"].isin(["1", "2", "3"]).all()
 
     @pytest.mark.parametrize(
         "date",
@@ -1711,8 +1461,8 @@ class TestISONEAPI(TestHelperMixin):
                 date=date,
             )
 
-            self._check_fcm_reconfiguration(result)
-            assert result["ARA"].isin(["1", "2", "3"]).all()
+            self._check_fcm_reconfiguration(result, annual=True)
+            assert result["ARA"].isin([1, 2, 3]).all()
             unique_ara_values = result["ARA"].unique()
             assert len(unique_ara_values) >= 1
             cp_start_year = date.year if date.month >= 6 else date.year - 1

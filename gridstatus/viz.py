@@ -44,9 +44,8 @@ def dam_heat_map(df):
 
 def load_over_time(df, iso=None):
     """Create a line graph of load dataframe"""
-    y = "Load"
-    if len(df.columns) > 3:
-        y = df.columns[2:]
+    # Leaves out the time columns, which can't share an axis with the load
+    y = df.select_dtypes("number").columns.tolist()
 
     title = "Load Over Time"
     if iso:

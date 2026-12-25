@@ -1,4 +1,5 @@
 import argparse
+import io
 import json
 import os
 import random
@@ -13,7 +14,12 @@ from requests import status_codes
 from tqdm import tqdm
 
 from gridstatus import utils
-from gridstatus.base import Markets, NoDataFoundException
+from gridstatus.base import (
+    LATEST_NOT_SUPPORTED,
+    Markets,
+    NoDataFoundException,
+    NotSupported,
+)
 from gridstatus.decorators import support_date_range
 from gridstatus.ercot import (
     CAPPED_TO_LEGACY_COLUMNS,
@@ -51,6 +57,8 @@ TOKEN_EXPIRATION_SECONDS = 3600
 CONNECT_TIMEOUT_SECONDS = 10
 READ_TIMEOUT_SECONDS = 15
 REQUEST_TIMEOUT = (CONNECT_TIMEOUT_SECONDS, READ_TIMEOUT_SECONDS)
+# ERCOT took 21 to 37 seconds to start sending a download of 582 documents
+BULK_DOWNLOAD_READ_TIMEOUT_SECONDS = 90
 
 # Number of historical links to fetch at once. The max is 1_000
 DEFAULT_HISTORICAL_SIZE = 1_000
@@ -260,9 +268,6 @@ class ErcotAPI:
         # maximum batch size support by ERCOT API is 1000
         self.batch_size = min(max(1, batch_size), 1_000)
 
-    def _local_now(self):
-        return pd.Timestamp("now", tz=self.default_timezone)
-
     def _local_start_of_today(self):
         return pd.Timestamp("now", tz=self.default_timezone).floor("d")
 
@@ -302,6 +307,11 @@ class ErcotAPI:
             data=payload,
             timeout=REQUEST_TIMEOUT,
         )
+        # Only the status goes in the error, since the body can hold credentials
+        error_message = f"Failed to obtain token (HTTP {response.status_code})"
+        if response.status_code != status_codes.codes.OK:
+            raise Exception(error_message)
+
         response_data = response.json()
 
         if "id_token" in response_data:
@@ -309,7 +319,7 @@ class ErcotAPI:
             self.token_expiry = time.time() + TOKEN_EXPIRATION_SECONDS
 
         else:
-            raise Exception("Failed to obtain token")
+            raise Exception(error_message)
 
     def refresh_token_if_needed(self):
         if not self.token or time.time() >= self.token_expiry:
@@ -335,13 +345,15 @@ class ErcotAPI:
         parse_json: bool = True,
         method: str = "GET",
         api: APITypeEnum = APITypeEnum.PUBLIC_API,
+        read_timeout: int = READ_TIMEOUT_SECONDS,
     ):
         logger.info(
             f"Requesting url: {url} with params: {api_params}",
         )
 
         # make request with exponential backoff retry strategy
-        # Retries on rate limiting (HTTP 429) and read timeouts.
+        # Retries on rate limiting (HTTP 429), server errors (HTTP 5xx) and read
+        # timeouts.
         # Connect timeouts raise immediately.
         retries = 0
         delay = self.initial_delay
@@ -355,14 +367,14 @@ class ErcotAPI:
                         url,
                         headers=self.headers(api=api),
                         json=api_params,
-                        timeout=REQUEST_TIMEOUT,
+                        timeout=(CONNECT_TIMEOUT_SECONDS, read_timeout),
                     )
                 else:
                     response = requests.get(
                         url,
                         headers=self.headers(api=api),
                         params=api_params,
-                        timeout=REQUEST_TIMEOUT,
+                        timeout=(CONNECT_TIMEOUT_SECONDS, read_timeout),
                     )
 
                 if response.status_code == status_codes.codes.OK:
@@ -375,6 +387,11 @@ class ErcotAPI:
                     retry_after = response.headers.get("Retry-After", "")
                     if retry_after.isdigit():
                         wait = min(int(retry_after), MAX_RATE_LIMIT_WAIT_SECONDS)
+                elif (
+                    response.status_code >= status_codes.codes.INTERNAL_SERVER_ERROR
+                    and retries < self.max_retries
+                ):
+                    reason = f"Server error {response.status_code}"
                 else:
                     response.raise_for_status()
 
@@ -388,8 +405,9 @@ class ErcotAPI:
                     f" {url} with params {api_params}",
                 )
 
-            if wait is None:
-                wait = delay
+            # Retry-After can say 1 second while a longer limit still applies, so
+            # never wait less than the backoff delay
+            wait = max(wait or 0, delay)
             logger.warning(
                 f"Warn: {reason}: waiting {wait} seconds before retry"
                 f" {retries}/{self.max_retries}"
@@ -397,6 +415,9 @@ class ErcotAPI:
             )
             time.sleep(wait + random.uniform(0, wait * 0.1))
             delay *= 2
+
+    def _download_zip(self, url: str) -> ZipFile:
+        return ZipFile(io.BytesIO(self.make_api_call(url, parse_json=False)))
 
     def get_public_reports(self):
         # General information about the public reports
@@ -456,8 +477,7 @@ class ErcotAPI:
         verbose=False,
     ):
         if date == "latest":
-            date = self._local_now() - pd.Timedelta(hours=1)
-            end = self._local_now()
+            raise NotSupported(LATEST_NOT_SUPPORTED)
 
         end = self._handle_end_date(date, end, days_to_add_if_no_end=1)
 
@@ -621,8 +641,7 @@ class ErcotAPI:
         verbose=False,
     ):
         if date == "latest":
-            date = self._local_now() - pd.Timedelta(hours=1)
-            end = self._local_now()
+            raise NotSupported(LATEST_NOT_SUPPORTED)
 
         end = self._handle_end_date(date, end, days_to_add_if_no_end=1)
 
@@ -1069,8 +1088,7 @@ class ErcotAPI:
         """Get Ancillary Services Prices
 
         Arguments:
-            date (str): the date to fetch prices for. Can be "latest" to fetch the next
-                day's prices.
+            date (str): the date to fetch prices for.
             end (str, optional): the end date to fetch prices for. Defaults to None.
             verbose (bool, optional): print verbose output. Defaults to False.
 
@@ -1088,7 +1106,7 @@ class ErcotAPI:
         verbose: bool = False,
     ) -> pd.DataFrame:
         if date == "latest":
-            return self.get_mcpc_data("today", verbose=verbose)
+            raise NotSupported(LATEST_NOT_SUPPORTED)
 
         end = self._handle_end_date(date, end, days_to_add_if_no_end=1)
 
@@ -1144,8 +1162,7 @@ class ErcotAPI:
         """Get Market Clearing Price for Capacity (MCPC) Day-Ahead Market
 
         Arguments:
-            date (str): the date to fetch prices for. Can be "latest" to fetch the next
-                day's prices.
+            date (str): the date to fetch prices for.
             end (str, optional): the end date to fetch prices for. Defaults to None.
             verbose (bool, optional): print verbose output. Defaults to False.
 
@@ -1183,8 +1200,7 @@ class ErcotAPI:
         filtered by the DAM posted date, which runs the day before delivery.
 
         Arguments:
-            date (str): the delivery date to fetch offer curves for. Can be
-                "latest" to fetch the next day's curves.
+            date (str): the delivery date to fetch offer curves for.
             end (str, optional): the end delivery date. Defaults to None.
             verbose (bool, optional): print verbose output. Defaults to False.
 
@@ -1193,7 +1209,7 @@ class ErcotAPI:
             Interval End, AS Type, Price, and Quantity.
         """
         if date == "latest":
-            return self.get_dam_asdc_aggregated("today", verbose=verbose)
+            raise NotSupported(LATEST_NOT_SUPPORTED)
 
         end = self._handle_end_date(date, end, days_to_add_if_no_end=1)
 
@@ -1248,9 +1264,8 @@ class ErcotAPI:
 
         dfs = [
             self.ercot._handle_as_reports_file(
-                url,
+                self._download_zip(url),
                 verbose=verbose,
-                headers=self.headers(),
             )
             for url in urls
         ]
@@ -1279,7 +1294,7 @@ class ErcotAPI:
             pandas.DataFrame: A DataFrame with DAM ancillary services reports
         """
         if date == "latest":
-            date = self.local_start_of_today() - pd.DateOffset(days=2)
+            raise NotSupported(LATEST_NOT_SUPPORTED)
 
         offset = pd.DateOffset(days=2)
 
@@ -1302,9 +1317,8 @@ class ErcotAPI:
 
         dfs = [
             self.ercot._handle_as_reports_dam_file(
-                url,
+                self._download_zip(url),
                 verbose=verbose,
-                headers=self.headers(),
             )
             for url in urls
         ]
@@ -1336,7 +1350,7 @@ class ErcotAPI:
             pandas.DataFrame: A DataFrame with SCED ancillary services offers
         """
         if date == "latest":
-            date = self.local_start_of_today() - pd.DateOffset(days=2)
+            raise NotSupported(LATEST_NOT_SUPPORTED)
 
         offset = pd.DateOffset(days=2)
 
@@ -1359,9 +1373,8 @@ class ErcotAPI:
 
         dfs = [
             self.ercot._handle_as_reports_sced_file(
-                url,
+                self._download_zip(url),
                 verbose=verbose,
-                headers=self.headers(),
             )
             for url in urls
         ]
@@ -1469,7 +1482,7 @@ class ErcotAPI:
             pandas.DataFrame: A DataFrame with ancillary services plans
         """
         if date == "latest":
-            return self.get_as_plan("today", verbose=verbose)
+            raise NotSupported(LATEST_NOT_SUPPORTED)
 
         if not end:
             end = self._handle_end_date(date, end, days_to_add_if_no_end=1)
@@ -1492,8 +1505,7 @@ class ErcotAPI:
         """Get Locational Marginal Prices by Settlement Point
 
         Arguments:
-            date (str): the date to fetch prices for. Can be "latest" to fetch the next
-                day's prices.
+            date (str): the date to fetch prices for.
             end (str, optional): the end date to fetch prices for. Defaults to None.
             verbose (bool, optional): print verbose output. Defaults to False.
 
@@ -1501,7 +1513,7 @@ class ErcotAPI:
             pandas.DataFrame: A DataFrame with locational marginal prices
         """
         if date == "latest":
-            return self.get_lmp_by_settlement_point("today", verbose=verbose)
+            raise NotSupported(LATEST_NOT_SUPPORTED)
 
         end = self._handle_end_date(date, end, days_to_add_if_no_end=1)
 
@@ -1523,6 +1535,11 @@ class ErcotAPI:
                 page_size=DEFAULT_PAGE_SIZE,
                 verbose=verbose,
                 **api_params,
+            )
+
+        if data.empty:
+            raise NoDataFoundException(
+                f"No settlement point prices from {date} to {end}",
             )
 
         data = self.ercot._handle_lmp_df(df=data, verbose=verbose)
@@ -1568,7 +1585,7 @@ class ErcotAPI:
             pandas.DataFrame: A DataFrame with hourly resource outage capacity reports
         """
         if date == "latest":
-            return self.get_hourly_resource_outage_capacity("today", verbose=verbose)
+            raise NotSupported(LATEST_NOT_SUPPORTED)
 
         end = self._handle_end_date(date, end, days_to_add_if_no_end=1)
 
@@ -1622,9 +1639,7 @@ class ErcotAPI:
         Data from https://data.ercot.com/data-product-archive/NP6-787-CD
         """
         if date == "latest":
-            # Set the date to a few minutes ago to ensure we get the latest data
-            date = pd.Timestamp.now(tz=self.default_timezone) - pd.Timedelta(minutes=15)
-            end = None
+            raise NotSupported(LATEST_NOT_SUPPORTED)
 
         if self._should_use_historical(date):
             end = self._handle_end_date(date, end, days_to_add_if_no_end=1)
@@ -1700,7 +1715,7 @@ class ErcotAPI:
         (requires login)
         """
         if date == "latest":
-            return self.get_lmp_by_bus_dam("today", verbose=verbose)
+            raise NotSupported(LATEST_NOT_SUPPORTED)
 
         # The Ercot API needs to have a start and end filter date, so we must set it.
         # To ensure we get all the data for the given date, we set the end date to the
@@ -1736,8 +1751,7 @@ class ErcotAPI:
         """Get Day-Ahead Market Shadow Prices
 
         Arguments:
-            date (str): the date to fetch shadow prices for. Can be "latest" to fetch
-                the next day's shadow prices.
+            date (str): the date to fetch shadow prices for.
             end (str, optional): the end date to fetch shadow prices for. Defaults to None.
             verbose (bool, optional): print verbose output. Defaults to False.
 
@@ -1745,7 +1759,7 @@ class ErcotAPI:
             pandas.DataFrame: A DataFrame with day-ahead market shadow prices
         """
         if date == "latest":
-            return self.get_shadow_prices_dam("today", verbose=verbose)
+            raise NotSupported(LATEST_NOT_SUPPORTED)
 
         # The Ercot API needs to have a start and end filter date, so we must set it.
         # To ensure we get all the data for the given date, we set the end date to the
@@ -1787,7 +1801,7 @@ class ErcotAPI:
         """Get Real-Time Market Shadow Prices
 
         Arguments:
-            date (str): the date to fetch shadow prices for. Can be "latest".
+            date (str): the date to fetch shadow prices for.
             end (str, optional): the end date to fetch shadow prices for. Defaults to None.
             verbose (bool, optional): print verbose output. Defaults to False.
 
@@ -1795,7 +1809,7 @@ class ErcotAPI:
             pandas.DataFrame: A DataFrame with real-time market shadow prices
         """
         if date == "latest":
-            return self.get_shadow_prices_sced("today", verbose=verbose)
+            raise NotSupported(LATEST_NOT_SUPPORTED)
 
         # The Ercot API needs to have a start and end filter date, so we must set it.
         # To ensure we get all the data for the given date, we set the end date to the
@@ -1867,7 +1881,7 @@ class ErcotAPI:
             pandas.DataFrame: A DataFrame with settlement point prices
         """
         if date == "latest":
-            return self.get_spp_by_settlement_point("today", verbose=verbose)
+            raise NotSupported(LATEST_NOT_SUPPORTED)
 
         end = self._handle_end_date(date, end, days_to_add_if_no_end=1)
 
@@ -1904,7 +1918,7 @@ class ErcotAPI:
             pandas.DataFrame: A DataFrame with settlement point prices
         """
         if date == "latest":
-            return self.get_spp_day_ahead_hourly("today", verbose=verbose)
+            raise NotSupported(LATEST_NOT_SUPPORTED)
 
         end = self._handle_end_date(date, end, days_to_add_if_no_end=1)
 
@@ -2129,10 +2143,7 @@ class ErcotAPI:
         verbose: bool = False,
     ) -> pd.DataFrame:
         if date == "latest":
-            return self.get_system_load_charging_4_seconds(
-                "today",
-                verbose=verbose,
-            )
+            raise NotSupported(LATEST_NOT_SUPPORTED)
 
         api_params = {"AGCExecTimeFrom": date, "AGCExecTimeTo": end}
 
@@ -2151,14 +2162,9 @@ class ErcotAPI:
         # same system demand and charging values and must be duplicates because the odds
         # of these values being the same one hour apart is infinitesimal. So, we drop
         # one of rows 1 and 3 and don't use the UTC time.
-        if (
-            # DST transition check
-            pd.to_datetime(data["AGCExecTime"].min()).tz
-            != pd.to_datetime(data["AGCExecTime"].max()).tz
-        ):
-            data = data.drop_duplicates(
-                subset=["AGCExecTime", "DSTFlag", "SystemDemand"],
-            )
+        data = data.drop_duplicates(
+            subset=["AGCExecTime", "DSTFlag", "SystemDemand"],
+        )
 
         data["AGCExecTime"] = pd.to_datetime(data["AGCExecTime"]).dt.tz_localize(
             self.default_timezone,
@@ -2243,15 +2249,15 @@ class ErcotAPI:
             verbose,
             api=api,
         )
-        links = [link for link, _ in links_and_post_datetimes]
-        doc_ids = [link.split("=")[-1] for link in links]
-        posted_datetimes = [tup[1] for tup in links_and_post_datetimes]
-
         if not links_and_post_datetimes:
             raise NoDataFoundException(
                 f"No historical data links found for {endpoint} with",
                 f"time range {start_date} to {end_date}",
             )
+
+        links = [link for link, _ in links_and_post_datetimes]
+        doc_ids = [link.split("=")[-1] for link in links]
+        posted_datetimes = [posted for _, posted in links_and_post_datetimes]
 
         if bulk_download:
             logger.debug("Bulk downloading historical data")
@@ -2263,7 +2269,10 @@ class ErcotAPI:
             )
         else:
             logger.debug("Individually downloading historical data")
-            files = self._individually_download_documents(links=links, verbose=verbose)
+            files = self._individually_download_documents(
+                links=links,
+                verbose=verbose,
+            )
 
         if not read_as_csv:
             # Only return the bytes (not the filenames)
@@ -2288,6 +2297,12 @@ class ErcotAPI:
                 # Store filename for xhr detection (prefer filename from zip, fallback to link)
                 df["_source_filename"] = filename if filename else link
             dfs.append(df)
+
+        if not dfs:
+            raise NoDataFoundException(
+                f"The {emil_id} archive can't serve any document posted from "
+                f"{start_date} to {end_date}",
+            )
 
         return pd.concat(dfs)
 
@@ -2363,6 +2378,7 @@ class ErcotAPI:
                     api_params=payload,
                     parse_json=False,
                     method="POST",
+                    read_timeout=BULK_DOWNLOAD_READ_TIMEOUT_SECONDS,
                 )
             except requests.exceptions.HTTPError as error:
                 if error.response.status_code != status_codes.codes.BAD_REQUEST:
@@ -2440,7 +2456,8 @@ class ErcotAPI:
 
         meta = response["_meta"]
         total_pages = meta["totalPages"]
-        archives = response["archives"]
+        # A listing with no documents has no "archives" key
+        archives = response.get("archives", [])
 
         with self._create_progress_bar(
             total_pages,

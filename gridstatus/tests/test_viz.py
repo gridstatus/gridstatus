@@ -28,14 +28,35 @@ def test_dam_heat_map(explicit_hour):
     assert "01/15/2026" in fig.layout.title.text
 
 
-@pytest.mark.skip(reason="Failed. TODO Fix")
 def test_load_over_time():
     iso = gridstatus.CAISO()
-
-    df = iso.get_load("today")
+    today = pd.Timestamp.now(tz=iso.default_timezone).normalize()
+    df = iso.get_load(today - pd.DateOffset(days=1))
 
     fig = gridstatus.viz.load_over_time(df)
     assert isinstance(fig, plotly.graph_objs._figure.Figure)
+    assert [trace.name for trace in fig.data] == ["Load"]
+    assert list(fig.data[0].y) == df["Load"].tolist()
+    assert fig.layout.title.text == "Load Over Time"
 
     fig = gridstatus.viz.load_over_time(df, iso="CAISO")
-    assert isinstance(fig, plotly.graph_objs._figure.Figure)
+    assert fig.layout.title.text == "Load Over Time - CAISO"
+
+
+def test_load_over_time_draws_a_line_for_each_area():
+    time = pd.date_range("2026-01-15", periods=2, freq="h", tz="US/Pacific")
+    df = pd.DataFrame(
+        {
+            "Time": time,
+            "Interval Start": time,
+            "Interval End": time + pd.Timedelta(hours=1),
+            "Load": [30, 40],
+            "West": [10, 15],
+        },
+    )
+
+    fig = gridstatus.viz.load_over_time(df)
+    assert {trace.name: list(trace.y) for trace in fig.data} == {
+        "Load": [30, 40],
+        "West": [10, 15],
+    }

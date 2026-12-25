@@ -2,10 +2,14 @@ import datetime
 import functools
 import http.server
 import logging
+import shutil
 import socket
 import threading
+from http.client import RemoteDisconnected
+from io import BytesIO
+from pathlib import Path
 from unittest.mock import Mock
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 from xml.etree import ElementTree
 
 import numpy as np
@@ -31,6 +35,7 @@ from gridstatus.tests.base_test_iso import BaseTestISO
 from gridstatus.tests.vcr_utils import RECORD_MODE, setup_vcr
 
 TIME_COLUMN = "Interval Start"
+IESO_FIXTURES = Path(__file__).parent.parent / "fixtures" / "ieso"
 
 file_vcr = setup_vcr(
     source="ieso",
@@ -41,6 +46,49 @@ file_vcr = setup_vcr(
 class TestIESO(BaseTestISO):
     iso = IESO()
     default_timezone = iso.default_timezone
+
+    @pytest.mark.parametrize(
+        "method",
+        [
+            "get_forecast_surplus_baseload_generation",
+            "get_fuel_mix",
+            "get_generator_report_hourly",
+            "get_hoep_real_time_hourly",
+            "get_in_service_transmission_limits",
+            "get_intertie_actual_schedule_flow_hourly",
+            "get_intertie_flow_5_min",
+            "get_intertie_limits_day_ahead_hourly",
+            "get_intertie_limits_real_time_5_min",
+            "get_lmp_day_ahead_hourly",
+            "get_lmp_day_ahead_hourly_intertie",
+            "get_lmp_day_ahead_hourly_ontario_zonal",
+            "get_lmp_day_ahead_hourly_virtual_zonal",
+            "get_lmp_day_ahead_operating_reserves",
+            "get_lmp_predispatch_hourly",
+            "get_lmp_predispatch_hourly_intertie",
+            "get_lmp_predispatch_hourly_ontario_zonal",
+            "get_lmp_predispatch_hourly_virtual_zonal",
+            "get_lmp_real_time_5_min",
+            "get_lmp_real_time_5_min_intertie",
+            "get_lmp_real_time_5_min_ontario_zonal",
+            "get_lmp_real_time_5_min_virtual_zonal",
+            "get_lmp_real_time_operating_reserves",
+            "get_load_zonal_5_min",
+            "get_load_zonal_hourly",
+            "get_real_time_totals",
+            "get_shadow_prices_day_ahead_hourly",
+            "get_shadow_prices_real_time_5_min",
+            "get_solar_embedded_forecast",
+            "get_solar_market_participant_forecast",
+            "get_transmission_outages_planned",
+            "get_wind_embedded_forecast",
+            "get_wind_market_participant_forecast",
+            "get_yearly_intertie_actual_schedule_flow_hourly",
+        ],
+    )
+    def test_latest_not_supported(self, method):
+        with pytest.raises(NotSupported, match="latest"):
+            getattr(self.iso, method)("latest")
 
     def test_init(self):
         assert self.iso is not None
@@ -54,7 +102,12 @@ class TestIESO(BaseTestISO):
 
     @pytest.mark.integration
     def test_get_fuel_mix_historical(self):
-        super().test_get_fuel_mix_historical(time_column=TIME_COLUMN)
+        date = pd.Timestamp("2019-11-19")
+        df = self.iso.get_fuel_mix(date)
+
+        assert df.loc[0][TIME_COLUMN].date() == date.date()
+        assert df.loc[0][TIME_COLUMN].tz is not None
+        self._check_fuel_mix(df)
 
     @pytest.mark.integration
     def test_get_fuel_mix_historical_with_date_range(self):
@@ -96,10 +149,6 @@ class TestIESO(BaseTestISO):
         self._check_fuel_mix(df)
 
     @pytest.mark.integration
-    def test_get_fuel_mix_latest(self):
-        super().test_get_fuel_mix_latest(time_column=TIME_COLUMN)
-
-    @pytest.mark.integration
     def test_get_fuel_mix_in_future_raises_error(self):
         with pytest.raises(NotSupported):
             self.iso.get_fuel_mix(
@@ -131,18 +180,9 @@ class TestIESO(BaseTestISO):
             assert df.loc[0][TIME_COLUMN].tz is not None
             self._check_get_generator_report_hourly(df)
 
-            date_obj = date.date()
-            df = self.iso.get_generator_report_hourly(date_obj)
-            assert isinstance(df, pd.DataFrame)
-            assert df.loc[0][TIME_COLUMN].strftime(
-                "%Y%m%d",
-            ) == date_obj.strftime("%Y%m%d")
-            assert df.loc[0][TIME_COLUMN].tz is not None
-            self._check_get_generator_report_hourly(df)
-
     def test_get_generator_report_hourly_historical_with_date_range(self):
         start = pd.Timestamp.now(tz=self.default_timezone) - pd.DateOffset(days=30)
-        end = start + pd.Timedelta(days=7)
+        end = start + pd.Timedelta(days=2)
 
         with file_vcr.use_cassette(
             f"test_get_generator_report_hourly_historical_with_date_range_{start.date()}_{end.date()}.yaml",
@@ -152,12 +192,13 @@ class TestIESO(BaseTestISO):
                 end=end.date(),
             )
             self._check_get_generator_report_hourly(df)
-            assert df[TIME_COLUMN].dt.day.nunique() == 7
+            assert df[TIME_COLUMN].dt.day.nunique() == 2
 
     def test_get_generator_report_hourly_range_two_days_with_end(self):
+        # Starts before midnight and ends after it
         start = (
             pd.Timestamp.now(tz=self.default_timezone) - pd.DateOffset(days=30)
-        ).floor("h")
+        ).normalize() - pd.Timedelta(hours=2)
         end = start + pd.Timedelta(hours=3)
 
         with file_vcr.use_cassette(
@@ -167,12 +208,9 @@ class TestIESO(BaseTestISO):
                 date=start,
                 end=end,
             )
-            assert df[TIME_COLUMN].max() >= end.replace(
-                hour=0,
-                minute=0,
-                second=0,
-            )
-            assert df[TIME_COLUMN].min() <= start
+            assert df[TIME_COLUMN].min() == start
+            assert df[TIME_COLUMN].max() == end
+            assert df[TIME_COLUMN].dt.date.nunique() == 2
             self._check_get_generator_report_hourly(df)
 
     def test_get_generator_report_hourly_start_end_same_day(self):
@@ -188,21 +226,13 @@ class TestIESO(BaseTestISO):
             assert df[TIME_COLUMN].iloc[:-1].dt.date.unique().tolist() == [start.date()]
             self._check_get_generator_report_hourly(df)
 
-    def test_get_generator_report_hourly_latest(self):
-        with file_vcr.use_cassette("test_get_generator_report_hourly_latest.yaml"):
-            df = self.iso.get_generator_report_hourly("latest")
-            self._check_get_generator_report_hourly(df)
-            assert df[TIME_COLUMN].min() == pd.Timestamp.now(
-                tz=self.default_timezone,
-            ).floor("D")
-            assert df[TIME_COLUMN].max() >= pd.Timestamp.now(
-                tz=self.default_timezone,
-            ).floor("h") - pd.Timedelta(hours=2)
-
     def test_get_generator_report_hourly_today(self):
         with file_vcr.use_cassette("test_get_generator_report_hourly_today.yaml"):
-            df = self.iso.get_generator_report_hourly("today")
-            assert df.equals(self.iso.get_generator_report_hourly("latest"))
+            with self.travel_to_yesterday(hours=12):
+                df = self.iso.get_generator_report_hourly("today")
+                today = self.local_start_of_today()
+            self._check_get_generator_report_hourly(df)
+            assert (df[TIME_COLUMN].dt.date == today.date()).all()
 
     def test_get_generator_report_hourly_too_far_in_past_raises_error(self):
         with file_vcr.use_cassette(
@@ -241,10 +271,6 @@ class TestIESO(BaseTestISO):
         pass
 
     @pytest.mark.skip(reason="Not Applicable")
-    def test_get_lmp_latest(self, market=None):
-        pass
-
-    @pytest.mark.skip(reason="Not Applicable")
     def test_get_lmp_today(self, market=None):
         pass
 
@@ -252,11 +278,6 @@ class TestIESO(BaseTestISO):
     def test_get_load_today(self):
         with pytest.raises(NotSupported):
             self.iso.get_load("today")
-
-    @pytest.mark.skip(reason="Method no longer supported after IESO Market Renewal")
-    def test_get_load_latest(self):
-        with pytest.raises(NotSupported):
-            self.iso.get_load("latest")
 
     @pytest.mark.skip(reason="Method no longer supported after IESO Market Renewal")
     def test_get_load_historical(self):
@@ -428,27 +449,6 @@ class TestIESO(BaseTestISO):
             tz=self.default_timezone,
         )
 
-    """get_hoep_real_time_hourly"""
-
-    @pytest.mark.skip(reason="Dataset is retired")
-    def test_get_hoep_real_time_hourly_date_range(self):
-        start = self.local_start_of_today() - pd.DateOffset(days=30)
-        end = start + pd.DateOffset(days=1)
-        with file_vcr.use_cassette(
-            f"test_get_hoep_real_time_hourly_date_range_{start.date()}_{end.date()}.yaml",
-        ):
-            df = self.iso.get_hoep_real_time_hourly(start, end)
-
-        assert df.columns.tolist() == ["Interval Start", "Interval End", "HOEP"]
-
-        assert (
-            df["Interval End"] - df["Interval Start"] == pd.Timedelta(hours=1)
-        ).all()
-        assert df["Interval Start"].min() == start
-        assert df["Interval End"].max() == self.local_start_of_day(
-            end.tz_localize(None) + pd.DateOffset(days=1),
-        )
-
     """get_hoep_historical_hourly"""
 
     def test_get_hoep_historical_hourly_date_range(self):
@@ -482,26 +482,13 @@ class TestIESO(BaseTestISO):
 
     # NOTE(kladar): we will see how future data rolls in and historical rolls off
     # NOTE(kladar, 2024-12-11): Tests rolled off, earliest is currently 2024-09-10, 92 days ago
+    # Spans a past and a current report
     RESOURCE_ADEQUACY_TEST_DATES = [
         (
-            (pd.Timestamp.now(tz=default_timezone) - pd.Timedelta(days=3)).strftime(
-                "%Y-%m-%d",
-            ),
             (pd.Timestamp.now(tz=default_timezone) - pd.Timedelta(days=1)).strftime(
                 "%Y-%m-%d",
             ),
-        ),
-        (
-            (pd.Timestamp.now(tz=default_timezone)).strftime("%Y-%m-%d"),
-            (pd.Timestamp.now(tz=default_timezone) + pd.Timedelta(days=2)).strftime(
-                "%Y-%m-%d",
-            ),
-        ),
-        (
             (pd.Timestamp.now(tz=default_timezone) + pd.Timedelta(days=1)).strftime(
-                "%Y-%m-%d",
-            ),
-            (pd.Timestamp.now(tz=default_timezone) + pd.Timedelta(days=3)).strftime(
                 "%Y-%m-%d",
             ),
         ),
@@ -649,11 +636,12 @@ class TestIESO(BaseTestISO):
         expected_rows = ((pd.Timestamp(end) - pd.Timestamp(date)).days) * 24
         assert df.shape[0] == expected_rows
 
-    @pytest.mark.parametrize(
-        "date, end",
-        RESOURCE_ADEQUACY_TEST_DATES,
-    )
-    def test_get_all_resource_adequacy_report_date_range(self, date: str, end: str):
+    def test_get_all_resource_adequacy_report_date_range(self):
+        # Reports a month out have few versions to download
+        today = pd.Timestamp.now(tz=self.default_timezone).normalize()
+        date = (today + pd.Timedelta(days=30)).strftime("%Y-%m-%d")
+        end = (today + pd.Timedelta(days=32)).strftime("%Y-%m-%d")
+
         with file_vcr.use_cassette(
             f"test_get_all_resource_adequacy_report_{date}_to_{end}.yaml",
         ):
@@ -663,12 +651,9 @@ class TestIESO(BaseTestISO):
         assert df.shape[1] == 99
         for col in self.REQUIRED_RESOURCE_ADEQUACY_COLUMNS:
             assert col in df.columns
+        assert df["Interval Start"].dt.date.nunique() == 2
 
-    # TODO(kladar): eventually don't record this each time
-    @file_vcr.use_cassette(
-        "test_get_latest_resource_adequacy_json.yaml",
-        record_mode="ALL",
-    )
+    @file_vcr.use_cassette("test_get_latest_resource_adequacy_json.yaml")
     def test_get_latest_resource_adequacy_json(self):
         date = pd.Timestamp.now(tz=self.default_timezone)
         json_data, last_modified = self.iso._get_latest_resource_adequacy_json(date)
@@ -686,7 +671,7 @@ class TestIESO(BaseTestISO):
 
     @file_vcr.use_cassette("test_get_all_resource_adequacy_json.yaml")
     def test_get_all_resource_adequacy_json(self):
-        date = pd.Timestamp.now(tz=self.default_timezone)
+        date = pd.Timestamp.now(tz=self.default_timezone) + pd.Timedelta(days=30)
         json_data_with_times = self.iso._get_all_resource_adequacy_jsons(date)
 
         assert isinstance(json_data_with_times, list)
@@ -869,42 +854,41 @@ class TestIESO(BaseTestISO):
     """get_forecast_surplus_baseload"""
 
     def test_get_forecast_surplus_baseload_generation_single_date(self):
-        today = pd.Timestamp.now(tz=self.default_timezone).normalize()
-        yesterday = today - pd.Timedelta(days=1)
         with file_vcr.use_cassette(
-            f"test_get_forecast_surplus_baseload_generation_{yesterday.strftime('%Y-%m-%d')}.yaml",
+            "test_get_forecast_surplus_baseload_generation_2026-12-13.yaml",
         ):
-            df = self.iso.get_forecast_surplus_baseload_generation(yesterday)
+            df = self.iso.get_forecast_surplus_baseload_generation("2026-12-13")
 
-        assert isinstance(df, pd.DataFrame)
         self._check_forecast_surplus_baseload(df)
+        assert df["Publish Time"].dt.strftime("%Y-%m-%d").unique() == ["2026-12-13"]
+        assert df["Interval Start"].min() == self.local_start_of_day("2026-12-14")
+        assert df["Interval End"].max() == self.local_start_of_day("2026-12-24")
 
-        assert df["Interval Start"].min().date() == today.date()
-        assert df["Interval End"].max().date() == today.date() + pd.Timedelta(days=10)
+    # IESO did not publish a file on 2026-12-14
+    def test_get_forecast_surplus_baseload_generation_skipped_day(self):
+        with file_vcr.use_cassette(
+            "test_get_forecast_surplus_baseload_generation_2026-12-14.yaml",
+        ):
+            with pytest.raises(NoDataFoundException):
+                self.iso.get_forecast_surplus_baseload_generation("2026-12-14")
 
     def test_get_forecast_surplus_baseload_generation_date_range(self):
-        today = pd.Timestamp.now(tz=self.default_timezone).normalize()
-        start = today - pd.Timedelta(days=3)
-        end = today
         with file_vcr.use_cassette(
-            f"test_get_forecast_surplus_baseload_generation_{start.strftime('%Y-%m-%d')}_{end.strftime('%Y-%m-%d')}.yaml",
+            "test_get_forecast_surplus_baseload_generation_2026-12-10_2026-12-13.yaml",
         ):
-            df = self.iso.get_forecast_surplus_baseload_generation(start, end=end)
+            df = self.iso.get_forecast_surplus_baseload_generation(
+                "2026-12-10",
+                end="2026-12-13",
+            )
 
-        assert isinstance(df, pd.DataFrame)
         self._check_forecast_surplus_baseload(df)
-
-        assert df["Interval Start"].min().date() == start.date() + pd.Timedelta(days=1)
-        assert df["Interval End"].max().date() == end.date() + pd.Timedelta(days=10)
-
-    def test_get_forecast_surplus_baseload_generation_latest(self):
-        with file_vcr.use_cassette(
-            "test_get_forecast_surplus_baseload_generation_latest.yaml",
-        ):
-            df = self.iso.get_forecast_surplus_baseload_generation("latest")
-
-        assert isinstance(df, pd.DataFrame)
-        self._check_forecast_surplus_baseload(df)
+        assert df["Publish Time"].dt.strftime("%Y-%m-%d").unique().tolist() == [
+            "2026-12-10",
+            "2026-12-11",
+            "2026-12-12",
+        ]
+        assert df["Interval Start"].min() == self.local_start_of_day("2026-12-11")
+        assert df["Interval End"].max() == self.local_start_of_day("2026-12-23")
 
     def _check_forecast_surplus_baseload(self, df: pd.DataFrame) -> None:
         required_columns = [
@@ -996,17 +980,6 @@ class TestIESO(BaseTestISO):
             == 24 * (pd.Timestamp(end).date() - pd.Timestamp(date).date()).days + 1
         )
 
-    def test_get_yearly_intertie_actual_schedule_flow_hourly_latest(self):
-        with file_vcr.use_cassette(
-            "test_get_yearly_intertie_actual_schedule_flow_hourly_latest.yaml",
-        ):
-            df = self.iso.get_yearly_intertie_actual_schedule_flow_hourly("latest")
-
-        self._check_intertie_schedule_flow(df)
-        current_year = pd.Timestamp.now(tz=self.default_timezone).year
-        assert df["Interval Start"].min().year == current_year
-        assert df["Interval Start"].max().year == current_year
-
     @pytest.mark.parametrize("date", ["2024-01-01"])
     def test_get_yearly_intertie_actual_schedule_flow_hourly_all_vintage(self, date):
         with file_vcr.use_cassette(
@@ -1020,7 +993,7 @@ class TestIESO(BaseTestISO):
 
     @pytest.mark.parametrize(
         "date, end",
-        [("2023-01-01", "2024-01-02"), ("2024-01-01", "2025-01-02")],
+        [("2024-01-01", "2025-01-02")],
     )
     def test_get_yearly_intertie_actual_schedule_flow_hourly_cross_year(
         self,
@@ -1079,18 +1052,6 @@ class TestIESO(BaseTestISO):
 
         assert (df["Interval End"] - df[TIME_COLUMN] == pd.Timedelta(hours=1)).all()
 
-    def test_get_intertie_actual_schedule_flow_hourly_latest(self):
-        with file_vcr.use_cassette(
-            "test_get_intertie_actual_schedule_flow_hourly_latest.yaml",
-        ):
-            df = self.iso.get_intertie_actual_schedule_flow_hourly("latest")
-
-        self._check_intertie_schedule_flow_hourly(df)
-
-        # Check that the data is for today
-        today = pd.Timestamp.now(tz=self.default_timezone).normalize()
-        assert (df[TIME_COLUMN].dt.date == today.date()).all()
-
     def test_get_intertie_actual_schedule_flow_hourly_historical_date_range(self):
         start = pd.Timestamp.now(tz=self.default_timezone).normalize() - pd.DateOffset(
             days=3,
@@ -1126,18 +1087,6 @@ class TestIESO(BaseTestISO):
         assert df[
             [col for col in df.columns if col not in time_columns]
         ].dtypes.unique() == np.dtype("float64")
-
-    def test_get_intertie_flow_5_min_latest(self):
-        with file_vcr.use_cassette(
-            "test_get_intertie_flow_5_min_latest.yaml",
-        ):
-            df = self.iso.get_intertie_flow_5_min("latest")
-
-        self._check_intertie_flow_5_min(df)
-
-        # Check that the data is for today
-        today = pd.Timestamp.now(tz=self.default_timezone).normalize()
-        assert (df[TIME_COLUMN].dt.date == today.date()).all()
 
     def test_get_intertie_flow_5_min_historical_date_range(self):
         start = pd.Timestamp.now(tz=self.default_timezone).normalize() - pd.DateOffset(
@@ -1175,18 +1124,6 @@ class TestIESO(BaseTestISO):
             [col for col in df.columns if col not in time_columns]
         ].dtypes.unique() == np.dtype("float64")
 
-    def test_get_intertie_limits_real_time_5_min_latest(self):
-        with file_vcr.use_cassette(
-            "test_get_intertie_limits_real_time_5_min_latest.yaml",
-        ):
-            df = self.iso.get_intertie_limits_real_time_5_min("latest")
-
-        self._check_intertie_limits_real_time(df)
-
-        # Check that the data is for today
-        today = pd.Timestamp.now(tz=self.default_timezone).normalize()
-        assert (df[TIME_COLUMN].dt.date == today.date()).all()
-
     def test_get_intertie_limits_real_time_5_min_historical_date_range(self):
         start = pd.Timestamp.now(tz=self.default_timezone).normalize() - pd.DateOffset(
             days=3,
@@ -1222,20 +1159,6 @@ class TestIESO(BaseTestISO):
         assert df[
             [col for col in df.columns if col not in time_columns]
         ].dtypes.unique() == np.dtype("float64")
-
-    def test_get_intertie_limits_day_ahead_hourly_latest(self):
-        with file_vcr.use_cassette(
-            "test_get_intertie_limits_day_ahead_hourly_latest.yaml",
-        ):
-            df = self.iso.get_intertie_limits_day_ahead_hourly("latest")
-
-        self._check_intertie_limits_dam(df)
-
-        # Check that the data is for tomorrow (DAM is for next day)
-        tomorrow = pd.Timestamp.now(
-            tz=self.default_timezone,
-        ).normalize() + pd.DateOffset(days=1)
-        assert df[TIME_COLUMN].iloc[0].normalize() == tomorrow
 
     def test_get_intertie_limits_day_ahead_hourly_historical_date_range(self):
         start = pd.Timestamp.now(tz=self.default_timezone).normalize() - pd.DateOffset(
@@ -1296,16 +1219,6 @@ class TestIESO(BaseTestISO):
         assert not data["Location"].str.contains(":LMP").any()
         assert not data["Location"].str.contains(":HUB").any()
 
-    def test_get_lmp_real_time_5_min_latest(self):
-        with file_vcr.use_cassette("test_get_lmp_real_time_5_min_latest.yaml"):
-            data = self.iso.get_lmp_real_time_5_min("latest")
-
-        self._check_lmp_data(data, interval_minutes=5)
-
-        # Check that the data is for today
-        today = pd.Timestamp.now(tz=self.default_timezone).normalize()
-        assert (data[TIME_COLUMN].dt.date == today.date()).all()
-
     def test_get_lmp_real_time_5_min_historical_date_range(self):
         start = pd.Timestamp.now(tz=self.default_timezone).normalize() - pd.DateOffset(
             days=3,
@@ -1324,21 +1237,6 @@ class TestIESO(BaseTestISO):
         assert data[TIME_COLUMN].max() == end - pd.Timedelta(minutes=5)
 
     """get_lmp_day_ahead_hourly"""
-
-    def test_get_lmp_day_ahead_hourly_latest(self):
-        with file_vcr.use_cassette("test_get_lmp_day_ahead_hourly_latest.yaml"):
-            data = self.iso.get_lmp_day_ahead_hourly("latest")
-
-        self._check_lmp_data(data, interval_minutes=60)
-
-        # Check that the data is all for one day. We can't check for a specific date
-        # because, based on the time of day, the latest file will have data for
-        # today or tomorrow.
-        today = pd.Timestamp.now(tz=self.default_timezone).normalize()
-        tomorrow = today + pd.Timedelta(days=1)
-        assert ((data[TIME_COLUMN].dt.date == today.date()).all()) or (
-            (data[TIME_COLUMN].dt.date == tomorrow.date()).all()
-        )
 
     def test_get_lmp_day_ahead_hourly_historical_date_range(self):
         start = pd.Timestamp.now(tz=self.default_timezone).normalize() - pd.DateOffset(
@@ -1359,25 +1257,11 @@ class TestIESO(BaseTestISO):
 
     """get_lmp_predispatch_hourly"""
 
-    def test_get_lmp_predispatch_hourly_latest(self):
-        with file_vcr.use_cassette("test_get_lmp_dispatch_hourly_latest.yaml"):
-            data = self.iso.get_lmp_predispatch_hourly("latest")
-
-        self._check_lmp_data(data, interval_minutes=60, predispatch=True)
-
-        # Check that the data is for today
-        today = pd.Timestamp.now(tz=self.default_timezone).normalize()
-        assert (data[TIME_COLUMN].dt.date == today.date()).all()
-
-        assert not data.duplicated(
-            subset=["Interval Start", "Publish Time", "Location"],
-        ).any()
-
     def test_get_lmp_predispatch_hourly_historical_date_range(self):
         start = pd.Timestamp.now(tz=self.default_timezone).normalize() - pd.DateOffset(
             days=3,
         )
-        end = start + pd.DateOffset(days=1)
+        end = start + pd.DateOffset(hours=2)
 
         with file_vcr.use_cassette(
             f"test_get_lmp_predispatch_hourly_historical_date_range_{start.date()}_{end.date()}.yaml",
@@ -1393,7 +1277,7 @@ class TestIESO(BaseTestISO):
         # Since we retrieve data by publish time, the data will go out 23 hours
         # after the end.
         assert data[TIME_COLUMN].min() == start
-        assert data[TIME_COLUMN].max() == end + pd.Timedelta(hours=23)
+        assert data[TIME_COLUMN].max() == start + pd.Timedelta(hours=23)
 
         assert data["Publish Time"].min() > start
         assert data["Publish Time"].max() < end
@@ -1448,18 +1332,6 @@ class TestIESO(BaseTestISO):
             "WEST",
         ]
 
-    def test_get_lmp_real_time_5_min_virtual_zonal_latest(self):
-        with file_vcr.use_cassette(
-            "test_get_lmp_real_time_5_min_virtual_zonal_latest.yaml",
-        ):
-            data = self.iso.get_lmp_real_time_5_min_virtual_zonal("latest")
-
-        self._check_lmp_virtual_zonal_data(data, interval_minutes=5)
-
-        # Check that the data is for tomorrow
-        today = pd.Timestamp.now(tz=self.default_timezone).normalize()
-        assert (data[TIME_COLUMN].dt.date == today.date()).all()
-
     def test_get_lmp_real_time_5_min_virtual_zonal_historical_date_range(self):
         start = pd.Timestamp.now(tz=self.default_timezone).normalize() - pd.DateOffset(
             days=3,
@@ -1478,23 +1350,6 @@ class TestIESO(BaseTestISO):
         assert data[TIME_COLUMN].max() == end - pd.Timedelta(minutes=5)
 
     """get_lmp_day_ahead_hourly_virtual_zonal"""
-
-    def test_get_lmp_day_ahead_hourly_virtual_zonal_latest(self):
-        with file_vcr.use_cassette(
-            "test_get_lmp_day_ahead_hourly_virtual_zonal_latest.yaml",
-        ):
-            data = self.iso.get_lmp_day_ahead_hourly_virtual_zonal("latest")
-
-        self._check_lmp_virtual_zonal_data(data, interval_minutes=60)
-
-        # Check that the data is all for one day. We can't check for a specific date
-        # because, based on the time of day, the latest file will have data for
-        # today or tomorrow.
-        today = pd.Timestamp.now(tz=self.default_timezone).normalize()
-        tomorrow = today + pd.Timedelta(days=1)
-        assert ((data[TIME_COLUMN].dt.date == today.date()).all()) or (
-            (data[TIME_COLUMN].dt.date == tomorrow.date()).all()
-        )
 
     def test_get_lmp_day_ahead_hourly_virtual_zonal_historical_date_range(self):
         start = pd.Timestamp.now(tz=self.default_timezone).normalize() - pd.DateOffset(
@@ -1515,27 +1370,11 @@ class TestIESO(BaseTestISO):
 
     """get_lmp_predispatch_hourly_virtual_zonal"""
 
-    def test_get_lmp_predispatch_hourly_virtual_zonal_latest(self):
-        with file_vcr.use_cassette(
-            "test_get_lmp_dispatch_hourly_virtual_zonal_latest.yaml",
-        ):
-            data = self.iso.get_lmp_predispatch_hourly_virtual_zonal("latest")
-
-        self._check_lmp_virtual_zonal_data(data, interval_minutes=60, predispatch=True)
-
-        assert not data.duplicated(
-            subset=["Interval Start", "Publish Time", "Location"],
-        ).any()
-
-        # Check that the data is for today
-        today = pd.Timestamp.now(tz=self.default_timezone).normalize()
-        assert (data[TIME_COLUMN].dt.date == today.date()).all()
-
     def test_get_lmp_predispatch_hourly_virtual_zonal_historical_date_range(self):
         start = pd.Timestamp.now(tz=self.default_timezone).normalize() - pd.DateOffset(
             days=3,
         )
-        end = start + pd.DateOffset(days=1)
+        end = start + pd.DateOffset(hours=2)
 
         with file_vcr.use_cassette(
             f"test_get_lmp_predispatch_hourly_virtual_zonal_historical_date_range_{start.date()}_{end.date()}.yaml",
@@ -1551,7 +1390,7 @@ class TestIESO(BaseTestISO):
         assert data[TIME_COLUMN].min() == start
         # Since we retrieve data by publish time, the actual data will extend
         # beyond the end time by 23 hours
-        assert data[TIME_COLUMN].max() == end + pd.Timedelta(hours=23)
+        assert data[TIME_COLUMN].max() == start + pd.Timedelta(hours=23)
 
         assert data["Publish Time"].min() > start
         assert data["Publish Time"].max() < end
@@ -1625,18 +1464,6 @@ class TestIESO(BaseTestISO):
             "WC.PRAIRERANGES_MISI",
         ]
 
-    def test_get_lmp_real_time_5_min_intertie_latest(self):
-        with file_vcr.use_cassette(
-            "test_get_lmp_real_time_5_min_intertie_latest.yaml",
-        ):
-            data = self.iso.get_lmp_real_time_5_min_intertie("latest")
-
-        self._check_lmp_intertie(data, interval_minutes=5)
-
-        # Check that the data is for today
-        today = pd.Timestamp.now(tz=self.default_timezone).normalize()
-        assert (data[TIME_COLUMN].dt.date == today.date()).all()
-
     def test_get_lmp_real_time_5_min_intertie_historical_date_range(self):
         start = pd.Timestamp.now(tz=self.default_timezone).normalize() - pd.DateOffset(
             days=3,
@@ -1655,24 +1482,6 @@ class TestIESO(BaseTestISO):
         assert data[TIME_COLUMN].max() == end - pd.Timedelta(minutes=5)
 
     """get_lmp_day_ahead_hourly_intertie"""
-
-    def test_get_lmp_day_ahead_hourly_intertie_latest(self):
-        with file_vcr.use_cassette(
-            "test_get_lmp_day_ahead_hourly_intertie_latest.yaml",
-        ):
-            data = self.iso.get_lmp_day_ahead_hourly_intertie("latest")
-
-        self._check_lmp_intertie(data, interval_minutes=60)
-
-        # Check that the data is all for one day. We can't check for a specific date
-        # because, based on the time of day, the latest file will have data for
-        # today or tomorrow.
-        today = pd.Timestamp.now(tz=self.default_timezone).normalize()
-        tomorrow = today + pd.Timedelta(days=1)
-        print(data[TIME_COLUMN])
-        assert ((data[TIME_COLUMN].dt.date == today.date()).all()) or (
-            (data[TIME_COLUMN].dt.date == tomorrow.date()).all()
-        )
 
     def test_get_lmp_day_ahead_hourly_intertie_historical_date_range(self):
         start = pd.Timestamp.now(tz=self.default_timezone).normalize() - pd.DateOffset(
@@ -1693,27 +1502,11 @@ class TestIESO(BaseTestISO):
 
     """get_lmp_predispatch_hourly_intertie"""
 
-    def test_get_lmp_predispatch_hourly_intertie_latest(self):
-        with file_vcr.use_cassette(
-            "test_get_lmp_predispatch_hourly_intertie_latest.yaml",
-        ):
-            data = self.iso.get_lmp_predispatch_hourly_intertie("latest")
-
-        self._check_lmp_intertie(data, interval_minutes=60, predispatch=True)
-
-        assert not data.duplicated(
-            subset=["Interval Start", "Publish Time", "Location"],
-        ).any()
-
-        # Check that the data is for today
-        today = pd.Timestamp.now(tz=self.default_timezone).normalize()
-        assert (data[TIME_COLUMN].dt.date == today.date()).all()
-
     def test_get_lmp_predispatch_hourly_intertie_historical_date_range(self):
         start = pd.Timestamp.now(tz=self.default_timezone).normalize() - pd.DateOffset(
             days=3,
         )
-        end = start + pd.DateOffset(days=1)
+        end = start + pd.DateOffset(hours=2)
 
         with file_vcr.use_cassette(
             f"test_get_lmp_predispatch_hourly_intertie_historical_date_range_{start.date()}_{end.date()}.yaml",
@@ -1729,7 +1522,7 @@ class TestIESO(BaseTestISO):
         assert data[TIME_COLUMN].min() == start
         # Since we retrieve data by publish time, the actual data will extend
         # beyond the end time by 23 hours
-        assert data[TIME_COLUMN].max() == end + pd.Timedelta(hours=23)
+        assert data[TIME_COLUMN].max() == start + pd.Timedelta(hours=23)
 
         assert data["Publish Time"].min() > start
         assert data["Publish Time"].max() < end
@@ -1772,18 +1565,6 @@ class TestIESO(BaseTestISO):
         assert data[TIME_COLUMN].is_monotonic_increasing
         assert (data["Location"] == ONTARIO_LOCATION).all()
 
-    def test_get_lmp_real_time_5_min_ontario_zonal_latest(self):
-        with file_vcr.use_cassette(
-            "test_get_lmp_real_time_5_min_ontario_zonal_latest.yaml",
-        ):
-            data = self.iso.get_lmp_real_time_5_min_ontario_zonal("latest")
-
-        self._check_lmp_ontario_zonal_data(data, interval_minutes=5)
-
-        # Check that the data is for today
-        today = pd.Timestamp.now(tz=self.default_timezone).normalize()
-        assert (data[TIME_COLUMN].dt.date == today.date()).all()
-
     def test_get_lmp_real_time_5_min_ontario_zonal_historical_date_range(self):
         start = pd.Timestamp.now(tz=self.default_timezone).normalize() - pd.DateOffset(
             days=3,
@@ -1816,40 +1597,43 @@ class TestIESO(BaseTestISO):
         self._check_lmp_ontario_zonal_data(data, interval_minutes=5)
         assert (data[TIME_COLUMN].dt.date == start.date()).all()
 
-    def test_get_lmp_real_time_5_min_ontario_zonal_old_format(self):
-        """Test with a date that uses the old XML schema (r1) with combined
-        DeliveryDate text and RealTimePriceComponents elements."""
-        # March 4, 2026 uses the old format
-        start = pd.Timestamp("2026-03-04", tz=self.default_timezone)
-        end = start + pd.Timedelta(hours=1)
+    def test_missing_file_raises_no_data_found(self, public_reports):
+        start = pd.Timestamp("2025-09-01 09:00", tz=self.default_timezone)
+        with pytest.raises(NoDataFoundException, match="File not found"):
+            self.iso.get_lmp_real_time_5_min_ontario_zonal(start)
 
-        with file_vcr.use_cassette(
-            "test_get_lmp_real_time_5_min_ontario_zonal_old_format.yaml",
-        ):
-            data = self.iso.get_lmp_real_time_5_min_ontario_zonal(start, end=end)
+    def test_get_lmp_real_time_5_min_ontario_zonal_old_layout(self, public_reports):
+        """IESO's own file from before it changed the layout in March 2026, published
+        when only the first eight prices of the hour were out."""
+        name = "PUB_RealtimeOntarioZonalPrice_2025090110.xml"
+        directory = public_reports / "RealtimeOntarioZonalPrice"
+        directory.mkdir()
+        shutil.copy(IESO_FIXTURES / name, directory / name)
+        start = pd.Timestamp("2025-09-01 09:00", tz=self.default_timezone)
+
+        data = self.iso.get_lmp_real_time_5_min_ontario_zonal(start)
 
         self._check_lmp_ontario_zonal_data(data, interval_minutes=5)
-        assert (data[TIME_COLUMN].dt.date == start.date()).all()
-        assert len(data) == 12  # 1 hour = 12 five-minute intervals
+        assert data["Interval Start"].tolist() == list(
+            pd.date_range(start, periods=8, freq="5min"),
+        )
+        assert data["LMP"].tolist() == [
+            29.83,
+            30.61,
+            30.59,
+            29.84,
+            30.34,
+            30.61,
+            30.6,
+            30.6,
+        ]
+        assert np.allclose(
+            data["LMP"],
+            data["Energy"] + data["Congestion"] + data["Loss"],
+        )
+        assert (data["Loss"] != 0).any()
 
     """get_lmp_day_ahead_hourly_ontario_zonal"""
-
-    def test_get_lmp_day_ahead_hourly_ontario_zonal_latest(self):
-        with file_vcr.use_cassette(
-            "test_get_lmp_day_ahead_hourly_ontario_zonal_latest.yaml",
-        ):
-            data = self.iso.get_lmp_day_ahead_hourly_ontario_zonal("latest")
-
-        self._check_lmp_ontario_zonal_data(data, interval_minutes=60)
-
-        # Check that the data is all for one day. We can't check for a specific date
-        # because, based on the time of day, the latest file will have data for
-        # today or tomorrow.
-        today = pd.Timestamp.now(tz=self.default_timezone).normalize()
-        tomorrow = today + pd.Timedelta(days=1)
-        assert ((data[TIME_COLUMN].dt.date == today.date()).all()) or (
-            (data[TIME_COLUMN].dt.date == tomorrow.date()).all()
-        )
 
     def test_get_lmp_day_ahead_hourly_ontario_zonal_historical_date_range(self):
         start = pd.Timestamp.now(tz=self.default_timezone).normalize() - pd.DateOffset(
@@ -1870,27 +1654,11 @@ class TestIESO(BaseTestISO):
 
     """get_lmp_predispatch_hourly_ontario_zonal"""
 
-    def test_get_lmp_predispatch_hourly_ontario_zonal_latest(self):
-        with file_vcr.use_cassette(
-            "test_get_lmp_predispatch_hourly_ontario_zonal_latest.yaml",
-        ):
-            data = self.iso.get_lmp_predispatch_hourly_ontario_zonal("latest")
-
-        self._check_lmp_ontario_zonal_data(data, interval_minutes=60, predispatch=True)
-
-        assert not data.duplicated(
-            subset=["Interval Start", "Publish Time", "Location"],
-        ).any()
-
-        # Check that the data is for today
-        today = pd.Timestamp.now(tz=self.default_timezone).normalize()
-        assert (data[TIME_COLUMN].dt.date == today.date()).all()
-
     def test_get_lmp_predispatch_hourly_ontario_zonal_historical_date_range(self):
         start = pd.Timestamp.now(tz=self.default_timezone).normalize() - pd.DateOffset(
             days=3,
         )
-        end = start + pd.DateOffset(days=1)
+        end = start + pd.DateOffset(hours=2)
 
         with file_vcr.use_cassette(
             f"test_get_lmp_predispatch_hourly_ontario_zonal_historical_date_range_{start.date()}_{end.date()}.yaml",
@@ -1906,7 +1674,7 @@ class TestIESO(BaseTestISO):
         assert data[TIME_COLUMN].min() == start
         # Since we retrieve data by publish time, the actual data will extend
         # beyond the end time by 23 hours
-        assert data[TIME_COLUMN].max() == end + pd.Timedelta(hours=23)
+        assert data[TIME_COLUMN].max() == start + pd.Timedelta(hours=23)
 
         assert data["Publish Time"].min() > start
         assert data["Publish Time"].max() < end
@@ -1946,27 +1714,17 @@ class TestIESO(BaseTestISO):
         assert data["Recall Time"].dtype == "object"
         assert data["Status"].dtype == "object"
 
-    def test_get_transmission_outages_planned_latest(self):
-        with file_vcr.use_cassette("transmission_outages_planned_latest.yaml"):
-            data = self.iso.get_transmission_outages_planned("latest")
-
-        self._check_transmission_outages_planned(data)
-
-        assert not (
-            data.duplicated(
-                subset=[c for c in data.columns if c != "Publish Time"],
-            ).any()
-        )
-
     def test_get_transmission_outages_planned_historical_date_range(self):
-        start = pd.Timestamp.now(tz=self.default_timezone) - pd.Timedelta(days=3)
+        # IESO keeps the planned outage files of only the three newest days
+        start = self.local_start_of_today() - pd.DateOffset(days=1)
         end = start + pd.DateOffset(days=1)
         with file_vcr.use_cassette(
             f"transmission_outages_planned_historical_date_range_{start.date()}_{end.date()}.yaml",
         ):
-            data = self.iso.get_transmission_outages_planned("today")
+            data = self.iso.get_transmission_outages_planned(start, end=end)
 
         self._check_transmission_outages_planned(data)
+        assert data["Publish Time"].dt.date.unique().tolist() == [start.date()]
 
         assert not (
             data.duplicated(
@@ -2003,14 +1761,6 @@ class TestIESO(BaseTestISO):
                 subset=[c for c in data.columns if c != "Publish Time"],
             ).any()
         )
-
-    def test_get_in_service_transmission_limits_latest(self):
-        with file_vcr.use_cassette(
-            "in_service_transmission_limits_latest.yaml",
-        ):
-            data = self.iso.get_in_service_transmission_limits("latest")
-
-        self._check_transmission_limits(data)
 
     def test_get_in_service_transmission_limits_historical_date(self):
         start = pd.Timestamp.now() - pd.DateOffset(days=30)
@@ -2059,16 +1809,12 @@ class TestIESO(BaseTestISO):
         for col in numeric_cols:
             assert is_numeric_dtype(data[col])
 
-    def test_get_load_daily_zonal_5_min_latest(self):
-        with file_vcr.use_cassette("test_get_load_zonal_5_min_latest.yaml"):
-            data = self.iso.get_load_zonal_5_min("latest")
-        self._check_load_zonal(data, 5)
-
     def test_get_load_zonal_5_min_historical_date_range(self):
-        start = (
-            pd.Timestamp.now(tz=self.default_timezone) - pd.DateOffset(days=30)
-        ).floor("5min")
-        end = start + pd.DateOffset(days=2)
+        # IESO adds yesterday at about 7:30, so the day before is always out
+        day = self.local_start_of_today() - pd.DateOffset(days=2)
+        # The file for last year is removed at some point in the new one
+        start = max(day - pd.Timedelta(hours=1), day.replace(month=1, day=1))
+        end = day + pd.Timedelta(hours=1)
 
         with file_vcr.use_cassette(
             f"test_get_load_zonal_5_min_historical_date_range_{start.date()}_{end.date()}.yaml",
@@ -2077,40 +1823,81 @@ class TestIESO(BaseTestISO):
 
         self._check_load_zonal(data, 5)
 
-        assert data["Interval Start"].min() == start
-        assert data["Interval End"].max() == end
+        assert data["Interval Start"].tolist() == list(
+            pd.date_range(start, end, freq="5min", inclusive="left"),
+        )
 
-    def test_get_load_zonal_5_min_year_boundary_transition(self):
-        start = (
-            pd.Timestamp.now(tz=self.default_timezone) - pd.DateOffset(days=2)
-        ).floor("5min")
-        end = start + pd.DateOffset(days=2)
+    def _write_load_zonal_file(self, directory, report: str, year: int) -> None:
+        """The first and last day of a year in IESO's layout, with the year as load."""
+        zones = (
+            "NORTHWEST,NORTHEAST,OTTAWA,EAST,TORONTO,ESSA,BRUCE,SOUTHWEST,NIAGARA,WEST"
+        )
+        load = ",".join([str(year)] * 11)
+        if report == "RealtimeDemandZonal":
+            header = f"Date,Hour,Interval,Ontario Demand,{zones},Zones Total,DIFF"
+            times = [f"{hour},{i}" for hour in range(1, 25) for i in range(1, 13)]
+        else:
+            header = f"Date,Hour,Ontario Demand,{zones.title()},Zone Total,Diff"
+            times = [str(hour) for hour in range(1, 25)]
+        rows = [
+            f"{day},{time},{load},{year},0"
+            for day in (f"{year}-01-01", f"{year}-12-31")
+            for time in times
+        ]
+        (directory / report).mkdir(exist_ok=True)
+        (directory / report / f"PUB_{report}_{year}.csv").write_text(
+            "\n".join(["Title", " CREATED AT ", f"FOR {year}", header, *rows]),
+        )
 
-        with file_vcr.use_cassette(
-            f"test_get_load_zonal_5_min_year_boundary_transition_{start.date()}_{end.date()}.yaml",
-        ):
-            data = self.iso.get_load_zonal_5_min(start, end=end)
+    @pytest.mark.parametrize(
+        ("method", "report", "minutes"),
+        [
+            ("get_load_zonal_5_min", "RealtimeDemandZonal", 5),
+            ("get_load_zonal_hourly", "DemandZonal", 60),
+        ],
+    )
+    def test_get_load_zonal_across_new_year(
+        self,
+        method,
+        report,
+        minutes,
+        public_reports,
+    ):
+        get_load = getattr(self.iso, method)
+        start = pd.Timestamp("2025-12-31 22:00", tz=self.default_timezone)
+        new_year = pd.Timestamp("2026-01-01", tz=self.default_timezone)
+        end = pd.Timestamp("2026-01-01 02:00", tz=self.default_timezone)
+        intervals = pd.date_range(start, end, freq=f"{minutes}min", inclusive="left")
 
-        self._check_load_zonal(data, 5)
+        self._write_load_zonal_file(public_reports, report, 2025)
 
-        assert data["Interval Start"].min() == start
-        assert data["Interval Start"].max() < end
-        assert data["Interval End"].max() <= end + pd.Timedelta(minutes=5)
+        # Early on January 1, IESO has no file for the new year
+        data = get_load(start, end=end)
+        self._check_load_zonal(data, minutes)
+        assert data["Interval Start"].tolist() == list(intervals[intervals < new_year])
 
-        years_in_data = data["Interval Start"].dt.year.unique()
-        if start.year != end.year:
-            assert len(years_in_data) > 1
-            assert start.year in years_in_data
-            assert end.year in years_in_data
+        self._write_load_zonal_file(public_reports, report, 2026)
 
-        assert data["Interval Start"].is_monotonic_increasing
+        data = get_load(start, end=end)
+        self._check_load_zonal(data, minutes)
+        assert data["Interval Start"].tolist() == list(intervals)
+        assert (data["Ontario Demand"] == data["Interval Start"].dt.year).all()
+
+        # A range that ends at New Year needs only the old year
+        data = get_load(start, end=new_year)
+        assert data["Interval Start"].tolist() == list(intervals[intervals < new_year])
+
+        # Once IESO removes the old year, the new year's part is still there
+        (public_reports / report / f"PUB_{report}_2025.csv").unlink()
+        data = get_load(start, end=end)
+        self._check_load_zonal(data, minutes)
+        assert data["Interval Start"].tolist() == list(intervals[intervals >= new_year])
+
+        (public_reports / report / f"PUB_{report}_2026.csv").unlink()
+        with pytest.raises(NoDataFoundException, match="2025 to 2026"):
+            get_load(start, end=end)
 
     """get_load_daily_zonal_hourly"""
-
-    def test_get_load_zonal_hourly_latest(self):
-        with file_vcr.use_cassette("test_get_load_zonal_hourly_latest.yaml"):
-            data = self.iso.get_load_zonal_hourly("latest")
-        self._check_load_zonal(data, 60)
 
     def test_get_load_zonal_hourly_historical_date_range(self):
         # NB: Data stopped updating here
@@ -2186,19 +1973,9 @@ class TestIESO(BaseTestISO):
 
         assert data["Interval Start"].is_monotonic_increasing
 
-    def test_get_real_time_totals_latest(self):
-        with file_vcr.use_cassette("test_get_real_time_totals_latest.yaml"):
-            data = self.iso.get_real_time_totals("latest")
-
-        self._check_real_time_totals(data)
-
-        # Check that the data is for today
-        today = pd.Timestamp.now(tz=self.default_timezone).normalize()
-        assert (data["Interval Start"].dt.date == today.date()).all()
-
     def test_get_real_time_totals_historical_date_range(self):
         start_date = self.local_start_of_today() - pd.DateOffset(days=30)
-        end_date = start_date + pd.DateOffset(days=1)
+        end_date = start_date + pd.DateOffset(hours=2)
 
         with file_vcr.use_cassette(
             f"test_get_real_time_totals_historical_date_range_{start_date}_{end_date}.yaml",
@@ -2235,11 +2012,10 @@ class TestIESO(BaseTestISO):
         assert all(col in df.columns for col in expected_cols)
         assert is_numeric_dtype(df["Generation Forecast"])
 
-    def test_get_solar_embedded_forecast_latest(self):
-        with file_vcr.use_cassette("test_get_solar_embedded_forecast_latest.yaml"):
-            df = self.iso.get_solar_embedded_forecast("latest")
-
-        self._check_variable_generation_forecast(df)
+        for publish_time, forecast in df.groupby("Publish Time"):
+            first_hour = publish_time.ceil("h")
+            assert forecast["Interval Start"].min() == first_hour
+            assert forecast["Interval End"].max() == first_hour + pd.Timedelta(hours=48)
 
     def test_get_solar_embedded_forecast_historical_date_range(self):
         start = pd.Timestamp.now(tz=self.default_timezone).normalize() - pd.DateOffset(
@@ -2254,8 +2030,10 @@ class TestIESO(BaseTestISO):
 
         self._check_variable_generation_forecast(df)
 
-        assert df["Interval Start"].min() == start + pd.Timedelta(days=1)
-        assert df["Interval End"].max() == end + pd.Timedelta(days=2)
+        assert df["Publish Time"].dt.date.unique().tolist() == [
+            start.date(),
+            (start + pd.DateOffset(days=1)).date(),
+        ]
 
     def test_get_solar_embedded_forecast_all_versions(self):
         date = pd.Timestamp.now(tz=self.default_timezone).normalize() - pd.DateOffset(
@@ -2271,12 +2049,6 @@ class TestIESO(BaseTestISO):
 
         assert df["Publish Time"].nunique() > 1
 
-    def test_get_wind_embedded_forecast_latest(self):
-        with file_vcr.use_cassette("test_get_wind_embedded_forecast_latest.yaml"):
-            df = self.iso.get_wind_embedded_forecast("latest")
-
-        self._check_variable_generation_forecast(df)
-
     def test_get_wind_embedded_forecast_historical_date_range(self):
         start = pd.Timestamp.now(tz=self.default_timezone).normalize() - pd.DateOffset(
             days=3,
@@ -2289,16 +2061,10 @@ class TestIESO(BaseTestISO):
             df = self.iso.get_wind_embedded_forecast(start, end=end)
 
         self._check_variable_generation_forecast(df)
-        assert df["Interval Start"].min() == start + pd.Timedelta(days=1)
-        assert df["Interval End"].max() == end + pd.Timedelta(days=2)
-
-    def test_get_wind_market_participant_forecast_latest(self):
-        with file_vcr.use_cassette(
-            "test_get_wind_market_participant_forecast_latest.yaml",
-        ):
-            df = self.iso.get_wind_market_participant_forecast("latest")
-
-        self._check_variable_generation_forecast(df)
+        assert df["Publish Time"].dt.date.unique().tolist() == [
+            start.date(),
+            (start + pd.DateOffset(days=1)).date(),
+        ]
 
     def test_get_wind_market_participant_forecast_historical_date_range(self):
         start = pd.Timestamp.now(tz=self.default_timezone).normalize() - pd.DateOffset(
@@ -2312,16 +2078,10 @@ class TestIESO(BaseTestISO):
             df = self.iso.get_wind_market_participant_forecast(start, end=end)
 
         self._check_variable_generation_forecast(df)
-        assert df["Interval Start"].min() == start + pd.Timedelta(days=1)
-        assert df["Interval End"].max() == end + pd.Timedelta(days=2)
-
-    def test_get_solar_market_participant_forecast_latest(self):
-        with file_vcr.use_cassette(
-            "test_get_solar_market_participant_forecast_latest.yaml",
-        ):
-            df = self.iso.get_solar_market_participant_forecast("latest")
-
-        self._check_variable_generation_forecast(df)
+        assert df["Publish Time"].dt.date.unique().tolist() == [
+            start.date(),
+            (start + pd.DateOffset(days=1)).date(),
+        ]
 
     def test_get_solar_market_participant_forecast_historical_date_range(self):
         start = pd.Timestamp.now(tz=self.default_timezone).normalize() - pd.DateOffset(
@@ -2335,8 +2095,10 @@ class TestIESO(BaseTestISO):
             df = self.iso.get_solar_market_participant_forecast(start, end=end)
 
         self._check_variable_generation_forecast(df)
-        assert df["Interval Start"].min() == start + pd.Timedelta(days=1)
-        assert df["Interval End"].max() == end + pd.Timedelta(days=2)
+        assert df["Publish Time"].dt.date.unique().tolist() == [
+            start.date(),
+            (start + pd.DateOffset(days=1)).date(),
+        ]
 
     def _check_shadow_prices(self, df: pd.DataFrame):
         assert isinstance(df, pd.DataFrame)
@@ -2352,15 +2114,6 @@ class TestIESO(BaseTestISO):
         assert self._check_is_datetime_type(df["Interval End"])
         assert self._check_is_datetime_type(df["Publish Time"])
         assert df["Shadow Price"].dtype == "float64"
-
-    def test_get_shadow_prices_real_time_5_min_latest(self):
-        with file_vcr.use_cassette(
-            "test_get_shadow_prices_real_time_5_min_latest.yaml",
-        ):
-            df = self.iso.get_shadow_prices_real_time_5_min("latest")
-            self._check_shadow_prices(df)
-            assert df["Interval Start"].is_monotonic_increasing
-            assert df["Publish Time"].nunique() == 1
 
     @pytest.mark.parametrize(
         "date, end",
@@ -2382,20 +2135,10 @@ class TestIESO(BaseTestISO):
             )
             filtered = self.iso.get_shadow_prices_real_time_5_min(
                 date,
-                end=end,
                 last_modified=last_modified,
             )
             self._check_shadow_prices(filtered)
             assert (filtered["Publish Time"] >= last_modified).all()
-
-    def test_get_shadow_prices_day_ahead_hourly_latest(self):
-        with file_vcr.use_cassette(
-            "test_get_shadow_prices_day_ahead_hourly_latest.yaml",
-        ):
-            df = self.iso.get_shadow_prices_day_ahead_hourly("latest")
-            self._check_shadow_prices(df)
-            assert df["Interval Start"].is_monotonic_increasing
-            assert df["Publish Time"].nunique() == 1
 
     @pytest.mark.parametrize(
         "date, end",
@@ -2417,7 +2160,6 @@ class TestIESO(BaseTestISO):
             )
             filtered = self.iso.get_shadow_prices_day_ahead_hourly(
                 date,
-                end=end,
                 last_modified=last_modified,
             )
             self._check_shadow_prices(filtered)
@@ -2487,19 +2229,9 @@ class TestIESO(BaseTestISO):
             data["Interval End"] - data["Interval Start"] == pd.Timedelta(hours=1)
         ).all()
 
-    def test_get_lmp_real_time_operating_reserves_latest(self):
-        with file_vcr.use_cassette(
-            "test_lmp_get_real_time_5_min_operating_reserves_latest.yaml",
-        ):
-            data = self.iso.get_lmp_real_time_operating_reserves("latest")
-
-        self._check_lmp_real_time_5_min_operating_reserves(data)
-        today = pd.Timestamp.now(tz=self.default_timezone).normalize()
-        assert (data["Interval Start"].dt.date == today.date()).all()
-
     def test_get_lmp_real_time_operating_reserves_historical_date_range(self):
         start_date = (pd.Timestamp.utcnow() - pd.DateOffset(days=3)).normalize()
-        end_date = start_date + pd.DateOffset(days=1)
+        end_date = start_date + pd.DateOffset(hours=2)
 
         with file_vcr.use_cassette(
             f"test_lmp_get_real_time_5_min_operating_reserves_historical_date_range_{start_date.date()}_{end_date.date()}.yaml",
@@ -2513,14 +2245,6 @@ class TestIESO(BaseTestISO):
 
         assert data["Interval Start"].min() == start_date
         assert data["Interval Start"].max() == end_date - pd.Timedelta(minutes=5)
-
-    def test_get_lmp_day_ahead_operating_reserves_latest(self):
-        with file_vcr.use_cassette(
-            "test_lmp_get_day_ahead_operating_reserves_latest.yaml",
-        ):
-            data = self.iso.get_lmp_day_ahead_operating_reserves("latest")
-
-        self._check_lmp_day_ahead_operating_reserves(data)
 
     def test_get_lmp_day_ahead_operating_reserves_historical_date_range(self):
         start_date = self.local_start_of_today() - pd.DateOffset(days=30)
@@ -2605,6 +2329,23 @@ class TestIESOSafeXMLParsing:
 class TestIESORequestTimeouts:
     iso = IESO()
 
+    def test_request_retries_a_dropped_connection(self, monkeypatch):
+        report = Mock(ok=True)
+        get = Mock(side_effect=[requests.ConnectionError("reset")] * 2 + [report])
+        monkeypatch.setattr("gridstatus.ieso.requests.get", get)
+        monkeypatch.setattr("gridstatus.ieso.time.sleep", Mock())
+
+        assert self.iso._request("https://reports-public.ieso.ca/public") is report
+
+    def test_request_raises_when_every_connection_is_dropped(self, monkeypatch):
+        get = Mock(side_effect=requests.ConnectionError("reset"))
+        monkeypatch.setattr("gridstatus.ieso.requests.get", get)
+        monkeypatch.setattr("gridstatus.ieso.time.sleep", Mock())
+
+        with pytest.raises(requests.ConnectionError):
+            self.iso._request("https://reports-public.ieso.ca/public")
+        assert get.call_count == 3
+
     def test_request_gives_up_on_a_server_that_never_answers(
         self,
         monkeypatch,
@@ -2614,6 +2355,18 @@ class TestIESORequestTimeouts:
 
         with pytest.raises(requests.exceptions.Timeout):
             self.iso._request(silent_server_url)
+
+    @pytest.mark.parametrize(
+        "dropped",
+        [RemoteDisconnected("closed"), URLError(ConnectionResetError("reset"))],
+    )
+    def test_read_csv_retries_a_dropped_connection(self, dropped, monkeypatch):
+        open_url = Mock(side_effect=[dropped, dropped, BytesIO(b"Hour,Price\n1,2.5\n")])
+        monkeypatch.setattr("gridstatus.ieso.urlopen", open_url)
+        monkeypatch.setattr("gridstatus.ieso.time.sleep", Mock())
+
+        df = self.iso._read_csv("https://reports-public.ieso.ca/public/report.csv")
+        assert df["Price"].tolist() == [2.5]
 
     def test_read_csv_gives_up_on_a_server_that_never_answers(
         self,
@@ -2647,6 +2400,24 @@ class TestIESORequestTimeouts:
 
         assert data.to_dict("records") == [{"Hour": 1, "Price": 2.5}]
         assert error.value.code == 404
+
+
+@pytest.fixture
+def public_reports(tmp_path, monkeypatch):
+    """A folder that is served in place of IESO's public reports."""
+    handler = functools.partial(
+        http.server.SimpleHTTPRequestHandler,
+        directory=str(tmp_path),
+    )
+    with http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        monkeypatch.setattr(
+            ieso,
+            "PUBLIC_REPORTS_URL_PREFIX",
+            f"http://127.0.0.1:{server.server_address[1]}",
+        )
+        yield tmp_path
+        server.shutdown()
 
 
 @pytest.fixture

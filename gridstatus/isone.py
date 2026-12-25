@@ -2,12 +2,14 @@ import io
 import warnings
 from typing import BinaryIO
 
+import numpy as np
 import pandas as pd
 import requests
 from bs4 import BeautifulSoup
 
 from gridstatus import utils
 from gridstatus.base import (
+    LATEST_NOT_SUPPORTED,
     GridStatus,
     InterconnectionQueueStatus,
     ISOBase,
@@ -165,26 +167,21 @@ class ISONE(ISOBase):
         Provided at frequent, but irregular intervals by ISONE
         """
         if date == "latest":
-            return (
-                self.get_fuel_mix("today", verbose=verbose)
-                .tail(1)
-                .reset_index(drop=True)
-            )
+            raise NotSupported(LATEST_NOT_SUPPORTED)
 
         url = "https://www.iso-ne.com/transform/csv/genfuelmix?start=" + date.strftime(
             "%Y%m%d",
         )
 
         df = _make_request(url, skiprows=[0, 1, 2, 3, 5], verbose=verbose)
+        if df.empty:
+            raise NoDataFoundException(f"No fuel mix data found for {date.date()}")
 
         df["Date"] = pd.to_datetime(df["Date"] + " " + df["Time"])
 
         # groupby FuelCategory to make it possible to infer DST changes
         df["Date"] = df.groupby("Fuel Category", group_keys=False)["Date"].apply(
-            lambda x: x.dt.tz_localize(
-                self.default_timezone,
-                ambiguous="infer",
-            ),
+            _localize_times,
         )
 
         mix_df = df.pivot_table(
@@ -214,16 +211,15 @@ class ISONE(ISOBase):
         # todo document the earliest supported date
         # supports a start and end date
         if date == "latest":
-            return self.get_load("today", verbose=verbose)
+            raise NotSupported(LATEST_NOT_SUPPORTED)
 
         date_str = date.strftime("%Y%m%d")
         url = f"https://www.iso-ne.com/transform/csv/fiveminutesystemload?start={date_str}&end={date_str}"
         data = _make_request(url, skiprows=[0, 1, 2, 3, 5], verbose=verbose)
+        if data.empty:
+            raise NoDataFoundException(f"No load data found for {date.date()}")
 
-        data["Date/Time"] = pd.to_datetime(data["Date/Time"]).dt.tz_localize(
-            self.default_timezone,
-            ambiguous="infer",
-        )
+        data["Date/Time"] = _localize_times(pd.to_datetime(data["Date/Time"]))
 
         # todo what is the difference between Native Load and Asset Related Load?
         df = data[["Date/Time", "Native Load"]].rename(
@@ -286,6 +282,9 @@ class ISONE(ISOBase):
         Forecast is published for 7 days and generated daily by 10 am.
         https://www.iso-ne.com/isoexpress/web/reports/operations/-/tree/seven-day-solar-power-forecast
         """
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         return (
             self._get_solar_or_wind_forecast(
                 date,
@@ -303,6 +302,9 @@ class ISONE(ISOBase):
         Forecast is published for 7 days and generated daily by 10 am.
         https://www.iso-ne.com/isoexpress/web/reports/operations/-/tree/seven-day-wind-power-forecast
         """
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         return (
             self._get_solar_or_wind_forecast(
                 date,
@@ -326,9 +328,6 @@ class ISONE(ISOBase):
 
         Resource type can be "Solar" or "Wind"
         """
-        if date == "latest":
-            date = pd.Timestamp.now(tz=self.default_timezone)
-
         value_name = f"{resource_type.capitalize()} Forecast"
         file_designator = "wphf" if resource_type == "Wind" else "sphf"
 
@@ -344,6 +343,10 @@ class ISONE(ISOBase):
             var_name="Date",
             value_name=value_name,
         ).dropna(subset=[value_name])
+        if data.empty:
+            raise NoDataFoundException(
+                f"No {value_name.lower()} published on {date.date()}",
+            )
 
         data = self._create_interval_start_from_hour_start(data)
 
@@ -367,7 +370,7 @@ class ISONE(ISOBase):
         data["Interval End"] = data["Interval Start"] + pd.Timedelta(hours=1)
 
         # Website says report is generally available by 10 am.
-        report_datetime = date.normalize() + pd.Timedelta(hours=10)
+        report_datetime = date.normalize().replace(hour=10).as_unit("ns")
         data["Publish Time"] = report_datetime
 
         data = utils.move_cols_to_front(
@@ -379,59 +382,10 @@ class ISONE(ISOBase):
 
         return data
 
-    def _get_latest_lmp(
-        self,
-        market: str,
-        locations: list | None = None,
-        verbose=False,
-    ):
-        """
-        Find Node ID mapping: https://www.iso-ne.com/markets-operations/settlements/pricing-node-tables/
-        """
-        if locations is None:
-            locations = "ALL"
-
-        if market == Markets.REAL_TIME_5_MIN:
-            url = "https://www.iso-ne.com/transform/csv/fiveminlmp/current?type=prelim"
-            data = _make_request(url, skiprows=[0, 1, 2, 4], verbose=verbose)
-            data.rename(
-                columns={
-                    "Local Time": "Interval Start",
-                },
-                inplace=True,
-            )
-
-        elif market == Markets.REAL_TIME_HOURLY:
-            url = "https://www.iso-ne.com/transform/csv/hourlylmp/current?type=prelim&market=rt"
-            data = _make_request(url, skiprows=[0, 1, 2, 4], verbose=verbose)
-
-            # reformat this data so it looks like other endpoints
-            # this way it works with process_lmp below
-            data.rename(
-                columns={
-                    "Local Date": "Date",
-                    "Local Time": "Hour Ending",
-                },
-                inplace=True,
-            )
-
-            # data["Hour Ending"] = data["Hour Ending"].astype(str).str.zfill(2)
-
-        else:
-            raise RuntimeError("LMP Market is not supported")
-
-        data = self._process_lmp(
-            data,
-            market,
-            self.default_timezone,
-            locations,
-        )
-        return data
-
     @lmp_config(
         supports={
-            Markets.REAL_TIME_5_MIN: ["latest", "today", "historical"],
-            Markets.REAL_TIME_HOURLY: ["latest", "today", "historical"],
+            Markets.REAL_TIME_5_MIN: ["today", "historical"],
+            Markets.REAL_TIME_HOURLY: ["today", "historical"],
             Markets.DAY_AHEAD_HOURLY: ["today", "historical"],
         },
     )
@@ -449,13 +403,6 @@ class ISONE(ISOBase):
         Find Node ID mapping:
             https://www.iso-ne.com/markets-operations/settlements/pricing-node-tables/
         """
-        if date == "latest":
-            return self._get_latest_lmp(
-                market=market,
-                locations=locations,
-                verbose=verbose,
-            )
-
         date_str = date.strftime("%Y%m%d")
 
         if locations is None:
@@ -515,6 +462,10 @@ class ISONE(ISOBase):
                 )
 
                 data_current["Local Time"] = pd.to_datetime(data_current["Local Time"])
+                # Only keep data from today
+                data_current = data_current[
+                    data_current["Local Time"].dt.date == now.date()
+                ]
 
                 if data_intervals is not None:
                     data_current = data_current[
@@ -523,11 +474,12 @@ class ISONE(ISOBase):
 
                     data = pd.concat([data_intervals, data_current])
                 else:
-                    # Only keep data from today
-                    data_current = data_current[
-                        data_current["Local Time"].dt.date == now.date()
-                    ]
                     data = data_current.copy()
+
+                if data.empty:
+                    raise NoDataFoundException(
+                        f"No {market.value} LMP data found for {date.date()}",
+                    )
             else:
                 if data_intervals is None:
                     raise NoDataFoundException(
@@ -578,8 +530,8 @@ class ISONE(ISOBase):
 
     @lmp_config(
         supports={
-            Markets.REAL_TIME_5_MIN: ["latest", "today", "historical"],
-            Markets.REAL_TIME_HOURLY: ["latest", "today", "historical"],
+            Markets.REAL_TIME_5_MIN: ["today", "historical"],
+            Markets.REAL_TIME_HOURLY: ["today", "historical"],
             Markets.DAY_AHEAD_HOURLY: ["today", "historical"],
         },
     )
@@ -687,10 +639,7 @@ class ISONE(ISOBase):
             data = self._create_interval_start_from_hour_start(data)
 
         def handle_date_time(s):
-            return pd.to_datetime(s).dt.tz_localize(
-                timezone,
-                ambiguous="infer",
-            )
+            return _localize_times(pd.to_datetime(s))
 
         # Location seems to be more unique than Location ID refer to #171
         location_groupby = "Location" if "Location" in data.columns else "Location Id"
@@ -921,6 +870,8 @@ class ISONE(ISOBase):
         )
 
         data = pd.DataFrame(raw_data[0]["data"][series])
+        if data.empty:
+            raise NoDataFoundException(f"No {series} load found for {date.date()}")
 
         # must convert this way rather than use pd.to_datetime
         # to handle DST transitions
@@ -1012,7 +963,7 @@ class ISONE(ISOBase):
         Published and sometimes updated in the days following the operating day.
 
         Args:
-            date: Date to query. Supports "latest" and "today"
+            date: Date to query. Supports "today"
             end: End date for date range queries
             verbose: Enable verbose logging
 
@@ -1024,27 +975,7 @@ class ISONE(ISOBase):
             Total Reserve Clearing Price
         """
         if date == "latest":
-            # Try today first then yesterday then two days ago
-            df = self.get_reserve_zone_prices_designations_real_time_5_min_final(
-                "today",
-                verbose=verbose,
-            )
-            if df.empty:
-                df = self.get_reserve_zone_prices_designations_real_time_5_min_final(
-                    pd.Timestamp.now(tz=self.default_timezone).normalize()
-                    - pd.Timedelta(days=1),
-                    verbose=verbose,
-                )
-                if df.empty:
-                    df = (
-                        self.get_reserve_zone_prices_designations_real_time_5_min_final(
-                            pd.Timestamp.now(tz=self.default_timezone).normalize()
-                            - pd.Timedelta(days=2),
-                            verbose=verbose,
-                        )
-                    )
-
-            return df
+            raise NotSupported(LATEST_NOT_SUPPORTED)
 
         date_str = date.strftime("%Y%m%d")
 
@@ -1109,6 +1040,20 @@ class ISONE(ISOBase):
         ]
 
         return df
+
+
+def _localize_times(times: pd.Series) -> pd.Series:
+    """Localize times in order, telling apart the two 1 AM hours when clocks go back."""
+    timezone = ISONE.default_timezone
+    if (times.diff() <= pd.Timedelta(0)).any():
+        return times.dt.tz_localize(timezone, ambiguous="infer")
+
+    # Only one of the hours is there to infer from: the later one, unless that has
+    # not come yet
+    localized = times.dt.tz_localize(timezone, ambiguous=np.zeros(len(times), bool))
+    if localized.max() > pd.Timestamp.now(tz=timezone):
+        return times.dt.tz_localize(timezone, ambiguous=np.ones(len(times), bool))
+    return localized
 
 
 def _make_request(url, skiprows, verbose):
