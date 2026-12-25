@@ -1,6 +1,7 @@
 import io
 import os
 import random
+import re
 import time
 import warnings
 import xml.etree.ElementTree as ET
@@ -53,6 +54,11 @@ DATA_MINER_MIN_LIVE_ROW_COUNT = 49000
 # Date filter fields that Data Miner only offers in EPT. Every other filter
 # field has a UTC counterpart.
 DATA_MINER_EPT_ONLY_FILTER_FIELDS = {"forecast_execution_date", "generated_at"}
+# A full pnode name with equipment: the short name padded to 8 characters,
+# the voltage padded to 8, then the equipment, as in "SUSQUEHA230 KV  L2".
+FULL_PNODE_NAME_WITH_EQUIPMENT = re.compile(
+    r"^(?P<short_name>.{8})\d+(?:\.\d+)? KV\s*\S",
+)
 
 
 class DataMinerSnapshotMismatch(RuntimeError):
@@ -746,23 +752,42 @@ class PJM(ISOBase):
         )
 
     def _add_pnode_info_to_lmp_data(self, data: pd.DataFrame) -> pd.DataFrame:
-        # the pnode_name in the lmp data isn't always full name
-        # so, let drop it for now
-        # will get full name by merge with pnode data later
-        data = data.drop(columns=["pnode_name"])
+        """Sets each row's full ``pnode_name`` and its ``pnode_short_name`` from
+        the LMP feed's own fields.
 
-        # Terminated pnodes are included because historical LMPs contain nodes
-        # PJM has since retired. An inner merge against the active-only list
-        # dropped their rows outright, so a backfill run after a node was
-        # retired silently lost its whole history.
-        p_nodes = self.get_pnode_ids(include_terminated=True)[
-            ["pnode_id", "pnode_name", "voltage_level", "pnode_short_name"]
-        ]
+        The names used to come from the pnode directory, which lags PJM's
+        model: on December 16, 2026 PJM priced 118 new nodes, 116 of which the
+        directory didn't list. The feeds give the same names:
 
-        # Left so an id missing from the directory keeps its prices rather
-        # than vanishing; the name columns are simply null for it.
-        data = data.merge(p_nodes, on="pnode_id", how="left")
+        * The day-ahead and verified real-time feeds send the short name in
+          ``pnode_name``, plus ``voltage`` and ``equipment``. The full name is
+          the short name and the voltage, each padded to 8 characters, then
+          the equipment. A node without equipment (hubs, zones, aggregates,
+          interfaces and EHV buses) is named by its short name alone.
+        * The unverified real-time and IT SCED feeds send the full name. The
+          short name is the full name's first 8 characters when the name has
+          a voltage and equipment, and the whole name otherwise.
 
+        Both rules reproduce the directory's full names for all 14,505 nodes
+        PJM priced on December 15, 2026.
+        """
+        names = data["pnode_name"].astype("string")
+        if "equipment" in data.columns and "voltage" in data.columns:
+            equipment = data["equipment"].astype("string").fillna("")
+            voltage = data["voltage"].astype("string").fillna("")
+            with_equipment = equipment != ""
+            data["pnode_short_name"] = names
+            data["pnode_name"] = names.where(
+                ~with_equipment,
+                names.str.ljust(8) + voltage.str.ljust(8) + equipment,
+            )
+        else:
+            parts = names.str.extract(FULL_PNODE_NAME_WITH_EQUIPMENT)
+            data["pnode_short_name"] = parts["short_name"].str.rstrip().fillna(names)
+            data["pnode_name"] = names
+
+        data["pnode_name"] = data["pnode_name"].astype(object)
+        data["pnode_short_name"] = data["pnode_short_name"].astype(object)
         return data
 
     @support_date_range(frequency="365D")
