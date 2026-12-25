@@ -2975,6 +2975,31 @@ class TestPJM(BaseTestISO):
             df = self.iso.get_projected_peak_tie_flow(date, end)
             self._check_projected_peak_tie_flow(df)
 
+    @pytest.mark.parametrize(
+        "day, next_day",
+        [
+            ("2025-03-09 00:00-05:00", "2025-03-10 00:00-04:00"),
+            ("2025-11-02 00:00-04:00", "2025-11-03 00:00-05:00"),
+        ],
+    )
+    def test_projected_peak_tie_flow_dst_day_ends_at_midnight(
+        self,
+        day: str,
+        next_day: str,
+    ) -> None:
+        rows = pd.DataFrame(
+            {
+                "generated_at_ept": [f"{day[:10]}T06:00:00"],
+                "projected_peak_datetime_utc": [f"{day[:10]}T23:00:00"],
+                "interface": ["A"],
+                "scheduled_tie_flow": [1],
+            },
+        )
+        with mock.patch.object(self.iso, "_get_pjm_json", return_value=rows):
+            df = self.iso.get_projected_peak_tie_flow(day[:10])
+
+        assert df["Interval End"].tolist() == [pd.Timestamp(next_day)]
+
     """get_actual_operational_statistics"""
 
     def _check_actual_operational_statistics(self, df):

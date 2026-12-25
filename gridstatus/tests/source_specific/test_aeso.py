@@ -28,6 +28,41 @@ def test_default_timezone_stays_on_utc_minus_six_after_november_2026():
         assert local.utcoffset() == pd.Timedelta(hours=-6)
 
 
+@pytest.mark.parametrize(
+    "day, next_day",
+    [
+        ("2025-03-09 00:00-07:00", "2025-03-10 00:00-06:00"),
+        ("2025-11-02 00:00-06:00", "2025-11-03 00:00-07:00"),
+    ],
+)
+def test_daily_average_pool_price_dst_day_ends_at_midnight(
+    day: str,
+    next_day: str,
+    monkeypatch,
+) -> None:
+    local_day = pd.Timestamp(day[:10])
+    starts = pd.date_range(
+        local_day,
+        local_day + pd.DateOffset(days=1),
+        freq="h",
+        tz=AESO.default_timezone,
+        inclusive="left",
+    )
+    hourly = pd.DataFrame(
+        {
+            "Interval Start": starts,
+            "Interval End": starts + pd.Timedelta(hours=1),
+            "Pool Price": 1.0,
+            "Rolling 30 Day Average Pool Price": 2.0,
+        },
+    )
+    monkeypatch.setattr(AESO, "_get_pool_price_data", lambda *a, **k: hourly)
+
+    df = AESO(api_key="unused").get_daily_average_pool_price(day[:10])
+
+    assert df["Interval End"].tolist() == [pd.Timestamp(next_day)]
+
+
 class TestAESO(TestHelperMixin):
     @classmethod
     def setup_class(cls):
@@ -908,7 +943,9 @@ class TestAESO(TestHelperMixin):
             df.dtypes["Interval End"] == f"datetime64[ns, {self.iso.default_timezone}]"
         )
 
-        assert (df["Interval End"] - df["Interval Start"] == pd.Timedelta(days=1)).all()
+        assert (
+            df["Interval End"] == df["Interval Start"] + pd.DateOffset(days=1)
+        ).all()
 
         price_columns = [
             "Daily Average",

@@ -1069,6 +1069,29 @@ class TestNYISO(BaseTestISO):
             self.iso.get_btm_installed_capacity(date="latest")
 
     @pytest.mark.parametrize(
+        "day, next_day",
+        [
+            ("2025-03-09 00:00-05:00", "2025-03-10 00:00-04:00"),
+            ("2025-11-02 00:00-04:00", "2025-11-03 00:00-05:00"),
+        ],
+    )
+    def test_btm_installed_capacity_dst_day_ends_at_midnight(
+        self,
+        day: str,
+        next_day: str,
+    ) -> None:
+        date = pd.Timestamp(day)
+        archive = ZipFile(io.BytesIO(), "w")
+        archive.writestr(
+            f"{date:%Y%m%d}btminstalledcapacitytracking.csv",
+            f"Time Stamp,Zone Name,MW Value\n{date:%m/%d/%Y} 00:00:00,CAPITL,1\n",
+        )
+        with patch("gridstatus.nyiso.utils.get_zip_folder", return_value=archive):
+            df = self.iso.get_btm_installed_capacity(day[:10])
+
+        assert df["Interval End"].tolist() == [pd.Timestamp(next_day)]
+
+    @pytest.mark.parametrize(
         "date, end",
         [
             ("2023-08-15", "2023-08-17"),
@@ -1571,9 +1594,33 @@ class TestNYISO(BaseTestISO):
         ]
         assert df["Publish Time"].nunique() == 1
         assert (
-            (df["Interval End"] - df["Interval Start"]) == pd.Timedelta(days=1)
+            df["Interval End"] == df["Interval Start"] + pd.DateOffset(days=1)
         ).all()
         assert len(df) > 0
+
+    @pytest.mark.parametrize(
+        "day, next_day",
+        [
+            ("2025-03-09 00:00-05:00", "2025-03-10 00:00-04:00"),
+            ("2025-11-02 00:00-04:00", "2025-11-03 00:00-05:00"),
+        ],
+    )
+    def test_generation_outages_forecast_dst_day_ends_at_midnight(
+        self,
+        day: str,
+        next_day: str,
+    ) -> None:
+        response = Mock(
+            headers={"Last-Modified": "Sat, 01 Mar 2025 12:00:00 GMT"},
+            content=(
+                "Date,Forecasted Generation Outage (MW)\n"
+                f"{pd.Timestamp(day):%m/%d/%Y},1\n"
+            ).encode(),
+        )
+        with patch("gridstatus.nyiso.requests.get", return_value=response):
+            df = self.iso.get_generation_outages_forecast("latest")
+
+        assert df["Interval End"].tolist() == [pd.Timestamp(next_day)]
 
     """get_zonal_load_hourly"""
 

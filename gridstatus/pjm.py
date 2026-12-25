@@ -3509,7 +3509,7 @@ class PJM(ISOBase):
         )
 
         df["Interval Start"] = df["Projected Peak Time"].dt.floor("D")
-        df["Interval End"] = df["Interval Start"] + pd.Timedelta(days=1)
+        df["Interval End"] = df["Interval Start"] + pd.DateOffset(days=1)
         df = df.rename(
             columns={
                 "interface": "Interface",

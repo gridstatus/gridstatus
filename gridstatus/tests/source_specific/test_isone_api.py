@@ -1006,6 +1006,51 @@ class TestISONEAPI(TestHelperMixin):
             assert isinstance(result, pd.DataFrame)
             self._check_capacity_forecast_7_day_columns(result)
 
+    @pytest.mark.parametrize(
+        "day, next_day",
+        [
+            ("2025-03-09 00:00-05:00", "2025-03-10 00:00-04:00"),
+            ("2025-11-02 00:00-04:00", "2025-11-03 00:00-05:00"),
+        ],
+    )
+    def test_capacity_forecast_7_day_dst_day_ends_at_midnight(
+        self,
+        day: str,
+        next_day: str,
+    ) -> None:
+        keys = [
+            "TotAvailGenMw",
+            "CsoMw",
+            "ColdWeatherOutagesMw",
+            "OtherGenOutagesMw",
+            "DelistMw",
+            "PeakImportMw",
+            "TotAvailGenImportMw",
+            "PeakLoadMw",
+            "ReplReserveReqMw",
+            "ReqdReserveMw",
+            "ReqdReserveInclReplMw",
+            "TotLoadPlusReqdReserveMw",
+            "SurplusDeficiencyMw",
+            "DrrMw",
+            "PowerWatch",
+            "PowerWarn",
+            "ColdWeatherWatch",
+            "ColdWeatherWarn",
+            "ColdWeatherEvent",
+        ]
+        market_day = {
+            "MarketDate": pd.Timestamp(day).isoformat(),
+            "Weather": {"CityWeather": []},
+            **dict.fromkeys(keys, 0),
+        }
+        forecast = {"CreationDate": day, "MarketDay": [market_day]}
+        payload = {"SevenDayForecasts": {"SevenDayForecast": [forecast]}}
+        with patch.object(self.iso, "make_api_call", return_value=payload):
+            df = self.iso.get_capacity_forecast_7_day("latest")
+
+        assert df["Interval End"].tolist() == [pd.Timestamp(next_day)]
+
     """get_morning_report"""
 
     def _check_morning_report_columns(self, result: pd.DataFrame) -> None:
