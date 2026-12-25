@@ -256,13 +256,19 @@ class NYISO(ISOBase):
 
         elif "Name" in df.columns or groupby:
             groupby = groupby or "Name"
-            # once we group by name, the time series for each group is no longer ambiguous
-            df[time_stamp_col] = df.groupby(groupby, group_keys=False)[
-                time_stamp_col
-            ].apply(
-                time_to_datetime,
-                "infer",
-            )
+            times = pd.to_datetime(df[time_stamp_col])
+            localized = times.dt.tz_localize(self.default_timezone, ambiguous="NaT")
+            if localized.isna().equals(times.isna()):
+                df[time_stamp_col] = localized
+            else:
+                # once we group by name, the time series for each group is no longer
+                # ambiguous
+                df[time_stamp_col] = df.groupby(groupby, group_keys=False)[
+                    time_stamp_col
+                ].apply(
+                    time_to_datetime,
+                    "infer",
+                )
         else:
             df[time_stamp_col] = time_to_datetime(
                 df[time_stamp_col],
