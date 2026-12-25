@@ -88,7 +88,7 @@
 * Requests to `www.ieso.ca` (`get_forecast_surplus_baseload_generation`) verify against certifi's roots plus the bundled DigiCert Global G2 TLS RSA SHA256 2020 CA1 intermediate, instead of a bundled chain that replaced certifi. The intermediate still covers the server leaving it out of its chain, and a move to another root that certifi trusts no longer breaks these requests.
 * Requests are tried up to 3 times when IESO drops the connection.
 * `get_forecast_surplus_baseload_generation` raises `NoDataFoundException` for a day IESO skipped, such as December 14, 2026, instead of an XML parsing error, and `"latest"` returns the newest forecast of the last week.
-* `get_load_zonal_5_min` and `get_load_zonal_hourly` raise `NoDataFoundException` for a year IESO doesn't serve instead of leaving it out of the result. IESO serves the 5-minute file only for the current year.
+* `get_load_zonal_5_min` and `get_load_zonal_hourly` raise `NoDataFoundException` instead of `ValueError` when IESO serves none of the years in the range. A year IESO doesn't serve is still left out of the result. IESO serves the 5-minute file only for the current year.
 
 #### ISONE
 * `ISONEAPI.get_lmp_real_time_5_min_prelim` and `get_lmp_real_time_5_min_final` return both 1 AM hours on the DST end day. The API serves the daylight-time 1 AM hour under `starthour/00` and the standard-time one under `starthour/01`, so a request for the daylight-time hour returned the standard-time hour instead, and a range covering both hours returned the standard-time hour twice. On November 1, 2026, real-time runs that started after 1:00 EDT never received 1:05 to 1:55 EDT. Each request now returns only its own hour.

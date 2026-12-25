@@ -3811,13 +3811,15 @@ class IESO(ISOBase):
             except HTTPError as error:
                 if error.code != 404:
                     raise
-                # A new year's file doesn't exist until IESO has load to put in it
-                if years and year == last_year:
-                    logger.info(f"IESO has no {report} file for {year} yet")
-                    continue
-                raise NoDataFoundException(
-                    f"IESO doesn't serve the {report} file for {year}",
-                ) from error
+                # A new year's file doesn't exist until IESO has load to put in it,
+                # and IESO removes the old year's 5-minute file in the new year. The
+                # other years' files still hold their part of the range.
+                logger.info(f"IESO doesn't serve the {report} file for {year}")
+
+        if not years:
+            raise NoDataFoundException(
+                f"IESO doesn't serve a {report} file for {date.year} to {last_year}",
+            )
 
         df = pd.concat(years)
         in_range = (df["Interval Start"] >= date) & (df["Interval Start"] < end)

@@ -2140,9 +2140,14 @@ class TestIESO(BaseTestISO):
         data = get_load(start, end=new_year)
         assert data["Interval Start"].tolist() == list(intervals[intervals < new_year])
 
-        # Once IESO removes the old year, the range can't be complete
+        # Once IESO removes the old year, the new year's part is still there
         (public_reports / report / f"PUB_{report}_2025.csv").unlink()
-        with pytest.raises(NoDataFoundException, match="2025"):
+        data = get_load(start, end=end)
+        self._check_load_zonal(data, minutes)
+        assert data["Interval Start"].tolist() == list(intervals[intervals >= new_year])
+
+        (public_reports / report / f"PUB_{report}_2026.csv").unlink()
+        with pytest.raises(NoDataFoundException, match="2025 to 2026"):
             get_load(start, end=end)
 
     """get_load_daily_zonal_hourly"""
