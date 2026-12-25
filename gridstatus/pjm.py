@@ -9,10 +9,10 @@ from typing import BinaryIO
 import pandas as pd
 import requests
 import tqdm
-from bs4 import BeautifulSoup
 
 from gridstatus import utils
 from gridstatus.base import (
+    LATEST_NOT_SUPPORTED,
     ISOBase,
     Markets,
     NoDataFoundException,
@@ -28,7 +28,6 @@ from gridstatus.gs_logging import logger
 from gridstatus.lmp_config import lmp_config
 from gridstatus.pjm_constants import (
     DEFAULT_RETRIES,
-    EMERGENCY_POSTINGS_GUEST_DASHBOARD_URL,
     EMERGENCY_POSTINGS_PUBLIC_REST_URL,
     HUB_NODE_IDS,
     LOCATION_TYPES,
@@ -187,7 +186,7 @@ class PJM(ISOBase):
         """
         # more hourly historical load here: https://dataminer2.pjm.com/feed/hrl_load_metered/definition
         if date == "latest":
-            raise NotSupported(f"{self.name} does not support 'latest'")
+            raise NotSupported(LATEST_NOT_SUPPORTED)
 
         # todo can support a load area
         data = {
@@ -1292,7 +1291,7 @@ class PJM(ISOBase):
         up to, and not including, that exact time.
         """
         if start == "latest":
-            raise NotSupported(f"{self.name} does not support 'latest'")
+            raise NotSupported(LATEST_NOT_SUPPORTED)
 
         final_params = params.copy()
 
@@ -2425,10 +2424,11 @@ class PJM(ISOBase):
             market results.
         """
 
-        if (
-            date == "latest"
-            or date >= self.REGULATION_PRICES_CUTOVER
-            or (end is not None and end > self.REGULATION_PRICES_CUTOVER)
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
+        if date >= self.REGULATION_PRICES_CUTOVER or (
+            end is not None and end > self.REGULATION_PRICES_CUTOVER
         ):
             raise ValueError(
                 "Legacy real-time ancillary service market results end at "
@@ -3137,9 +3137,11 @@ class PJM(ISOBase):
 
         https://api.pjm.com/api/v1/reg_prices
         """
-        if date != "latest" and (
-            date >= self.REGULATION_PRICES_CUTOVER
-            or (end is not None and end > self.REGULATION_PRICES_CUTOVER)
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
+        if date >= self.REGULATION_PRICES_CUTOVER or (
+            end is not None and end > self.REGULATION_PRICES_CUTOVER
         ):
             raise ValueError(
                 "Legacy regulation prices end at 2026-12-01 00:00 ET (exclusive). "
@@ -4099,19 +4101,14 @@ class PJM(ISOBase):
         """
         Retrieves PJM emergency procedure postings.
 
-        When ``date`` is ``"latest"``, triggers the public "Export To XML" button
-        on the guest dashboard (current ~3-day window). Otherwise, uses the
-        public REST endpoint documented in the PJM CLI user guide.
+        Uses the public REST endpoint documented in the PJM CLI user guide.
 
         The XML contains Publish Time, Canceled Time, proper UTC start/end
         timestamps, and individual Region elements (one DataFrame row per
         message-region pair).
         """
         if date == "latest":
-            xml_bytes = self._fetch_emergency_xml(
-                EMERGENCY_POSTINGS_GUEST_DASHBOARD_URL,
-            )
-            return self._parse_emergency_xml(xml_bytes)
+            raise NotSupported(LATEST_NOT_SUPPORTED)
 
         if end is None:
             end = date
@@ -4132,47 +4129,6 @@ class PJM(ISOBase):
         )
         response.raise_for_status()
         return self._parse_emergency_xml(response.content)
-
-    def _fetch_emergency_xml(self, url: str) -> bytes:
-        session = requests.Session()
-        session.headers["User-Agent"] = "Mozilla/5.0 (compatible; gridstatus)"
-
-        logger.info(f"GET emergency postings dashboard from {url}...")
-        page = session.get(url, timeout=REQUEST_TIMEOUT, allow_redirects=True)
-        page.raise_for_status()
-
-        soup = BeautifulSoup(page.content, "lxml")
-        vs_input = soup.select_one('input[name="javax.faces.ViewState"]')
-        if vs_input is None:
-            raise NoDataFoundException(
-                "Could not find javax.faces.ViewState in dashboard HTML.",
-            )
-        view_state: str = vs_input["value"]
-
-        logger.info("POST XML export (frmButtons:lnkDownload)...")
-        xml_resp = session.post(
-            url,
-            data={
-                "frmButtons": "frmButtons",
-                "frmButtons:lnkDownload": "frmButtons:lnkDownload",
-                "javax.faces.ViewState": view_state,
-            },
-            headers={
-                "Referer": url,
-                "Origin": "https://emergencyprocedures.pjm.com",
-            },
-            timeout=REQUEST_TIMEOUT,
-            allow_redirects=True,
-        )
-        xml_resp.raise_for_status()
-
-        content_type = xml_resp.headers.get("Content-Type", "")
-        if "xml" not in content_type:
-            raise NoDataFoundException(
-                f"Expected XML response but got Content-Type: {content_type}",
-            )
-
-        return xml_resp.content
 
     def _parse_emergency_xml(self, xml_bytes: bytes) -> pd.DataFrame:
         root = ET.fromstring(xml_bytes)

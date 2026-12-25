@@ -298,8 +298,8 @@ def test_requires_epa_key(monkeypatch):
         EPA()
 
 
-def test_latest_requires_explicit_date(epa):
-    with pytest.raises(NotSupported, match="explicit date"):
+def test_latest_not_supported(epa):
+    with pytest.raises(NotSupported, match="latest"):
         epa.get_clean_air_markets_program_data("latest")
     epa.session.get.assert_not_called()
 

@@ -1,11 +1,9 @@
 from unittest.mock import Mock, patch
 
-import pandas as pd
 import pytest
 import requests
-import time_machine
 
-from gridstatus.base import ISOBase, NoDataFoundException, NotSupported
+from gridstatus.base import ISOBase
 
 
 class TestISOBase:
@@ -115,66 +113,3 @@ def test_loggable_request_kwargs_redacts_auth_and_leaves_input_untouched():
         "x": 1,
     }
     assert kwargs["headers"] == {"Authorization": "Bearer t"}
-
-
-class TestLatestJustAfterMidnight:
-    """The source has nothing for the day that has just begun."""
-
-    timezone = "US/Eastern"
-    today = pd.Timestamp("2026-12-23", tz=timezone)
-    yesterday = pd.Timestamp("2026-12-22", tz=timezone)
-
-    def latest(self, responses: dict) -> pd.DataFrame:
-        iso = ISOBase()
-        iso.default_timezone = self.timezone
-
-        def get_lmp(date, market, locations):
-            response = responses["today" if date == "today" else date]
-            if isinstance(response, Exception):
-                raise response
-            return response
-
-        iso.get_lmp = get_lmp
-        with time_machine.travel(self.today + pd.Timedelta(minutes=1), tick=False):
-            return iso._latest_lmp_from_today(market="market", locations="ALL")
-
-    def prices(self, day: pd.Timestamp) -> pd.DataFrame:
-        return pd.DataFrame(
-            {
-                "Interval Start": [day, day + pd.Timedelta(hours=1)] * 2,
-                "Location": ["A", "A", "B", "B"],
-                "LMP": [1, 2, 3, 4],
-            },
-        )
-
-    def test_today_is_used_when_it_has_data(self):
-        latest = self.latest({"today": self.prices(self.today)})
-
-        assert latest["LMP"].tolist() == [2, 4]
-        assert (latest["Interval Start"].dt.date == self.today.date()).all()
-
-    @pytest.mark.parametrize(
-        "today",
-        [NoDataFoundException("not posted"), pd.DataFrame()],
-        ids=["no file", "empty file"],
-    )
-    def test_yesterday_is_used_until_today_has_data(self, today):
-        latest = self.latest(
-            {"today": today, self.yesterday: self.prices(self.yesterday)},
-        )
-
-        assert latest["LMP"].tolist() == [2, 4]
-        assert (latest["Interval Start"].dt.date == self.yesterday.date()).all()
-
-    @pytest.mark.parametrize(
-        "yesterday",
-        [NotSupported("only today"), pd.DataFrame()],
-        ids=["only serves today", "empty file"],
-    )
-    def test_no_data_on_either_day_is_an_error(self, yesterday):
-        with pytest.raises(NoDataFoundException):
-            self.latest({"today": pd.DataFrame(), self.yesterday: yesterday})
-
-    def test_other_errors_are_not_hidden(self):
-        with pytest.raises(ValueError):
-            self.latest({"today": ValueError("source changed")})

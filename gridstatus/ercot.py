@@ -21,6 +21,7 @@ from urllib3.util.retry import Retry
 
 from gridstatus import utils
 from gridstatus.base import (
+    LATEST_NOT_SUPPORTED,
     GridStatus,
     InterconnectionQueueStatus,
     ISOBase,
@@ -645,7 +646,7 @@ class Ercot(ISOBase):
         the dashboard are available, even when a longer range is requested.
         """
         if date == "latest":
-            raise NotSupported("Provide a date or date range for DC tie flows.")
+            raise NotSupported(LATEST_NOT_SUPPORTED)
 
         data = self._get_json(self.BASE + "/dc-tie-flows.json", verbose=verbose)
         df = pd.DataFrame(data["data"])
@@ -922,6 +923,9 @@ class Ercot(ISOBase):
 
 
         """
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         if utils.is_today(date, tz=self.default_timezone):
             df = self._get_todays_outlook_non_forecast(date, verbose=verbose)
             df = df.rename(columns={"demand": "Load"})
@@ -1337,7 +1341,7 @@ class Ercot(ISOBase):
 
         Updates every 5 minutes
         """
-        assert date == "latest" or utils.is_today(
+        assert utils.is_today(
             date,
             self.default_timezone,
         ), "Only today's data is supported"
@@ -1493,6 +1497,8 @@ class Ercot(ISOBase):
         Source:
             https://www.ercot.com/mp/data-products/data-product-details?id=NP3-565-CD
         """
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
 
         def handle_doc(doc: Document, verbose: bool = False) -> pd.DataFrame:
             df = self.read_doc(doc, verbose=verbose)
@@ -1568,6 +1574,8 @@ class Ercot(ISOBase):
         Source:
             https://www.ercot.com/mp/data-products/data-product-details?id=NP3-562-CD
         """
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
 
         def handle_doc(doc: Document, verbose: bool = False) -> pd.DataFrame:
             df = self.read_doc(doc, parse=False, verbose=verbose)
@@ -2324,6 +2332,9 @@ class Ercot(ISOBase):
         """Deprecated. Use the per-dataset methods instead:
         :meth:`get_lmp_by_settlement_point`, :meth:`get_lmp_by_bus`.
         """
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         warnings.warn(
             "ERCOT.get_lmp is deprecated; use the per-dataset methods "
             "get_lmp_by_settlement_point or get_lmp_by_bus instead.",
@@ -2344,6 +2355,9 @@ class Ercot(ISOBase):
         verbose: bool = False,
     ) -> pd.DataFrame:
         """Get real-time SCED LMPs by settlement point (every five minutes)."""
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         return self._get_lmp(
             date,
             end=end,
@@ -2358,6 +2372,9 @@ class Ercot(ISOBase):
         verbose: bool = False,
     ) -> pd.DataFrame:
         """Get real-time SCED LMPs by electrical bus (every five minutes)."""
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         return self._get_lmp(
             date,
             end=end,
@@ -3044,6 +3061,9 @@ class Ercot(ISOBase):
         Returns:
             pandas.DataFrame: A DataFrame with prices for ECRS, NSPIN, REGDN, REGUP, RRS
         """
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         doc_info = self._get_document(
             report_type_id=DAM_ANCILLARY_SERVICE_PLAN_RTID,
             date=date,
@@ -4345,6 +4365,9 @@ class Ercot(ISOBase):
         Returns:
             pandas.DataFrame: A DataFrame with hourly wind report data
         """
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         df = self._get_hourly_report(
             start=date,
             end=end,
@@ -4374,6 +4397,9 @@ class Ercot(ISOBase):
         Returns:
             pandas.DataFrame: A DataFrame with hourly wind report data
         """
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         df = self._get_hourly_report(
             start=date,
             end=end,
@@ -4404,6 +4430,9 @@ class Ercot(ISOBase):
         Returns:
             pandas.DataFrame: A DataFrame with hourly solar report data
         """
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         df = self._get_hourly_report(
             start=date,
             end=end,
@@ -4440,6 +4469,9 @@ class Ercot(ISOBase):
         Returns:
             pandas.DataFrame: A DataFrame with hourly solar report data
         """
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         df = self._get_hourly_report(
             start=date,
             end=end,
@@ -4589,6 +4621,8 @@ class Ercot(ISOBase):
         Returns:
             pandas.DataFrame: A DataFrame with hourly resource outage capacity data
         """
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
 
         df = self._get_hourly_report(
             start=date,
@@ -4697,6 +4731,9 @@ class Ercot(ISOBase):
         Returns:
             pandas.DataFrame: A DataFrame with hourly planned outage capacity data
         """
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         return (
             self._get_hourly_report(
                 start=date,
@@ -4755,6 +4792,9 @@ class Ercot(ISOBase):
         Returns:
             pandas.DataFrame: A DataFrame with daily planned outage capacity data
         """
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         return (
             self._get_hourly_report(
                 start=date,
@@ -7089,6 +7129,9 @@ class Ercot(ISOBase):
         Returns:
             pandas.DataFrame: A DataFrame with system adequacy data
         """
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         return self._get_hourly_report(
             start=date,
             end=end,
@@ -7568,6 +7611,9 @@ class Ercot(ISOBase):
         end: str | pd.Timestamp | None = None,
         verbose: bool = False,
     ) -> pd.DataFrame:
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         return self._get_settlement_points_csv(
             filename_contains="Settlement_Points",
             column_mapping={
@@ -7594,6 +7640,9 @@ class Ercot(ISOBase):
         end: str | pd.Timestamp | None = None,
         verbose: bool = False,
     ) -> pd.DataFrame:
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         return self._get_settlement_points_csv(
             filename_contains="CCP_Resource_Names",
             column_mapping={
@@ -7612,6 +7661,9 @@ class Ercot(ISOBase):
         end: str | pd.Timestamp | None = None,
         verbose: bool = False,
     ) -> pd.DataFrame:
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         return self._get_settlement_points_csv(
             filename_contains="NOIE_Mapping",
             column_mapping={
@@ -7633,6 +7685,9 @@ class Ercot(ISOBase):
         end: str | pd.Timestamp | None = None,
         verbose: bool = False,
     ) -> pd.DataFrame:
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         return self._get_settlement_points_csv(
             filename_contains="Resource_Node_to_Unit",
             column_mapping={
@@ -7652,6 +7707,9 @@ class Ercot(ISOBase):
         end: str | pd.Timestamp | None = None,
         verbose: bool = False,
     ) -> pd.DataFrame:
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         return self._get_settlement_points_csv(
             filename_contains="Hub_Name_AND_DC_Ties",
             column_mapping={

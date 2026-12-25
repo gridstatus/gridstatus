@@ -109,6 +109,36 @@ class RecordingSession(requests.Session):
 class TestErcot(BaseTestISO):
     iso = Ercot()
 
+    @pytest.mark.parametrize(
+        "method",
+        [
+            "get_as_plan",
+            "get_ccp_resource_names",
+            "get_dc_tie_flow_real_time_5_min",
+            "get_hourly_resource_outage_capacity",
+            "get_hub_name_dc_ties",
+            "get_lmp",
+            "get_lmp_by_bus",
+            "get_lmp_by_settlement_point",
+            "get_load",
+            "get_load_forecast_by_model",
+            "get_load_forecast_by_weather_zone_5_min",
+            "get_noie_mapping",
+            "get_planned_outage_capacity_7_day",
+            "get_planned_outage_capacity_future",
+            "get_resource_node_to_unit",
+            "get_settlement_points_electrical_bus_mapping",
+            "get_short_term_system_adequacy",
+            "get_solar_actual_and_forecast_by_geographical_region_hourly",
+            "get_solar_actual_and_forecast_hourly",
+            "get_wind_actual_and_forecast_by_geographical_region_hourly",
+            "get_wind_actual_and_forecast_hourly",
+        ],
+    )
+    def test_latest_not_supported(self, method):
+        with pytest.raises(NotSupported, match="latest"):
+            getattr(self.iso, method)("latest")
+
     # These are the weather zones in ERCOT in the order we want them.
     weather_zone_columns = [
         "Coast",
@@ -879,10 +909,6 @@ class TestErcot(BaseTestISO):
 
     """get_load"""
 
-    @pytest.mark.skip("Not Supported")
-    def test_get_load_latest(self):
-        super().test_get_load_latest()
-
     def _check_load_dashboard_day(self, df):
         """The dashboard has one day, which is yesterday until its first update after
         midnight."""
@@ -1036,6 +1062,19 @@ class TestErcot(BaseTestISO):
         self._check_forecast(
             forecast,
             expected_columns=self.expected_load_forecast_columns,
+        )
+
+    @pytest.mark.integration
+    def test_get_load_forecast_latest(self):
+        forecast = self.iso.get_load_forecast("latest")
+        self._check_forecast(
+            forecast,
+            expected_columns=self.expected_load_forecast_columns,
+        )
+        assert forecast["Publish Time"].nunique() == 1
+        # A report is published every hour
+        assert forecast["Publish Time"].iloc[0] >= self.local_now() - pd.Timedelta(
+            hours=2,
         )
 
     @pytest.mark.integration
@@ -2361,15 +2400,6 @@ class TestErcot(BaseTestISO):
         assert df.shape[0] >= 0
         assert df.columns.tolist() == cols
 
-        # test latest and confirm published in last 2 hours
-        df = self.iso.get_hourly_resource_outage_capacity("latest")
-        assert df.shape[0] >= 0
-        assert df.columns.tolist() == cols
-
-        assert df["Publish Time"].min() >= pd.Timestamp.now(
-            tz=self.iso.default_timezone,
-        ) - pd.Timedelta(hours=2)
-
         # test date range
         end = date.floor("h")
         start = end - pd.Timedelta(
@@ -2479,14 +2509,6 @@ class TestErcot(BaseTestISO):
         ).all()
 
     @pytest.mark.integration
-    def test_get_wind_actual_and_forecast_hourly_latest(self):
-        df = self.iso.get_wind_actual_and_forecast_hourly("latest", verbose=True)
-
-        self._check_hourly_wind_report(df)
-
-        assert df["Publish Time"].nunique() == 1
-
-    @pytest.mark.integration
     def test_get_wind_actual_and_forecast_hourly_historical_date(self):
         date = self._days_ago(1)
         df = self.iso.get_wind_actual_and_forecast_hourly(date.date(), verbose=True)
@@ -2560,17 +2582,6 @@ class TestErcot(BaseTestISO):
         assert (
             (df["Interval End"] - df["Interval Start"]) == pd.Timedelta(hours=1)
         ).all()
-
-    @pytest.mark.integration
-    def test_get_solar_actual_and_forecast_by_geographical_region_hourly_latest(self):
-        df = self.iso.get_solar_actual_and_forecast_by_geographical_region_hourly(
-            "latest",
-            verbose=True,
-        )
-
-        self._check_hourly_solar_report(df, geographic_data=True)
-
-        assert df["Publish Time"].nunique() == 1
 
     @pytest.mark.integration
     def test_get_solar_actual_and_forecast_by_geographical_region_hourly_historical_date_range(
@@ -3145,19 +3156,6 @@ class TestErcot(BaseTestISO):
         ).all()
 
     @pytest.mark.integration
-    def test_get_short_term_system_adequacy_latest(self):
-        df = self.iso.get_short_term_system_adequacy("latest")
-
-        self._check_short_term_system_adequacy(df)
-
-        assert df["Publish Time"].nunique() == 1
-
-        # The first report of a day is published about a minute after midnight
-        publish_day = self.local_start_of_day(df["Publish Time"].iloc[0].date())
-        assert df["Interval Start"].min() == publish_day
-        assert df["Interval End"].max() == publish_day + pd.DateOffset(days=7)
-
-    @pytest.mark.integration
     def test_get_short_term_system_adequacy_historical_range(self):
         # Two hours, which the method splits into one request each
         start = self._days_ago(15)
@@ -3494,14 +3492,6 @@ class TestErcot(BaseTestISO):
     def test_get_lmp_electrical_bus(self):
         columns = self.lmp_columns + ["Uncapped LMP"]
 
-        df = self.iso.get_lmp(
-            date="latest",
-            location_type=ELECTRICAL_BUS_LOCATION_TYPE,
-        )
-
-        assert df["SCED Timestamp"].nunique() == 1
-        assert df.columns.tolist() == columns
-
         start = self._days_ago(1)
         end = start + pd.Timedelta(minutes=15)
         df = self.iso.get_lmp(
@@ -3515,21 +3505,6 @@ class TestErcot(BaseTestISO):
         assert df.columns.tolist() == columns
         assert df["SCED Timestamp"].min() >= start
         assert df["SCED Timestamp"].max() <= end
-
-    @pytest.mark.integration
-    def test_get_lmp_settlement_point(self):
-        df = self.iso.get_lmp(
-            date="latest",
-            location_type="Settlement Point",
-        )
-
-        assert df["SCED Timestamp"].nunique() == 1
-        assert df.columns.tolist() == self.lmp_columns
-
-        assert (df["Interval Start"] == df["SCED Timestamp"].dt.floor("5min")).all()
-        assert (
-            df["Interval End"] - df["Interval Start"] == pd.Timedelta(minutes=5)
-        ).all()
 
     def test_get_lmp_settlement_point_uses_mapping(self):
         start = self._days_ago(1)
@@ -5143,7 +5118,9 @@ class TestErcot(BaseTestISO):
         with api_vcr.use_cassette(
             "test_get_settlement_points_electrical_bus_mapping.yaml",
         ):
-            df = self.iso.get_settlement_points_electrical_bus_mapping(date="latest")
+            df = self.iso.get_settlement_points_electrical_bus_mapping(
+                date=self._days_ago(1),
+            )
         assert df.shape[0] > 0
         assert df.columns.tolist() == self.settlement_points_electrical_bus_mapping_cols
         assert df["Publish Date"].notna().all()
@@ -5160,7 +5137,7 @@ class TestErcot(BaseTestISO):
 
     def test_get_ccp_resource_names(self):
         with api_vcr.use_cassette("test_get_ccp_resource_names.yaml"):
-            df = self.iso.get_ccp_resource_names(date="latest")
+            df = self.iso.get_ccp_resource_names(date=self._days_ago(1))
         assert df.shape[0] > 0
         assert df.columns.tolist() == self.ccp_resource_names_cols
         assert df["Publish Date"].notna().all()
@@ -5180,7 +5157,7 @@ class TestErcot(BaseTestISO):
 
     def test_get_noie_mapping(self):
         with api_vcr.use_cassette("test_get_noie_mapping.yaml"):
-            df = self.iso.get_noie_mapping(date="latest")
+            df = self.iso.get_noie_mapping(date=self._days_ago(1))
         assert df.shape[0] > 0
         assert df.columns.tolist() == self.noie_mapping_cols
         assert df["Publish Date"].notna().all()
@@ -5198,7 +5175,7 @@ class TestErcot(BaseTestISO):
 
     def test_get_resource_node_to_unit(self):
         with api_vcr.use_cassette("test_get_resource_node_to_unit.yaml"):
-            df = self.iso.get_resource_node_to_unit(date="latest")
+            df = self.iso.get_resource_node_to_unit(date=self._days_ago(1))
         assert df.shape[0] > 0
         assert df.columns.tolist() == self.resource_node_to_unit_cols
         assert df["Publish Date"].notna().all()
@@ -5214,7 +5191,7 @@ class TestErcot(BaseTestISO):
 
     def test_get_hub_name_dc_ties(self):
         with api_vcr.use_cassette("test_get_hub_name_dc_ties.yaml"):
-            df = self.iso.get_hub_name_dc_ties(date="latest")
+            df = self.iso.get_hub_name_dc_ties(date=self._days_ago(1))
         assert df.shape[0] > 0
         assert df.columns.tolist() == self.hub_name_dc_ties_cols
         assert df["Publish Date"].notna().all()

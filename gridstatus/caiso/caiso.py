@@ -16,6 +16,7 @@ from termcolor import colored
 
 from gridstatus import utils
 from gridstatus.base import (
+    LATEST_NOT_SUPPORTED,
     GridStatus,
     ISOBase,
     Markets,
@@ -534,7 +535,7 @@ class CAISO(ISOBase):
         """Get fuel mix in 5 minute intervals for a provided day.
 
         Args:
-            date: "latest", "today", or an object that can be parsed as a
+            date: "today" or an object that can be parsed as a
                 datetime for the day to return data.
             start: Start of date range to return. Alias for ``date`` parameter.
                 Only specify one of ``date`` or ``start``.
@@ -546,8 +547,7 @@ class CAISO(ISOBase):
             A DataFrame with columns for Time and each fuel type.
         """
         if date == "latest":
-            mix = self._today_or_yesterday(self.get_fuel_mix, verbose=verbose)
-            return mix.tail(1).reset_index(drop=True)
+            raise NotSupported(LATEST_NOT_SUPPORTED)
 
         return self._get_historical_fuel_mix(date, verbose=verbose)
 
@@ -586,7 +586,7 @@ class CAISO(ISOBase):
         """Return load at a previous date in 5 minute intervals"""
 
         if date == "latest":
-            return self._today_or_yesterday(self.get_load, verbose=verbose)
+            raise NotSupported(LATEST_NOT_SUPPORTED)
 
         return self._get_historical_load(date, verbose=verbose)
 
@@ -619,10 +619,7 @@ class CAISO(ISOBase):
         the URL path.
         """
         if date == "latest":
-            return self._today_or_yesterday(
-                self.get_seven_day_resource_adequacy_outlook,
-                verbose=verbose,
-            )
+            raise NotSupported(LATEST_NOT_SUPPORTED)
 
         publish_day = utils._handle_date(date, self.default_timezone).normalize()
         raw = self._fetch_rtm_forecast_7day_csv(publish_day, verbose=verbose)
@@ -739,7 +736,10 @@ class CAISO(ISOBase):
         end: str | pd.Timestamp | None = None,
         verbose: bool = False,
     ) -> pd.DataFrame:
-        if date == "today" or date == "latest":
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
+        if date == "today":
             date = pd.Timestamp.now(tz=self.default_timezone).normalize()
         df = self.get_load_forecast_day_ahead(date, end=end)
         df["Time"] = df["Interval Start"]
@@ -1085,7 +1085,7 @@ class CAISO(ISOBase):
             pandas.DataFrame: A DataFrame of wind and solar hourly actuals
         """
         if date == "latest":
-            return self.get_renewables_hourly("today")
+            raise NotSupported(LATEST_NOT_SUPPORTED)
 
         df = self.get_oasis_dataset(
             dataset="renewables",
@@ -1108,7 +1108,7 @@ class CAISO(ISOBase):
         DAM Renewable Forecast
         """
         if date == "latest":
-            return self.get_renewables_forecast_dam("today", verbose=verbose)
+            raise NotSupported(LATEST_NOT_SUPPORTED)
 
         current_time = pd.Timestamp.now(tz=self.default_timezone)
 
@@ -1311,17 +1311,7 @@ class CAISO(ISOBase):
             pandas.DataFrame: A DataFrame of solar and wind generation HASP hourly data
         """
         if date == "latest":
-            # Each hour is published 90 minutes ahead, so in the first half of an hour
-            # the latest one starts at the next hour
-            current_hour = pd.Timestamp.now(tz=self.default_timezone).floor("h")
-            try:
-                return self.get_renewables_forecast_hasp(
-                    current_hour + pd.Timedelta(hours=2),
-                )  # NB: This is a hack to get the latest forecast
-            except KeyError:
-                return self.get_renewables_forecast_hasp(
-                    current_hour + pd.Timedelta(hours=1),
-                )
+            raise NotSupported(LATEST_NOT_SUPPORTED)
 
         df = self.get_oasis_dataset(
             dataset="renewables_forecast_hasp",
@@ -1352,10 +1342,7 @@ class CAISO(ISOBase):
             pandas.DataFrame: A DataFrame of RTD renewable forecast
         """
         if date == "latest":
-            # The next interval is published minutes ahead, so include the current one
-            return self.get_renewables_forecast_rtd(
-                pd.Timestamp.now(tz=self.default_timezone).floor("5min"),
-            )
+            raise NotSupported(LATEST_NOT_SUPPORTED)
 
         df = self.get_oasis_dataset(
             dataset="renewables_forecast_rtd",
@@ -1386,9 +1373,7 @@ class CAISO(ISOBase):
             pandas.DataFrame: A DataFrame of RTPD renewable forecast
         """
         if date == "latest":
-            return self.get_renewables_forecast_rtpd(
-                pd.Timestamp.now(tz=self.default_timezone),
-            )
+            raise NotSupported(LATEST_NOT_SUPPORTED)
 
         df = self.get_oasis_dataset(
             dataset="renewables_forecast_rtpd",
@@ -1613,9 +1598,9 @@ class CAISO(ISOBase):
 
     @lmp_config(
         supports={
-            Markets.DAY_AHEAD_HOURLY: ["latest", "today", "historical"],
-            Markets.REAL_TIME_15_MIN: ["latest", "today", "historical"],
-            Markets.REAL_TIME_5_MIN: ["latest", "today", "historical"],
+            Markets.DAY_AHEAD_HOURLY: ["today", "historical"],
+            Markets.REAL_TIME_15_MIN: ["today", "historical"],
+            Markets.REAL_TIME_5_MIN: ["today", "historical"],
         },
     )
     @support_date_range(frequency=_determine_lmp_frequency)
@@ -1648,9 +1633,6 @@ class CAISO(ISOBase):
         Returns:
             pandas.DataFrame: A DataFrame of pricing data
         """
-        if date == "latest":
-            return self._latest_lmp_from_today(market=market, locations=locations)
-
         if locations is None:
             locations = self.trading_hub_locations
 
@@ -1776,9 +1758,9 @@ class CAISO(ISOBase):
 
     @lmp_config(
         supports={
-            Markets.DAY_AHEAD_HOURLY: ["latest", "today", "historical"],
-            Markets.REAL_TIME_15_MIN: ["latest", "today", "historical"],
-            Markets.REAL_TIME_5_MIN: ["latest", "today", "historical"],
+            Markets.DAY_AHEAD_HOURLY: ["today", "historical"],
+            Markets.REAL_TIME_15_MIN: ["today", "historical"],
+            Markets.REAL_TIME_5_MIN: ["today", "historical"],
         },
     )
     def get_lmp(
@@ -2054,7 +2036,7 @@ class CAISO(ISOBase):
             date (datetime.date, str): date to return data
         """
         if date == "latest":
-            return self._latest_from_today(self.get_storage)
+            raise NotSupported(LATEST_NOT_SUPPORTED)
 
         df = _get_historical("storage", date, column="Total batteries", verbose=verbose)
 
@@ -3075,8 +3057,7 @@ class CAISO(ISOBase):
             pd.DataFrame: A DataFrame of real time tie flow data
         """
         if date == "latest":
-            date = pd.Timestamp.utcnow().round("5min")
-            end = date + pd.Timedelta(minutes=5)
+            raise NotSupported(LATEST_NOT_SUPPORTED)
 
         df = self.get_oasis_dataset(
             dataset="tie_flows_real_time",
@@ -3095,8 +3076,7 @@ class CAISO(ISOBase):
         verbose: bool = False,
     ) -> pd.DataFrame:
         if date == "latest":
-            date = pd.Timestamp.utcnow().round("15min")
-            end = date + pd.Timedelta(minutes=15)
+            raise NotSupported(LATEST_NOT_SUPPORTED)
 
         df = self.get_oasis_dataset(
             dataset="tie_flows_real_time_15_min",
@@ -3263,9 +3243,7 @@ class CAISO(ISOBase):
             pandas.DataFrame: A DataFrame of LMP scheduling point tie combination 5-min data
         """
         if date == "latest":
-            return self.get_lmp_scheduling_point_tie_real_time_5_min(
-                pd.Timestamp.now(tz=self.default_timezone),
-            )
+            raise NotSupported(LATEST_NOT_SUPPORTED)
 
         df = self.get_oasis_dataset(
             dataset="lmp_scheduling_point_tie_combination_5_min",
@@ -3288,9 +3266,7 @@ class CAISO(ISOBase):
         verbose: bool = False,
     ) -> pd.DataFrame:
         if date == "latest":
-            return self.get_lmp_scheduling_point_tie_real_time_15_min(
-                pd.Timestamp.now(tz=self.default_timezone),
-            )
+            raise NotSupported(LATEST_NOT_SUPPORTED)
 
         df = self.get_oasis_dataset(
             dataset="lmp_scheduling_point_tie_combination_15_min",
@@ -3313,17 +3289,7 @@ class CAISO(ISOBase):
         verbose: bool = False,
     ) -> pd.DataFrame:
         if date == "latest":
-            try:
-                df = self.get_lmp_scheduling_point_tie_day_ahead_hourly(
-                    pd.Timestamp.now(tz=self.default_timezone).normalize()
-                    + pd.Timedelta(days=1),
-                )
-            except KeyError:
-                df = self.get_lmp_scheduling_point_tie_day_ahead_hourly(
-                    "today",
-                )
-
-            return df
+            raise NotSupported(LATEST_NOT_SUPPORTED)
 
         df = self.get_oasis_dataset(
             dataset="lmp_scheduling_point_tie_combination_hourly",
@@ -3421,9 +3387,7 @@ class CAISO(ISOBase):
             pandas.DataFrame: A DataFrame of LMP HASP 15-min data
         """
         if date == "latest":
-            return self.get_lmp_hasp_15_min(
-                pd.Timestamp.now(tz=self.default_timezone),
-            )
+            raise NotSupported(LATEST_NOT_SUPPORTED)
 
         df = self.get_oasis_dataset(
             dataset="lmp_hasp_15_min",
@@ -3495,9 +3459,7 @@ class CAISO(ISOBase):
             pandas.DataFrame: A DataFrame with the shadow price forecast
         """
         if date == "latest":
-            return self.get_nomogram_branch_shadow_prices_day_ahead_hourly(
-                pd.Timestamp.now(tz=self.default_timezone),
-            )
+            raise NotSupported(LATEST_NOT_SUPPORTED)
 
         df = self.get_oasis_dataset(
             dataset="nomogram_branch_shadow_prices",
@@ -3561,9 +3523,7 @@ class CAISO(ISOBase):
             pandas.DataFrame: A DataFrame with the shadow price HASP data
         """
         if date == "latest":
-            return self.get_nomogram_branch_shadow_prices_hasp_hourly(
-                pd.Timestamp.now(tz=self.default_timezone),
-            )
+            raise NotSupported(LATEST_NOT_SUPPORTED)
 
         df = self.get_oasis_dataset(
             dataset="nomogram_branch_shadow_prices",
@@ -3627,9 +3587,7 @@ class CAISO(ISOBase):
             pandas.DataFrame: A DataFrame with the shadow price forecast
         """
         if date == "latest":
-            return self.get_nomogram_branch_shadow_price_forecast_15_min(
-                pd.Timestamp.now(tz=self.default_timezone),
-            )
+            raise NotSupported(LATEST_NOT_SUPPORTED)
 
         df = self.get_oasis_dataset(
             dataset="nomogram_branch_shadow_prices",
@@ -3693,9 +3651,7 @@ class CAISO(ISOBase):
             pandas.DataFrame: A DataFrame with the shadow prices
         """
         if date == "latest":
-            return self.get_interval_nomogram_branch_shadow_prices_real_time_5_min(
-                pd.Timestamp.now(tz=self.default_timezone),
-            )
+            raise NotSupported(LATEST_NOT_SUPPORTED)
 
         df = self.get_oasis_dataset(
             dataset="interval_nomogram_branch_shadow_prices",
@@ -3755,9 +3711,7 @@ class CAISO(ISOBase):
             pandas.DataFrame: A DataFrame with the intertie constraint shadow prices
         """
         if date == "latest":
-            return self.get_intertie_constraint_shadow_prices_real_time_5_min(
-                pd.Timestamp.now(tz=self.default_timezone),
-            )
+            raise NotSupported(LATEST_NOT_SUPPORTED)
 
         df = self.get_oasis_dataset(
             dataset="interval_intertie_constraint_shadow_prices",
@@ -3823,11 +3777,7 @@ class CAISO(ISOBase):
             pandas.DataFrame: A DataFrame of curtailment data
         """
         if date == "latest":
-            # Latest available curtailment data is usually the previous day because
-            # data is released at 10 AM for the previous day.
-            return self.get_curtailment(
-                pd.Timestamp.now(tz=self.default_timezone) - pd.DateOffset(days=1),
-            )
+            raise NotSupported(LATEST_NOT_SUPPORTED)
 
         dataframes = self.get_caiso_renewables_report(date)
 
@@ -4126,16 +4076,7 @@ class CAISO(ISOBase):
     ) -> pd.DataFrame:
         """Get CAISO System Load and Resource Schedules Day-Ahead data from CAISO."""
         if date == "latest":
-            # DAM data should be available 1 day in the future after 13:00 PT
-            try:
-                return self.get_system_load_and_resource_schedules_day_ahead(
-                    self.local_now().normalize() + pd.DateOffset(days=1),
-                )
-            except KeyError:
-                # Fallback to today
-                return self.get_system_load_and_resource_schedules_day_ahead(
-                    self.local_now().normalize(),
-                )
+            raise NotSupported(LATEST_NOT_SUPPORTED)
 
         return self._get_system_load_and_resource_schedules_for_market(
             date,
@@ -4152,9 +4093,7 @@ class CAISO(ISOBase):
     ) -> pd.DataFrame:
         """Get CAISO System Load and Resource Schedules HASP data from CAISO."""
         if date == "latest":
-            return self.get_system_load_and_resource_schedules_hasp(
-                "today",
-            )
+            raise NotSupported(LATEST_NOT_SUPPORTED)
 
         return self._get_system_load_and_resource_schedules_for_market(
             date,
@@ -4171,9 +4110,7 @@ class CAISO(ISOBase):
     ) -> pd.DataFrame:
         """Get CAISO System Load and Resource Schedules Real Time data from CAISO."""
         if date == "latest":
-            return self.get_system_load_and_resource_schedules_real_time_5_min(
-                "today",
-            )
+            raise NotSupported(LATEST_NOT_SUPPORTED)
 
         return self._get_system_load_and_resource_schedules_for_market(
             date,
@@ -4190,9 +4127,7 @@ class CAISO(ISOBase):
     ) -> pd.DataFrame:
         """Get CAISO System Load and Resource Schedules RUC data from CAISO."""
         if date == "latest":
-            return self.get_system_load_and_resource_schedules_ruc(
-                "today",
-            )
+            raise NotSupported(LATEST_NOT_SUPPORTED)
 
         return self._get_system_load_and_resource_schedules_for_market(
             date,

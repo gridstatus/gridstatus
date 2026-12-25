@@ -29,6 +29,20 @@ class TestPJM(BaseTestISO):
         ("2024-09-02", "2024-09-04"),
     ]
 
+    @pytest.mark.parametrize(
+        "method",
+        [
+            "get_emergency_postings",
+            "get_fuel_mix",
+            "get_load",
+            "get_real_time_as_market_results",
+            "get_regulation_prices_5_min",
+        ],
+    )
+    def test_latest_not_supported(self, method):
+        with pytest.raises(NotSupported, match="latest"):
+            getattr(self.iso, method)("latest")
+
     @mock.patch.dict(os.environ, {"PJM_API_KEY": "test_env"})
     def test_api_key_from_env(self):
         # test that api key is set from env var
@@ -46,10 +60,6 @@ class TestPJM(BaseTestISO):
             _ = PJM(api_key=None)
 
     """get_fuel_mix"""
-
-    def test_get_fuel_mix_latest(self):
-        with pytest.raises(NotSupported):
-            self.iso.get_fuel_mix("latest")
 
     @pytest.mark.parametrize("date", ["2000-01-14"])
     def test_get_fuel_mix_no_data(self, date):
@@ -339,10 +349,6 @@ class TestPJM(BaseTestISO):
             )
 
     """ get_load """
-
-    def test_get_load_latest(self):
-        with pytest.raises(NotSupported):
-            self.iso.get_load("latest")
 
     @pytest.mark.parametrize(
         "date",
@@ -3414,12 +3420,6 @@ class TestPJM(BaseTestISO):
         "Is Drill",
     ]
 
-    SAMPLE_DASHBOARD_HTML = (
-        b"<html><body><form>"
-        b'<input name="javax.faces.ViewState" value="123:456" />'
-        b"</form></body></html>"
-    )
-
     SAMPLE_XML = b"""<?xml version="1.0" encoding="UTF-8"?>
 <ns2:EmergencyProcedures xmlns:ns2="http://www.pjm.com/external/schemas/emergencyprocedures/v1">
 <EmergencyMessage>
@@ -3437,31 +3437,17 @@ class TestPJM(BaseTestISO):
 </EmergencyMessage>
 </ns2:EmergencyProcedures>"""
 
-    def _mock_session_for_xml_export(self, dashboard_html, xml_bytes):
-        mock_page = mock.Mock()
-        mock_page.content = dashboard_html
-        mock_page.status_code = 200
-        mock_page.raise_for_status = mock.Mock()
+    def _get_emergency_postings_from_xml(self, xml_bytes, date):
+        mock_response = mock.Mock()
+        mock_response.content = xml_bytes
+        with mock.patch(
+            "gridstatus.pjm.requests.get",
+            return_value=mock_response,
+        ):
+            return self.iso.get_emergency_postings(date=date)
 
-        mock_xml = mock.Mock()
-        mock_xml.content = xml_bytes
-        mock_xml.status_code = 200
-        mock_xml.headers = {"Content-Type": "application/xml"}
-        mock_xml.raise_for_status = mock.Mock()
-
-        mock_session = mock.Mock()
-        mock_session.headers = {}
-        mock_session.get.return_value = mock_page
-        mock_session.post.return_value = mock_xml
-        return mock_session
-
-    def test_get_emergency_postings_xml_export(self):
-        mock_session = self._mock_session_for_xml_export(
-            self.SAMPLE_DASHBOARD_HTML,
-            self.SAMPLE_XML,
-        )
-        with mock.patch("gridstatus.pjm.requests.Session", return_value=mock_session):
-            df = self.iso.get_emergency_postings(date="latest")
+    def test_get_emergency_postings_columns(self):
+        df = self._get_emergency_postings_from_xml(self.SAMPLE_XML, "2016-07-05")
 
         assert df.columns.tolist() == self.expected_emergency_postings_cols
         assert len(df) == 1
@@ -3477,7 +3463,7 @@ class TestPJM(BaseTestISO):
         assert isinstance(df["Applicable End"].dtype, pd.DatetimeTZDtype)
         assert isinstance(df["Publish Time"].dtype, pd.DatetimeTZDtype)
 
-    def test_get_emergency_postings_xml_export_multi_region(self):
+    def test_get_emergency_postings_multi_region(self):
         xml = b"""<?xml version="1.0" encoding="UTF-8"?>
 <ns2:EmergencyProcedures xmlns:ns2="http://www.pjm.com/external/schemas/emergencyprocedures/v1">
 <EmergencyMessage>
@@ -3495,12 +3481,7 @@ class TestPJM(BaseTestISO):
 <Region><regionName>MIDATL</regionName></Region>
 </EmergencyMessage>
 </ns2:EmergencyProcedures>"""
-        mock_session = self._mock_session_for_xml_export(
-            self.SAMPLE_DASHBOARD_HTML,
-            xml,
-        )
-        with mock.patch("gridstatus.pjm.requests.Session", return_value=mock_session):
-            df = self.iso.get_emergency_postings(date="latest")
+        df = self._get_emergency_postings_from_xml(xml, "2026-04-13")
 
         assert len(df) == 2
         assert set(df["Region"]) == {"SOUTHERN", "MIDATL"}
@@ -3525,12 +3506,7 @@ class TestPJM(BaseTestISO):
 <Region><regionName>PJM-RTO</regionName><regionType>RTO</regionType></Region>
 </EmergencyMessage>
 </ns2:EmergencyProcedures>"""
-        mock_session = self._mock_session_for_xml_export(
-            self.SAMPLE_DASHBOARD_HTML,
-            xml,
-        )
-        with mock.patch("gridstatus.pjm.requests.Session", return_value=mock_session):
-            df = self.iso.get_emergency_postings(date="latest")
+        df = self._get_emergency_postings_from_xml(xml, "2021-11-03")
 
         assert len(df) == 1
         assert df["Message ID"].iloc[0] == 103331
@@ -3538,21 +3514,6 @@ class TestPJM(BaseTestISO):
         assert (
             df["Message Type"].iloc[0]
             == "Manual Load Dump Action - Capacity Emergency - NERC EEA 3"
-        )
-
-    def test_get_emergency_postings_posts_viewstate(self):
-        mock_session = self._mock_session_for_xml_export(
-            self.SAMPLE_DASHBOARD_HTML,
-            self.SAMPLE_XML,
-        )
-        with mock.patch("gridstatus.pjm.requests.Session", return_value=mock_session):
-            self.iso.get_emergency_postings(date="latest")
-
-        post_call = mock_session.post.call_args
-        assert post_call.kwargs["data"]["javax.faces.ViewState"] == "123:456"
-        assert (
-            post_call.kwargs["data"]["frmButtons:lnkDownload"]
-            == "frmButtons:lnkDownload"
         )
 
     def test_get_emergency_postings_rest_date_range(self):

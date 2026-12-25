@@ -102,6 +102,47 @@ HISTORICAL_TWO_DAY_END = (HISTORICAL_DAY + pd.Timedelta(days=2)).strftime("%Y-%m
 class TestCAISO(BaseTestISO):
     iso = CAISO()
 
+    @pytest.mark.parametrize(
+        ("method", "arguments"),
+        [
+            ("get_curtailment", {}),
+            ("get_fuel_mix", {}),
+            ("get_intertie_constraint_shadow_prices_real_time_5_min", {}),
+            ("get_interval_nomogram_branch_shadow_prices_real_time_5_min", {}),
+            ("get_lmp", {"market": Markets.DAY_AHEAD_HOURLY}),
+            ("get_lmp", {"market": Markets.REAL_TIME_15_MIN}),
+            ("get_lmp", {"market": Markets.REAL_TIME_5_MIN}),
+            ("get_lmp_day_ahead_hourly", {}),
+            ("get_lmp_hasp_15_min", {}),
+            ("get_lmp_real_time_15_min", {}),
+            ("get_lmp_real_time_5_min", {}),
+            ("get_lmp_scheduling_point_tie_day_ahead_hourly", {}),
+            ("get_lmp_scheduling_point_tie_real_time_15_min", {}),
+            ("get_lmp_scheduling_point_tie_real_time_5_min", {}),
+            ("get_load", {}),
+            ("get_load_forecast", {}),
+            ("get_nomogram_branch_shadow_price_forecast_15_min", {}),
+            ("get_nomogram_branch_shadow_prices_day_ahead_hourly", {}),
+            ("get_nomogram_branch_shadow_prices_hasp_hourly", {}),
+            ("get_renewables_forecast_dam", {}),
+            ("get_renewables_forecast_hasp", {}),
+            ("get_renewables_forecast_rtd", {}),
+            ("get_renewables_forecast_rtpd", {}),
+            ("get_renewables_hourly", {}),
+            ("get_seven_day_resource_adequacy_outlook", {}),
+            ("get_storage", {}),
+            ("get_system_load_and_resource_schedules_day_ahead", {}),
+            ("get_system_load_and_resource_schedules_hasp", {}),
+            ("get_system_load_and_resource_schedules_real_time_5_min", {}),
+            ("get_system_load_and_resource_schedules_ruc", {}),
+            ("get_tie_flows_real_time", {}),
+            ("get_tie_flows_real_time_15_min", {}),
+        ],
+    )
+    def test_latest_not_supported(self, method, arguments):
+        with pytest.raises(NotSupported, match="latest"):
+            getattr(self.iso, method)("latest", **arguments)
+
     def travel_to_yesterday(self, hours: int = 23, minutes: int = 56):
         """Always go to the end of yesterday. CAISO's current file has times but no
         date, and is the real one, so the clock must be later than any time in it."""
@@ -779,20 +820,17 @@ class TestCAISO(BaseTestISO):
         )
         assert sorted_df["Interval Start"].is_monotonic_increasing
 
-    def test_get_seven_day_resource_adequacy_outlook_latest_matches_today(self):
+    def test_get_seven_day_resource_adequacy_outlook_today(self):
         with caiso_vcr.use_cassette(
-            "test_get_seven_day_resource_adequacy_outlook_latest.yaml",
+            "test_get_seven_day_resource_adequacy_outlook_today.yaml",
             match_on=["method", "scheme", "host", "port", "path"],
         ):
             start_of_today = self.local_start_of_today()
-            latest_df = self.iso.get_seven_day_resource_adequacy_outlook("latest")
-            today_df = self.iso.get_seven_day_resource_adequacy_outlook("today")
-        assert latest_df.equals(today_df)
+            df = self.iso.get_seven_day_resource_adequacy_outlook("today")
         assert (
-            latest_df.columns.tolist()
-            == self._seven_day_resource_adequacy_outlook_columns()
+            df.columns.tolist() == self._seven_day_resource_adequacy_outlook_columns()
         )
-        assert (latest_df["Publish Time"] == start_of_today).all()
+        assert (df["Publish Time"] == start_of_today).all()
 
     """get_solar_and_wind_forecast_dam"""
 
@@ -867,17 +905,6 @@ class TestCAISO(BaseTestISO):
             df["Interval End"] - df["Interval Start"] == pd.Timedelta(hours=1)
         ).all()
 
-    def test_get_renewables_forecast_dam_latest(self):
-        with caiso_vcr.use_cassette(
-            "test_get_renewables_forecast_dam_latest.yaml",
-        ):
-            start_of_today = self.local_start_of_today()
-            df = self.iso.get_renewables_forecast_dam("latest")
-            self._check_solar_and_wind_forecast(df, 1)
-
-            assert df["Interval Start"].min() == start_of_today
-            assert df["Interval End"].max() == start_of_today + pd.DateOffset(days=1)
-
     @pytest.mark.parametrize("start, end", [(HISTORICAL_START, HISTORICAL_TWO_DAY_END)])
     def test_get_renewables_forecast_dam_historical_range(self, start, end):
         with caiso_vcr.use_cassette(
@@ -919,24 +946,6 @@ class TestCAISO(BaseTestISO):
 
         assert df["Interval Start"].min() == start_of_today
         assert df["Interval End"].max() == start_of_today + pd.DateOffset(days=1)
-
-    def test_get_renewables_forecast_hasp_latest(self):
-        with caiso_vcr.use_cassette(
-            "test_get_renewables_forecast_hasp_latest.yaml",
-        ):
-            df = self.iso.get_renewables_forecast_hasp("latest")
-            assert df.shape[0] > 0
-            assert df.columns.tolist() == [
-                "Interval Start",
-                "Interval End",
-                "Publish Time",
-                "Location",
-                "Solar",
-                "Wind",
-            ]
-            assert (
-                (df["Interval Start"] - df["Publish Time"]) == pd.Timedelta(minutes=90)
-            ).all()
 
     @pytest.mark.parametrize(
         "date, end",
@@ -998,23 +1007,6 @@ class TestCAISO(BaseTestISO):
                 tz=self.iso.default_timezone,
             )
 
-    def test_get_renewables_forecast_rtd_latest(self):
-        with caiso_vcr.use_cassette(
-            "test_get_renewables_forecast_rtd_latest.yaml",
-        ):
-            start_of_today = self.local_start_of_today()
-            df = self.iso.get_renewables_forecast_rtd("latest")
-            assert df.shape[0] > 0
-            assert df.columns.tolist() == [
-                "Interval Start",
-                "Interval End",
-                "Publish Time",
-                "Location",
-                "Solar",
-                "Wind",
-            ]
-            assert df["Interval Start"].min() >= start_of_today
-
     @pytest.mark.parametrize(
         "date, end",
         [
@@ -1043,23 +1035,6 @@ class TestCAISO(BaseTestISO):
                 end,
                 tz=self.iso.default_timezone,
             )
-
-    def test_get_renewables_forecast_rtpd_latest(self):
-        with caiso_vcr.use_cassette(
-            "test_get_renewables_forecast_rtpd_latest.yaml",
-        ):
-            start_of_today = self.local_start_of_today()
-            df = self.iso.get_renewables_forecast_rtpd("latest")
-            assert df.shape[0] > 0
-            assert df.columns.tolist() == [
-                "Interval Start",
-                "Interval End",
-                "Publish Time",
-                "Location",
-                "Solar",
-                "Wind",
-            ]
-            assert df["Interval Start"].min() >= start_of_today
 
     @pytest.mark.parametrize(
         "date, end",
@@ -1422,15 +1397,6 @@ class TestCAISO(BaseTestISO):
         ):
             super().test_get_lmp_historical(market=market, date_str=HISTORICAL_START)
 
-    @with_markets(
-        Markets.DAY_AHEAD_HOURLY,
-        Markets.REAL_TIME_15_MIN,
-        Markets.REAL_TIME_5_MIN,
-    )
-    def test_get_lmp_latest(self, market):
-        with caiso_vcr.use_cassette(f"test_get_lmp_latest_{market.value.lower()}.yaml"):
-            super().test_get_lmp_latest(market=market)
-
     @pytest.mark.parametrize("date", ["today"])
     def test_get_lmp_locations_must_be_list(self, date):
         with caiso_vcr.use_cassette(f"test_get_lmp_locations_must_be_list_{date}.yaml"):
@@ -1695,17 +1661,6 @@ class TestCAISO(BaseTestISO):
         assert not df.duplicated(
             subset=["Interval Start", "Tie Name", "From BAA", "To BAA"],
         ).any()
-
-    def test_get_tie_flows_real_time_latest(self):
-        with caiso_vcr.use_cassette("test_get_tie_flows_real_time_latest.yaml"):
-            # The request can wait long enough for the latest interval to change
-            earliest = pd.Timestamp.now(tz="UTC").round("5min")
-            df = self.iso.get_tie_flows_real_time("latest")
-            latest = pd.Timestamp.now(tz="UTC").round("5min")
-            self._check_tie_flows_real_time(df)
-
-            assert df["Interval Start"].nunique() == 1
-            assert earliest <= df["Interval Start"].min() <= latest
 
     def test_get_tie_flows_real_time_historical_date_range(self):
         start_of_local_today = self.local_start_of_today()
@@ -1984,21 +1939,6 @@ class TestCAISO(BaseTestISO):
                 self.iso.default_timezone,
             )
 
-    def test_get_tie_flows_real_time_15_min_latest(self):
-        with caiso_vcr.use_cassette("test_get_tie_flows_real_time_15_min_latest.yaml"):
-            df = self.iso.get_tie_flows_real_time_15_min("latest")
-            assert df.shape[0] > 0
-            assert df.columns.tolist() == [
-                "Interval Start",
-                "Interval End",
-                "Interface ID",
-                "Tie Name",
-                "From BAA",
-                "To BAA",
-                "Market",
-                "MW",
-            ]
-
     @pytest.mark.parametrize(
         "date, end",
         [
@@ -2064,68 +2004,6 @@ class TestCAISO(BaseTestISO):
                 end,
                 tz=self.iso.default_timezone,
             )
-
-    def test_get_nomogram_branch_shadow_prices_day_ahead_hourly_latest(self):
-        with caiso_vcr.use_cassette(
-            "test_get_nomogram_branch_shadow_prices_day_ahead_hourly_latest.yaml",
-        ):
-            start_of_today = self.local_start_of_today()
-            df = self.iso.get_nomogram_branch_shadow_prices_day_ahead_hourly("latest")
-            assert df.shape[0] > 0
-            assert df.columns.tolist() == [
-                "Interval Start",
-                "Interval End",
-                "Location",
-                "Nomogram ID XML",
-                "Market Run ID",
-                "Constraint Cause",
-                "Price",
-                "Groups",
-            ]
-            assert df["Groups"].apply(type).eq(list).all()
-            assert df["Interval Start"].min() >= start_of_today
-
-    @pytest.mark.parametrize(
-        "method",
-        [
-            "get_nomogram_branch_shadow_prices_hasp_hourly",
-            "get_nomogram_branch_shadow_price_forecast_15_min",
-            "get_interval_nomogram_branch_shadow_prices_real_time_5_min",
-            "get_intertie_constraint_shadow_prices_real_time_5_min",
-        ],
-    )
-    def test_latest_shadow_prices_start_now(self, method):
-        # "latest" asks for the 24 hours from now, so set the clock to a time whose next
-        # 24 hours are published
-        now = self.local_start_of_today() - pd.DateOffset(days=2, hours=-12)
-        with (
-            time_machine.travel(now),
-            caiso_vcr.use_cassette(f"test_{method}_latest.yaml"),
-        ):
-            df = getattr(self.iso, method)("latest")
-
-        assert df["Interval End"].min() > now
-        assert df["Interval Start"].max() < now + pd.DateOffset(days=1)
-        assert df["Interval Start"].dt.date.nunique() == 2
-
-    @pytest.mark.parametrize(
-        "method",
-        [
-            "get_system_load_and_resource_schedules_hasp",
-            "get_system_load_and_resource_schedules_real_time_5_min",
-            "get_system_load_and_resource_schedules_ruc",
-            "get_renewables_hourly",
-        ],
-    )
-    def test_latest_is_the_current_day(self, method):
-        with (
-            self.travel_to_yesterday(),
-            caiso_vcr.use_cassette(f"test_{method}_latest.yaml"),
-        ):
-            df = getattr(self.iso, method)("latest")
-            today = self.local_today()
-
-        assert df["Interval Start"].dt.date.unique().tolist() == [today]
 
     @pytest.mark.parametrize(
         "date, end",
@@ -2307,22 +2185,6 @@ class TestCAISO(BaseTestISO):
             assert pd.api.types.is_numeric_dtype(df[col]), (
                 f"Column {col} should be numeric"
             )
-
-    def test_get_system_load_and_resource_schedules_day_ahead_latest(self):
-        with caiso_vcr.use_cassette(
-            "test_get_system_load_and_resource_schedules_day_ahead_latest.yaml",
-        ):
-            df = self.iso.get_system_load_and_resource_schedules_day_ahead(
-                "latest",
-            )
-            self._check_system_load_and_resource_schedules(
-                df,
-                60,
-                schedule_columns=["Export", "Generation", "Import", "Load"],
-            )
-
-            # For day-ahead, should have future data
-            assert df["Interval Start"].max() > self.local_now()
 
     @pytest.mark.parametrize(
         "date, end",
@@ -3039,7 +2901,7 @@ class TestDailyFilesAfterMidnight:
         assert df["Interval Start"].min() == self.day
         assert df["Interval End"].max() == now
 
-    def test_seven_day_outlook_latest_uses_the_previous_day_until_todays_file(
+    def test_seven_day_outlook_has_no_data_until_todays_file(
         self,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
@@ -3064,6 +2926,3 @@ class TestDailyFilesAfterMidnight:
         with time_machine.travel(self.day + pd.Timedelta(minutes=2), tick=False):
             with pytest.raises(NoDataFoundException):
                 self.iso.get_seven_day_resource_adequacy_outlook("today")
-            df = self.iso.get_seven_day_resource_adequacy_outlook("latest")
-
-        assert (df["Publish Time"] == self.day - pd.DateOffset(days=1)).all()

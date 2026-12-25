@@ -13,7 +13,11 @@ from openpyxl import Workbook
 
 import gridstatus
 from gridstatus import NYISO, Markets
-from gridstatus.base import NoDataFoundException, _interconnection_columns
+from gridstatus.base import (
+    NoDataFoundException,
+    NotSupported,
+    _interconnection_columns,
+)
 from gridstatus.tests.base_test_iso import BaseTestISO
 from gridstatus.tests.decorators import with_markets
 from gridstatus.tests.vcr_utils import RECORD_MODE, setup_vcr
@@ -55,6 +59,24 @@ def nyiso_real_time_file(first_stamp: str, last_stamp: str) -> pd.DataFrame:
 class TestNYISO(BaseTestISO):
     iso = NYISO()
 
+    @pytest.mark.parametrize(
+        "method, arguments",
+        [
+            ("get_btm_installed_capacity", {}),
+            ("get_interface_limits_and_flows_5_min", {}),
+            ("get_limiting_constraints_real_time", {}),
+            ("get_lmp", {"market": Markets.DAY_AHEAD_HOURLY}),
+            ("get_lmp", {"market": Markets.REAL_TIME_15_MIN}),
+            ("get_lmp", {"market": Markets.REAL_TIME_HOURLY}),
+            ("get_lmp_day_ahead_hourly", {}),
+            ("get_lmp_real_time_15_min", {}),
+            ("get_lmp_real_time_hourly", {}),
+        ],
+    )
+    def test_latest_not_supported(self, method, arguments):
+        with pytest.raises(NotSupported, match="latest"):
+            getattr(self.iso, method)("latest", **arguments)
+
     """"get_capacity_prices"""
 
     # The folder changes every year and December 2023 has its own file name
@@ -82,10 +104,6 @@ class TestNYISO(BaseTestISO):
         # TODO: missing report: https://github.com/gridstatus/gridstatus/issues/309
 
     """get_fuel_mix"""
-
-    @pytest.mark.skip("Not Supported")
-    def test_get_fuel_mix_latest(self):
-        super().test_get_fuel_mix_latest()
 
     def _check_two_day_range(self, method):
         """Request yesterday and the day before. The end day is included too when it is
@@ -184,10 +202,6 @@ class TestNYISO(BaseTestISO):
             assert df["Station Unit"].notna().any()
 
     """get_load"""
-
-    @pytest.mark.skip("Not Supported")
-    def test_get_load_latest(self):
-        super().test_get_load_latest()
 
     def test_get_load_historical_with_date_range(self):
         df = self._check_two_day_range(self.iso.get_load)
@@ -367,17 +381,14 @@ class TestNYISO(BaseTestISO):
             else:
                 super().test_get_lmp_today(market=market)
 
-    @with_markets(
-        Markets.DAY_AHEAD_HOURLY,
-        Markets.REAL_TIME_5_MIN,
-        Markets.REAL_TIME_HOURLY,
-        Markets.REAL_TIME_15_MIN,
-    )
-    def test_get_lmp_latest(self, market):
+    def test_get_lmp_latest(self):
+        market = Markets.REAL_TIME_5_MIN
         with nyiso_vcr.use_cassette(
             f"test_get_lmp_latest_{market}.yaml",
         ):
-            super().test_get_lmp_latest(market=market)
+            df = self.iso.get_lmp("latest", market=market)
+        assert isinstance(df, pd.DataFrame)
+        self._check_lmp_columns(df, market)
 
     def _check_lmp_intervals(self, df, minutes: int):
         assert len(df) > 0
@@ -438,9 +449,8 @@ class TestNYISO(BaseTestISO):
         assert newest > self.local_now() + pd.Timedelta(hours=1, minutes=30)
         assert newest <= self.local_now() + pd.Timedelta(hours=3)
 
-    def test_get_lmp_real_time_15_min_latest_just_before_midnight(self, monkeypatch):
-        """At 23:58, today's file has no upcoming intervals left, and all of them are
-        in tomorrow's file."""
+    def test_get_lmp_real_time_15_min_today_just_before_midnight(self, monkeypatch):
+        """At 23:58, today's file has no upcoming intervals left."""
         header = (
             '"Time Stamp","Name","PTID","LBMP ($/MWHr)",'
             '"Marginal Cost Losses ($/MWHr)","Marginal Cost Congestion ($/MWHr)"\n'
@@ -460,10 +470,6 @@ class TestNYISO(BaseTestISO):
         files = {
             "current.csv": newest_5_min,
             "realtime_zone-20261223.csv": rows("12/23/2026 23:55:00") + newest_5_min,
-            "realtime_zone-20261224.csv": rows(
-                "12/24/2026 00:15:00",
-                "12/24/2026 00:30:00",
-            ),
         }
 
         def get(url, *args, **kwargs):
@@ -481,41 +487,17 @@ class TestNYISO(BaseTestISO):
             pd.Timestamp("2026-12-23 23:58", tz=self.iso.default_timezone),
         ):
             today = self.iso.get_lmp("today", market=Markets.REAL_TIME_15_MIN)
-            latest = self.iso.get_lmp("latest", market=Markets.REAL_TIME_15_MIN)
-
-            del files["realtime_zone-20261224.csv"]
-            with pytest.raises(NoDataFoundException):
-                self.iso.get_lmp("latest", market=Markets.REAL_TIME_15_MIN)
 
         assert today.empty
-        assert latest["Location"].tolist() == ["CAPITL", "WEST"]
-        assert latest["LMP"].tolist() == [30.0, 31.0]
-        assert (
-            latest["Interval Start"]
-            == pd.Timestamp("2026-12-24 00:15", tz=self.iso.default_timezone)
-        ).all()
-        assert (
-            latest["Interval End"]
-            == pd.Timestamp("2026-12-24 00:30", tz=self.iso.default_timezone)
-        ).all()
 
-    @pytest.mark.parametrize(
-        "market, interval_duration_minutes",
-        [(Markets.REAL_TIME_5_MIN, 5), (Markets.REAL_TIME_15_MIN, 15)],
-    )
-    def test_get_lmp_real_time_5_and_15_min_latest(
-        self,
-        market,
-        interval_duration_minutes,
-    ):
+    def test_get_lmp_real_time_5_min_latest(self):
         with nyiso_vcr.use_cassette(
-            f"test_get_lmp_real_time_{interval_duration_minutes}_min_latest.yaml",
+            "test_get_lmp_real_time_5_min_latest.yaml",
         ):
-            df = self.iso.get_lmp("latest", market=market)
+            df = self.iso.get_lmp_real_time_5_min("latest")
 
             assert (
-                df["Interval End"] - df["Interval Start"]
-                == pd.Timedelta(minutes=interval_duration_minutes)
+                df["Interval End"] - df["Interval Start"] == pd.Timedelta(minutes=5)
             ).all()
 
             diffs = df["Interval End"].diff().dropna()
@@ -739,17 +721,6 @@ class TestNYISO(BaseTestISO):
             )
             assert (df_zone["Location Type"] == "Zone").all()
 
-    def test_get_lmp_location_type_zone_latest(self):
-        with nyiso_vcr.use_cassette(
-            "test_get_lmp_location_type_zone_latest.yaml",
-        ):
-            df_zone = self.iso.get_lmp(
-                date="latest",
-                market=Markets.DAY_AHEAD_HOURLY,
-                location_type="zone",
-            )
-            assert (df_zone["Location Type"] == "Zone").all()
-
     @with_markets(
         Markets.DAY_AHEAD_HOURLY,
         Markets.REAL_TIME_5_MIN,
@@ -797,28 +768,14 @@ class TestNYISO(BaseTestISO):
                 "Reference Bus",
             ]
 
-    def test_get_lmp_location_type_generator_latest(self):
-        with nyiso_vcr.use_cassette(
-            "test_get_lmp_location_type_generator_latest.yaml",
-        ):
-            df_gen = self.iso.get_lmp(
-                date="latest",
-                market=Markets.DAY_AHEAD_HOURLY,
-                location_type="generator",
-            )
-            assert list(df_gen["Location Type"].unique()) == [
-                "Generator",
-                "Reference Bus",
-            ]
-
     @pytest.mark.parametrize(
         "date,market,location_type",
         [
-            ("latest", Markets.DAY_AHEAD_HOURLY, "dummy"),
+            ("2022-06-09", Markets.DAY_AHEAD_HOURLY, "dummy"),
         ],
     )
     def test_get_lmp_location_type_dummy(self, date, market, location_type):
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match="Invalid location type"):
             self.iso.get_lmp(
                 date=date,
                 market=market,
@@ -1211,10 +1168,6 @@ class TestNYISO(BaseTestISO):
         assert not df.empty
         assert df["Interval Start"].dt.normalize().nunique() == 1
         assert df["Zone"].nunique() > 1
-
-    def test_get_btm_installed_capacity_latest_not_supported(self):
-        with pytest.raises(ValueError, match="Latest not supported"):
-            self.iso.get_btm_installed_capacity(date="latest")
 
     @pytest.mark.parametrize(
         "date, end",
@@ -1970,13 +1923,6 @@ class TestNYISO(BaseTestISO):
         expected_delta = pd.Timedelta(minutes=expected_duration_minutes)
         assert (df["Interval End"] - df["Interval Start"] == expected_delta).all()
         assert df["Constraint Cost"].dtype.kind in {"i", "f"}
-
-    def test_get_limiting_constraints_real_time_latest(self):
-        with nyiso_vcr.use_cassette(
-            "test_get_limiting_constraints_real_time_latest.yaml",
-        ):
-            df = self.iso.get_limiting_constraints_real_time(date="latest")
-        self._check_limiting_constraints(df, expected_duration_minutes=5)
 
     @pytest.mark.parametrize(
         "start,end",

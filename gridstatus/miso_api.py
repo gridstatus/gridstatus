@@ -9,7 +9,12 @@ import pandas as pd
 import requests
 
 from gridstatus import utils
-from gridstatus.base import Markets, NoDataFoundException, NotSupported
+from gridstatus.base import (
+    LATEST_NOT_SUPPORTED,
+    Markets,
+    NoDataFoundException,
+    NotSupported,
+)
 from gridstatus.decorators import support_date_range
 from gridstatus.gs_logging import setup_gs_logger
 from gridstatus.public_certificates import ca_bundle
@@ -39,9 +44,6 @@ MAX_TIMEOUT_RETRIES = 2
 
 # In the body of the 400 MISO answers for a day it hasn't published
 UNPUBLISHED_DAY_REASON = "data not available yet"
-
-# MISO publishes a day's interchange at 7:00 EST the next morning
-INTERCHANGE_DAYS_TO_TRY = 3
 
 logger = setup_gs_logger()
 
@@ -380,11 +382,11 @@ class MISOAPI:
     ) -> pd.DataFrame:
         """Get hourly scheduled and actual interchange with each neighboring area.
 
-        MISO publishes a day at 7:00 EST the next morning, so "latest" returns the
-        newest published day and "today" raises NoDataFoundException.
+        MISO publishes a day at 7:00 EST the next morning, so "today" raises
+        NoDataFoundException.
         """
         if date == "latest":
-            return self._get_latest_interchange_hourly(verbose=verbose)
+            raise NotSupported(LATEST_NOT_SUPPORTED)
 
         if isinstance(date, str):
             # This should not happen after the above check, but for type safety
@@ -506,20 +508,6 @@ class MISOAPI:
             ]
         ].reset_index(drop=True)
 
-    def _get_latest_interchange_hourly(self, verbose: bool = False) -> pd.DataFrame:
-        today = pd.Timestamp.now(tz=self.default_timezone).normalize()
-        for days_ago in range(1, INTERCHANGE_DAYS_TO_TRY + 1):
-            try:
-                return self.get_interchange_hourly(
-                    today - pd.Timedelta(days=days_ago),
-                    verbose=verbose,
-                )
-            except NoDataFoundException:
-                logger.info(f"No interchange from {days_ago} days ago yet")
-        raise NoDataFoundException(
-            f"No interchange in the last {INTERCHANGE_DAYS_TO_TRY} days",
-        )
-
     def _get_interchange_url(
         self,
         url: str,
@@ -596,7 +584,7 @@ class MISOAPI:
         verbose: bool = False,
     ) -> pd.DataFrame:
         if date == "latest":
-            date = pd.Timestamp.now(tz=self.default_timezone).floor("d")
+            raise NotSupported(LATEST_NOT_SUPPORTED)
 
         return self._get_day_ahead_cleared_demand(
             date,
@@ -613,7 +601,7 @@ class MISOAPI:
         verbose: bool = False,
     ) -> pd.DataFrame:
         if date == "latest":
-            date = pd.Timestamp.now(tz=self.default_timezone).floor("d")
+            raise NotSupported(LATEST_NOT_SUPPORTED)
 
         return self._get_day_ahead_cleared_demand(
             date,
@@ -678,7 +666,7 @@ class MISOAPI:
         verbose: bool = False,
     ) -> pd.DataFrame:
         if date == "latest":
-            date = pd.Timestamp.now(tz=self.default_timezone).floor("d")
+            raise NotSupported(LATEST_NOT_SUPPORTED)
 
         return self._get_day_ahead_cleared_generation_hourly(
             date,
@@ -695,7 +683,7 @@ class MISOAPI:
         verbose: bool = False,
     ) -> pd.DataFrame:
         if date == "latest":
-            date = pd.Timestamp.now(tz=self.default_timezone).floor("d")
+            raise NotSupported(LATEST_NOT_SUPPORTED)
 
         return self._get_day_ahead_cleared_generation_hourly(
             date,
@@ -712,7 +700,7 @@ class MISOAPI:
         verbose: bool = False,
     ) -> pd.DataFrame:
         if date == "latest":
-            date = pd.Timestamp.now(tz=self.default_timezone).floor("d")
+            raise NotSupported(LATEST_NOT_SUPPORTED)
 
         date_str = date.strftime("%Y-%m-%d")
 
@@ -817,7 +805,7 @@ class MISOAPI:
         verbose: bool = False,
     ) -> pd.DataFrame:
         if date == "latest":
-            date = pd.Timestamp.now(tz=self.default_timezone).floor("d")
+            raise NotSupported(LATEST_NOT_SUPPORTED)
 
         return self._get_day_ahead_offered_generation_hourly(
             date,
@@ -834,7 +822,7 @@ class MISOAPI:
         verbose: bool = False,
     ) -> pd.DataFrame:
         if date == "latest":
-            date = pd.Timestamp.now(tz=self.default_timezone).floor("d")
+            raise NotSupported(LATEST_NOT_SUPPORTED)
 
         return self._get_day_ahead_offered_generation_hourly(
             date,
@@ -1044,7 +1032,7 @@ class MISOAPI:
         verbose: bool = False,
     ) -> pd.DataFrame:
         if date == "latest":
-            date = pd.Timestamp.now(tz=self.default_timezone).floor("d")
+            raise NotSupported(LATEST_NOT_SUPPORTED)
 
         return self._get_real_time_cleared_demand(
             date,
@@ -1061,9 +1049,7 @@ class MISOAPI:
         verbose: bool = False,
     ) -> pd.DataFrame:
         if date == "latest":
-            date = pd.Timestamp.today(tz=self.default_timezone).floor(
-                "d",
-            ) - pd.Timedelta(days=1)  # Yesterday
+            raise NotSupported(LATEST_NOT_SUPPORTED)
 
         return self._get_real_time_cleared_demand(
             date,
@@ -1127,10 +1113,6 @@ class MISOAPI:
         raise NotImplementedError(
             "get_real_time_cleared_generation_hourly is not ready for use yet.",
         )
-        if date == "latest":
-            date = pd.Timestamp.today(tz=self.default_timezone).floor(
-                "d",
-            ) - pd.Timedelta(days=1)  # Yesterday
 
         return self._get_real_time_cleared_generation(
             date,
@@ -1147,7 +1129,7 @@ class MISOAPI:
         verbose: bool = False,
     ) -> pd.DataFrame:
         if date == "latest":
-            date = pd.Timestamp.now(tz=self.default_timezone).floor("d")
+            raise NotSupported(LATEST_NOT_SUPPORTED)
 
         date_str = date.strftime("%Y-%m-%d")
 
@@ -1202,7 +1184,7 @@ class MISOAPI:
         verbose: bool = False,
     ) -> pd.DataFrame:
         if date == "latest":
-            date = pd.Timestamp.now(tz=self.default_timezone).floor("d")
+            raise NotSupported(LATEST_NOT_SUPPORTED)
 
         date_str = date.strftime("%Y-%m-%d")
 
@@ -1257,7 +1239,7 @@ class MISOAPI:
         verbose: bool = False,
     ) -> pd.DataFrame:
         if date == "latest":
-            date = pd.Timestamp.now(tz=self.default_timezone).floor("d")
+            raise NotSupported(LATEST_NOT_SUPPORTED)
 
         date_str = date.strftime("%Y-%m-%d")
 
@@ -1366,11 +1348,6 @@ class MISOAPI:
         time_resolution: str = HOURLY_RESOLUTION,
         geo_resolution: Literal["region", "localResourceZone"] = "region",
     ) -> pd.DataFrame:
-        if date == "latest":
-            date = pd.Timestamp.now(tz=self.default_timezone).floor("d") - pd.Timedelta(
-                days=1,
-            )
-
         date_str = date.strftime("%Y-%m-%d")
 
         url = f"{BASE_LOAD_GENERATION_AND_INTERCHANGE_URL}/real-time/{date_str}/demand/actual?timeResolution={time_resolution}&geoResolution={geo_resolution}"
@@ -1422,6 +1399,9 @@ class MISOAPI:
         verbose: bool = False,
         geo_resolution: Literal["region", "localResourceZone"] = "region",
     ) -> pd.DataFrame:
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         return self._get_actual_load(
             date,
             end=end,
@@ -1444,6 +1424,9 @@ class MISOAPI:
         Returns columns: Interval Start, Interval End, LRZ1, LRZ2 7, LRZ3 5,
         LRZ4, LRZ6, LRZ8 9 10, MISO
         """
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         df = self.get_actual_load_hourly(
             date=date,
             end=end,
@@ -1476,6 +1459,9 @@ class MISOAPI:
         verbose: bool = False,
         geo_resolution: Literal["region", "localResourceZone"] = "region",
     ) -> pd.DataFrame:
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         return self._get_actual_load(
             date,
             end=end,
@@ -1510,11 +1496,6 @@ class MISOAPI:
         Note:
             Basically, it uses yesterday's forecast run unless you override it.
         """
-        if date == "latest":
-            date = pd.Timestamp.now(tz=self.default_timezone).floor("d") + pd.Timedelta(
-                days=6,
-            )  # Forecast date must be within 7 days of the publish_time.
-
         date_str = date.strftime("%Y-%m-%d")
 
         url = f"{BASE_LOAD_GENERATION_AND_INTERCHANGE_URL}/forecast/{date_str}/load?timeResolution={time_resolution}"
@@ -1662,6 +1643,9 @@ class MISOAPI:
         LRZ1 MTLF, LRZ2_7 MTLF, LRZ3_5 MTLF, LRZ4 MTLF, LRZ6 MTLF,
         LRZ8_9_10 MTLF, MISO MTLF
         """
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         df = self._get_medium_term_load_forecast(
             date=date,
             end=end,
@@ -1733,6 +1717,9 @@ class MISOAPI:
         verbose: bool = False,
         publish_time: str | pd.Timestamp | None = None,
     ) -> pd.DataFrame:
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         return self._get_medium_term_load_forecast(
             date,
             end=end,
@@ -1755,7 +1742,7 @@ class MISOAPI:
         Note: Outage forecast is only available for future dates (today and beyond).
         """
         if date == "latest":
-            date = pd.Timestamp.now(tz=self.default_timezone).floor("d")
+            raise NotSupported(LATEST_NOT_SUPPORTED)
 
         # Check if date is in the past
         today = pd.Timestamp.now(tz=self.default_timezone).floor("d")
@@ -1822,7 +1809,7 @@ class MISOAPI:
         This matches the output of MISO().get_look_ahead_hourly().
         """
         if date == "latest":
-            date = pd.Timestamp.now(tz=self.default_timezone).floor("d")
+            raise NotSupported(LATEST_NOT_SUPPORTED)
 
         # Check if date is in the past
         today = pd.Timestamp.now(tz=self.default_timezone).floor("d")
@@ -2455,7 +2442,7 @@ class MISOAPI:
 
     def get_pricing_nodes(
         self,
-        date: str | pd.Timestamp | None = "latest",
+        date: str | pd.Timestamp,
         end: pd.Timestamp | None = None,
         verbose: bool = False,
     ) -> pd.DataFrame:
@@ -2466,14 +2453,13 @@ class MISOAPI:
         pricing nodes are retired/removed and some nodes change names/node ids.
 
         Args:
-            date: The date for which to retrieve pricing nodes. If None, defaults
-                to "latest". Can be a pd.Timestamp or "latest".
+            date: The date for which to retrieve pricing nodes.
             end: Optional end date for a date range. If provided, retrieves pricing
                 nodes for all quarterly updates between date and end.
             verbose: If True, prints additional information during data retrieval.
         """
-        if date == "latest" or date is None:
-            date = pd.Timestamp.now(tz=self.default_timezone).floor("d")
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
 
         end = (
             utils._handle_date(end, self.default_timezone) if end is not None else None

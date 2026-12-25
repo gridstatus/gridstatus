@@ -5,7 +5,7 @@ import pytest
 import time_machine
 
 from gridstatus import ISONE
-from gridstatus.base import Markets, NoDataFoundException
+from gridstatus.base import Markets, NoDataFoundException, NotSupported
 from gridstatus.isone import _localize_times, _make_request
 from gridstatus.isone_constants import (
     ISONE_ENERGY_OFFERS_COLUMNS,
@@ -35,25 +35,28 @@ DST_BOUNDARIES = [
 class TestISONE(BaseTestISO):
     iso = ISONE()
 
+    @pytest.mark.parametrize(
+        "method,arguments",
+        [
+            ("get_fuel_mix", {}),
+            ("get_lmp", {"market": Markets.REAL_TIME_5_MIN}),
+            ("get_lmp", {"market": Markets.REAL_TIME_HOURLY}),
+            ("get_lmp_real_time_5_min", {}),
+            ("get_lmp_real_time_hourly", {}),
+            ("get_load", {}),
+            ("get_reserve_zone_prices_designations_real_time_5_min_final", {}),
+            ("get_solar_forecast", {}),
+            ("get_wind_forecast", {}),
+        ],
+    )
+    def test_latest_not_supported(self, method, arguments):
+        with pytest.raises(NotSupported, match="latest"):
+            getattr(self.iso, method)("latest", **arguments)
+
     def _unpublished_day(self) -> pd.Timestamp:
         return self.local_start_of_today() + pd.DateOffset(days=2)
 
-    def _check_latest_after_next_midnight(self, method, time_column):
-        """The newest data stays the latest until ISO-NE publishes the next day. Some of
-        ISO-NE's servers are a few minutes behind the others, so the second answer can be
-        slightly older than the first."""
-        newest = method("latest")[time_column].max()
-        next_midnight = newest.normalize() + pd.DateOffset(days=1)
-        with time_machine.travel(next_midnight + pd.Timedelta(seconds=30)):
-            df = method("latest")
-        oldest_expected = newest - pd.Timedelta(minutes=15)
-        assert oldest_expected <= df[time_column].max() < next_midnight
-
     """get_fuel_mix"""
-
-    def test_get_fuel_mix_latest(self):
-        super().test_get_fuel_mix_latest()
-        self._check_latest_after_next_midnight(self.iso.get_fuel_mix, "Time")
 
     def test_get_fuel_mix_unpublished_raises_no_data_found(self):
         with pytest.raises(NoDataFoundException):
@@ -132,13 +135,6 @@ class TestISONE(BaseTestISO):
     )
     def test_get_lmp_historical(self, market):
         super().test_get_lmp_historical(market=market)
-
-    @with_markets(
-        Markets.REAL_TIME_5_MIN,
-        Markets.REAL_TIME_HOURLY,
-    )
-    def test_get_lmp_latest(self, market):
-        super().test_get_lmp_latest(market=market)
 
     @with_markets(
         Markets.DAY_AHEAD_HOURLY,
@@ -231,15 +227,6 @@ class TestISONE(BaseTestISO):
 
     """get_load"""
 
-    def test_get_load_latest(self):
-        df = self.iso.get_load("latest")
-
-        self._check_load(df)
-        newest = df["Interval Start"].max()
-        assert df["Interval Start"].min() == newest.normalize()
-        assert newest > self.local_now() - pd.Timedelta(minutes=30)
-        self._check_latest_after_next_midnight(self.iso.get_load, "Time")
-
     def test_get_load_unpublished_raises_no_data_found(self):
         with pytest.raises(NoDataFoundException):
             self.iso.get_load(self._unpublished_day())
@@ -282,19 +269,6 @@ class TestISONE(BaseTestISO):
 
         self._check_solar_or_wind_forecast(df, "Wind", report_dates=[today])
 
-    def test_get_wind_forecast_latest(self):
-        df = self.iso.get_wind_forecast(date="latest", verbose=VERBOSE)
-
-        # Until the report comes out at about 10:00, yesterday's is the newest
-        report_date = df["Publish Time"].iloc[0].normalize()
-        today = self.local_start_of_today()
-        assert report_date in [today, today - pd.DateOffset(days=1)]
-        self._check_solar_or_wind_forecast(df, "Wind", report_dates=[report_date])
-        self._check_latest_after_next_midnight(
-            self.iso.get_wind_forecast,
-            "Publish Time",
-        )
-
     def test_get_wind_forecast_unpublished_raises_no_data_found(self):
         with pytest.raises(NoDataFoundException):
             self.iso.get_wind_forecast(self._unpublished_day())
@@ -330,19 +304,6 @@ class TestISONE(BaseTestISO):
             today = self.local_start_of_today()
 
         self._check_solar_or_wind_forecast(df, "Solar", report_dates=[today])
-
-    def test_get_solar_forecast_latest(self):
-        df = self.iso.get_solar_forecast(date="latest", verbose=VERBOSE)
-
-        # Until the report comes out at about 10:00, yesterday's is the newest
-        report_date = df["Publish Time"].iloc[0].normalize()
-        today = self.local_start_of_today()
-        assert report_date in [today, today - pd.DateOffset(days=1)]
-        self._check_solar_or_wind_forecast(df, "Solar", report_dates=[report_date])
-        self._check_latest_after_next_midnight(
-            self.iso.get_solar_forecast,
-            "Publish Time",
-        )
 
     def test_get_solar_forecast_unpublished_raises_no_data_found(self):
         with pytest.raises(NoDataFoundException):
@@ -569,32 +530,6 @@ class TestISONE(BaseTestISO):
             self.iso.default_timezone,
             # Use DateOffset to account for DST switch
         ) + pd.DateOffset(days=1, minutes=-5)
-
-    def test_get_reserve_zone_prices_designations_real_time_5_min_final_latest(self):
-        # Test the "latest" option
-        cassette_name = (
-            "test_get_reserve_zone_prices_designations_real_time_5_min_final_latest"
-        )
-
-        with api_vcr.use_cassette(cassette_name):
-            df = self.iso.get_reserve_zone_prices_designations_real_time_5_min_final(
-                date="latest",
-                verbose=VERBOSE,
-            )
-
-            self._check_get_reserve_zone_prices_designations_real_time_5_min_final(df)
-
-            day = df["Interval Start"].min()
-            assert day == day.normalize()
-            assert df["Interval End"].max() == day + pd.DateOffset(days=1)
-
-            # No day after this one has been published
-            for days in range(1, (self.local_start_of_today() - day).days + 1):
-                assert (
-                    self.iso.get_reserve_zone_prices_designations_real_time_5_min_final(
-                        day + pd.DateOffset(days=days),
-                    ).empty
-                )
 
 
 @pytest.mark.parametrize(

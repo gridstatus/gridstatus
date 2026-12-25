@@ -168,13 +168,6 @@ class BaseTestISO(TestHelperMixin):
         assert df[time_column].iloc[:-1].dt.date.unique().tolist() == [yesterday.date()]
         self._check_fuel_mix(df)
 
-    def test_get_fuel_mix_latest(self, time_column="Time"):
-        df = self.iso.get_fuel_mix("latest")
-        assert isinstance(df, pd.DataFrame)
-        assert isinstance(df[time_column].iloc[0], pd.Timestamp)
-        assert df.index.name is None
-        self._check_fuel_mix(df)
-
     def test_get_fuel_mix_today(self):
         with self.travel_to_yesterday(hours=12):
             df = self.iso.get_fuel_mix("today")
@@ -212,13 +205,6 @@ class BaseTestISO(TestHelperMixin):
             hist = self.iso.get_lmp(date_str, market=market)
             assert isinstance(hist, pd.DataFrame)
             self._check_lmp_columns(hist, market)
-
-    # @pytest.mark.parametrize in ISO
-    def test_get_lmp_latest(self, market=None):
-        if market is not None:
-            df = self.iso.get_lmp("latest", market=market)
-            assert isinstance(df, pd.DataFrame)
-            self._check_lmp_columns(df, market)
 
     # @pytest.mark.parametrize in ISO
     def test_get_lmp_today(self, market=None):
@@ -266,13 +252,6 @@ class BaseTestISO(TestHelperMixin):
         assert df.loc[0]["Time"].strftime(
             "%Y%m%d",
         ) == test_date.strftime("%Y%m%d")
-
-    def test_get_load_latest(self):
-        df = self.iso.get_load("latest")
-        self._check_load(df)
-        # The newest load is yesterday's until the first interval of the day is published
-        age = pd.Timestamp.now(tz=self.iso.default_timezone) - df["Time"].max()
-        assert age < pd.Timedelta(hours=3)
 
     def test_get_load_today(self):
         with self.travel_to_yesterday(hours=12):

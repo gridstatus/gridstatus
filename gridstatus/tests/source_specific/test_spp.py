@@ -2,7 +2,6 @@ import contextlib
 import io
 import json
 import threading
-import urllib.error
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from typing import ClassVar
@@ -68,6 +67,32 @@ def listed_file_path(url: str) -> str:
 class TestSPP(BaseTestISO):
     iso = SPP()
 
+    @pytest.mark.parametrize(
+        "method",
+        [
+            "get_binding_constraints_day_ahead_hourly",
+            "get_binding_constraints_real_time_5_min",
+            "get_interchange_real_time",
+            "get_lmp_real_time_weis",
+            "get_load",
+            "get_load_by_baa",
+            "get_load_by_baa_hourly",
+            "get_load_forecast",
+            "get_load_forecast_by_baa",
+            "get_load_forecast_mid_term",
+            "get_load_forecast_short_term",
+            "get_market_clearing_day_ahead",
+            "get_market_clearing_real_time",
+            "get_solar_and_wind_forecast_by_reserve_zone",
+            "get_solar_and_wind_forecast_mid_term",
+            "get_solar_and_wind_forecast_short_term",
+            "get_west_interchange_real_time",
+        ],
+    )
+    def test_latest_not_supported(self, method):
+        with pytest.raises(NotSupported, match="latest"):
+            getattr(self.iso, method)("latest")
+
     def now(self):
         return pd.Timestamp.now(tz=self.iso.default_timezone)
 
@@ -115,20 +140,6 @@ class TestSPP(BaseTestISO):
         assert (starts < dst_end).any()
         assert (starts >= dst_end).any()
         assert (df["Interval End"] == df["Interval Start"] + pd.Timedelta("5min")).all()
-
-    def _check_latest_publish_time(
-        self,
-        df: pd.DataFrame,
-        requested_at: pd.Timestamp,
-        buffer_minutes: int,
-        frequency: str,
-    ):
-        """Check for the single publish time that was latest during the request."""
-        buffer = pd.Timedelta(minutes=buffer_minutes)
-        assert df["Publish Time"].nunique() == 1
-        publish_time = df["Publish Time"].iloc[0]
-        assert publish_time >= (requested_at - buffer).floor(frequency)
-        assert publish_time <= (self.now() - buffer).floor(frequency)
 
     """get_fuel_mix"""
 
@@ -877,10 +888,6 @@ class TestSPP(BaseTestISO):
         pass
 
     @pytest.mark.skip(reason="Not Applicable")
-    def test_get_lmp_latest(self):
-        pass
-
-    @pytest.mark.skip(reason="Not Applicable")
     def test_get_lmp_today(self):
         pass
 
@@ -1101,15 +1108,6 @@ class TestSPP(BaseTestISO):
         "Loss",
     ]
 
-    def test_get_lmp_real_time_weis_latest(self):
-        with api_vcr.use_cassette(
-            "test_get_lmp_real_time_weis_latest.yaml",
-        ):
-            df = self.iso.get_lmp_real_time_weis(date="latest")
-
-        assert len(df) > 0
-        assert df.columns.tolist() == self.WEIS_LMP_COLUMNS
-
     # SPP has published no WEIS prices after March 31, 2026
     def test_get_lmp_real_time_weis_cross_day(self):
         start = pd.Timestamp("2026-03-30 23:50", tz=self.iso.default_timezone)
@@ -1158,13 +1156,6 @@ class TestSPP(BaseTestISO):
         self._check_time_columns(df, skip_column_named_time=True)
         assert pd.api.types.is_numeric_dtype(df["Load"])
         assert (df["Load"] > 0).all()
-
-    def test_get_load_latest(self):
-        with api_vcr.use_cassette("test_get_load_latest.yaml"):
-            df = self.iso.get_load("latest")
-
-        self._check_load(df)
-        assert df["Interval End"].max() >= self.now() - pd.Timedelta(minutes=30)
 
     def test_get_load_today(self):
         with (
@@ -1632,22 +1623,6 @@ class TestSPP(BaseTestISO):
 
         self._check_load_forecast(df, "SHORT_TERM")
 
-    def test_get_load_forecast_short_term_latest(self):
-        requested_at = self.now()
-        with api_vcr.use_cassette(
-            "test_get_load_forecast_short_term_latest.yaml",
-        ):
-            latest = self.iso.get_load_forecast_short_term(date="latest")
-
-        self._check_latest_publish_time(
-            latest,
-            requested_at,
-            buffer_minutes=2,
-            frequency="5min",
-        )
-
-        self._check_load_forecast(latest, "SHORT_TERM")
-
     def test_get_load_forecast_short_term_historical(self):
         now = self.iso.now()
 
@@ -1925,22 +1900,6 @@ class TestSPP(BaseTestISO):
 
         self._check_load_forecast(df, "MID_TERM")
 
-    def test_get_load_forecast_mid_term_latest(self):
-        requested_at = self.now()
-        with api_vcr.use_cassette(
-            "test_get_load_forecast_mid_term_latest.yaml",
-        ):
-            latest = self.iso.get_load_forecast_mid_term(date="latest")
-
-        self._check_latest_publish_time(
-            latest,
-            requested_at,
-            buffer_minutes=10,
-            frequency="h",
-        )
-
-        self._check_load_forecast(latest, "MID_TERM")
-
     def test_get_load_forecast_mid_term_historical(self):
         now = self.iso.now()
 
@@ -2020,19 +1979,6 @@ class TestSPP(BaseTestISO):
         assert df["Interval Start"].max() >= now + time_in_future
 
         self._check_solar_and_wind_forecast(df, "SHORT_TERM")
-
-    def test_get_solar_and_wind_forecast_short_term_latest(self):
-        requested_at = self.now()
-        latest = self.iso.get_solar_and_wind_forecast_short_term(date="latest")
-
-        self._check_latest_publish_time(
-            latest,
-            requested_at,
-            buffer_minutes=2,
-            frequency="5min",
-        )
-
-        self._check_solar_and_wind_forecast(latest, "SHORT_TERM")
 
     def test_get_solar_and_wind_forecast_short_term_historical(self):
         now = self.iso.now()
@@ -2129,22 +2075,6 @@ class TestSPP(BaseTestISO):
         assert df["Interval Start"].max() >= now + time_in_future
 
         self._check_solar_and_wind_forecast(df, "MID_TERM")
-
-    def test_get_solar_and_wind_forecast_mid_term_latest(self):
-        requested_at = self.now()
-        with api_vcr.use_cassette(
-            "test_get_solar_and_wind_forecast_mid_term_latest.yaml",
-        ):
-            latest = self.iso.get_solar_and_wind_forecast_mid_term(date="latest")
-
-        self._check_latest_publish_time(
-            latest,
-            requested_at,
-            buffer_minutes=10,
-            frequency="h",
-        )
-
-        self._check_solar_and_wind_forecast(latest, "MID_TERM")
 
     def test_get_solar_and_wind_forecast_by_reserve_zone_historical(self):
         publish_time = self.iso.now().normalize() - pd.DateOffset(days=3)
@@ -3009,34 +2939,6 @@ class TestSPP(BaseTestISO):
         ).all()
         assert set(df["BAA"]) == {"SPP", "SWPW"}
 
-    def test_market_clearing_real_time_latest(self):
-        with api_vcr.use_cassette("test_market_clearing_real_time_latest.yaml"):
-            df = self.iso.get_market_clearing_real_time(date="latest")
-
-        self._check_market_clearing_real_time(df)
-
-    def test_market_clearing_real_time_latest_before_recent_files_are_published(self):
-        """Just after midnight, the files for today and yesterday are both missing."""
-        published = self.local_start_of_today() - pd.DateOffset(days=3)
-        read_csv = pd.read_csv
-
-        def read_published_csv(url):
-            if published.strftime("%Y%m%d") not in url:
-                raise urllib.error.HTTPError(url, 404, "Not Found", None, None)
-            return read_csv(url)
-
-        with patch("gridstatus.spp.pd.read_csv", side_effect=read_published_csv):
-            df = self.iso.get_market_clearing_real_time(date="latest")
-
-        self._check_market_clearing_real_time(df)
-        assert df["Interval Start"].min() == published
-
-    def test_market_clearing_real_time_latest_no_data(self):
-        not_found = urllib.error.HTTPError("url", 404, "Not Found", None, None)
-        with patch("gridstatus.spp.pd.read_csv", side_effect=not_found):
-            with pytest.raises(NoDataFoundException):
-                self.iso.get_market_clearing_real_time(date="latest")
-
     def test_market_clearing_real_time_date_range(self):
         start = self.local_start_of_today() - pd.DateOffset(days=5)
         end = start + pd.DateOffset(days=2)
@@ -3086,12 +2988,6 @@ class TestSPP(BaseTestISO):
         ).all()
         assert set(df["BAA"]) == {"SPP", "SWPW"}
 
-    def test_market_clearing_day_ahead_latest(self):
-        with api_vcr.use_cassette("test_market_clearing_day_ahead_latest.yaml"):
-            df = self.iso.get_market_clearing_day_ahead(date="latest")
-
-        self._check_market_clearing_day_ahead(df)
-
     def test_market_clearing_day_ahead_date_range(self):
         start = self.local_start_of_today() - pd.DateOffset(days=5)
         end = start + pd.DateOffset(days=2)
@@ -3125,14 +3021,6 @@ class TestSPP(BaseTestISO):
         assert (
             df["Interval End"] - df["Interval Start"] == pd.Timedelta(hours=1)
         ).all()
-
-    def test_get_binding_constraints_day_ahead_latest(self):
-        with api_vcr.use_cassette(
-            "test_get_binding_constraints_day_ahead_latest.yaml",
-        ):
-            df = self.iso.get_binding_constraints_day_ahead_hourly(date="latest")
-
-        self._check_binding_constraints_day_ahead(df)
 
     def test_get_binding_constraints_day_ahead_historical_date_range(self):
         three_days_ago = self.local_start_of_today() - pd.DateOffset(days=3)
@@ -3175,14 +3063,6 @@ class TestSPP(BaseTestISO):
         assert pd.api.types.is_integer_dtype(df["NERC ID"]), (
             "NERC ID column must be of integer type"
         )
-
-    def test_get_binding_constraints_real_time_latest(self):
-        with api_vcr.use_cassette(
-            "test_get_binding_constraints_real_time_latest.yaml",
-        ):
-            df = self.iso.get_binding_constraints_real_time_5_min(date="latest")
-
-        self._check_binding_constraints_real_time(df)
 
     def test_get_binding_constraints_real_time_historical_date_range(self):
         three_days_ago = self.local_start_of_today() - pd.DateOffset(days=3)
@@ -3329,9 +3209,9 @@ class TestSPP(BaseTestISO):
         # No null interchange values
         assert df["Interchange"].notna().all()
 
-    def test_get_interchange_real_time_latest(self):
-        with api_vcr.use_cassette("test_get_interchange_real_time_latest.yaml"):
-            df = self.iso.get_interchange_real_time("latest")
+    def test_get_interchange_real_time_today(self):
+        with api_vcr.use_cassette("test_get_interchange_real_time_today.yaml"):
+            df = self.iso.get_interchange_real_time("today")
 
         self._check_interchange_real_time(df)
 
@@ -3416,7 +3296,7 @@ class TestSPP(BaseTestISO):
         ["get_interchange_real_time", "get_west_interchange_real_time"],
     )
     @pytest.mark.parametrize("length_header_matches", [True, False])
-    def test_interchange_latest_retries_incomplete_download(
+    def test_interchange_retries_incomplete_download(
         self,
         method,
         length_header_matches,
@@ -3442,7 +3322,7 @@ class TestSPP(BaseTestISO):
             "gridstatus.spp.MARKETPLACE_BASE_URL",
             f"http://127.0.0.1:{server.server_port}",
         ):
-            df = getattr(self.iso, method)("latest")
+            df = getattr(self.iso, method)("today")
         server.shutdown()
         server.server_close()
 
@@ -3469,11 +3349,9 @@ class TestSPP(BaseTestISO):
         # No null interchange values
         assert df["Interchange"].notna().all()
 
-    def test_get_west_interchange_real_time_latest(self):
-        with api_vcr.use_cassette(
-            "test_get_west_interchange_real_time_latest.yaml",
-        ):
-            df = self.iso.get_west_interchange_real_time("latest")
+    def test_get_west_interchange_real_time_today(self):
+        with api_vcr.use_cassette("test_get_west_interchange_real_time_today.yaml"):
+            df = self.iso.get_west_interchange_real_time("today")
 
         self._check_west_interchange_real_time(df)
 

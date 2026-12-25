@@ -10,7 +10,13 @@ import pandas as pd
 import requests
 
 from gridstatus import utils
-from gridstatus.base import ISOBase, Markets, NoDataFoundException, NotSupported
+from gridstatus.base import (
+    LATEST_NOT_SUPPORTED,
+    ISOBase,
+    Markets,
+    NoDataFoundException,
+    NotSupported,
+)
 from gridstatus.decorators import support_date_range
 from gridstatus.gs_logging import logger
 from gridstatus.lmp_config import lmp_config
@@ -96,7 +102,7 @@ class MISO(ISOBase):
         """Get the fuel mix for a given day for a provided MISO.
 
         Arguments:
-            date (datetime.date, str): "latest", "today", "yesterday", or an object
+            date (datetime.date, str): "today", "yesterday", or an object
                 that can be parsed as a datetime for the day to return data.
 
             verbose (bool, optional): print verbose output. Defaults to False.
@@ -104,16 +110,17 @@ class MISO(ISOBase):
         Returns:
             pandas.DataFrame: DataFrame with columns "Time", "Load", "Fuel Mix"
         """
-        today_url = "https://public-api.misoenergy.org/api/FuelMix/Today"
         if date == "latest":
-            url = "https://public-api.misoenergy.org/api/FuelMix"
-        elif utils.is_today(date, tz=self.default_timezone):
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
+        today_url = "https://public-api.misoenergy.org/api/FuelMix/Today"
+        if utils.is_today(date, tz=self.default_timezone):
             url = today_url
         elif utils.is_yesterday(date, tz=self.default_timezone):
             url = "https://public-api.misoenergy.org/api/FuelMix/Yesterday"
         else:
             raise NotSupported(
-                "Only 'latest', 'today', and yesterday's date are supported",
+                "Only 'today' and yesterday's date are supported",
             )
 
         df = self._parse_fuel_mix(self._get_json(url, verbose=verbose))
@@ -160,7 +167,10 @@ class MISO(ISOBase):
         return df_pivoted
 
     def get_load(self, date: str | pd.Timestamp, verbose: bool = False) -> pd.DataFrame:
-        if date == "latest" or utils.is_today(date, tz=self.default_timezone):
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
+        if utils.is_today(date, tz=self.default_timezone):
             r = self._get_load_data(verbose=verbose)
 
             # The source holds yesterday until some minutes after midnight
@@ -201,8 +211,7 @@ class MISO(ISOBase):
         https://docs.misoenergy.org/marketreports/YYYYMMDD_df_al.xls
         """
         if date == "latest":
-            # MISO publishes the file around 01:20
-            return self._today_or_yesterday(self.get_load_forecast, verbose=verbose)
+            raise NotSupported(LATEST_NOT_SUPPORTED)
 
         df = self._get_load_forecast_file(date)
         df = df.loc[
@@ -226,17 +235,7 @@ class MISO(ISOBase):
         https://docs.misoenergy.org/marketreports/YYYYMMDD_df_al.xls
         """
         if date == "latest":
-            yesterday = pd.Timestamp.now(tz=self.default_timezone) - pd.Timedelta(
-                days=1,
-            )
-            try:
-                return self.get_zonal_load_hourly(date=yesterday, verbose=verbose)
-            except NoDataFoundException:
-                # MISO publishes yesterday's load around 01:20
-                return self.get_zonal_load_hourly(
-                    date=yesterday - pd.Timedelta(days=1),
-                    verbose=verbose,
-                )
+            raise NotSupported(LATEST_NOT_SUPPORTED)
 
         if date.year < 2023:
             logger.info(
@@ -450,8 +449,7 @@ class MISO(ISOBase):
         verbose: bool = False,
     ) -> pd.DataFrame:
         if date == "latest":
-            # MISO publishes the file around 18:50
-            return self._today_or_yesterday(self.get_solar_forecast, verbose=verbose)
+            raise NotSupported(LATEST_NOT_SUPPORTED)
 
         return self._get_solar_and_wind_forecast_data(
             date,
@@ -466,8 +464,7 @@ class MISO(ISOBase):
         verbose: bool = False,
     ) -> pd.DataFrame:
         if date == "latest":
-            # MISO publishes the file around 18:50
-            return self._today_or_yesterday(self.get_wind_forecast, verbose=verbose)
+            raise NotSupported(LATEST_NOT_SUPPORTED)
 
         return self._get_solar_and_wind_forecast_data(
             date,
@@ -564,7 +561,10 @@ class MISO(ISOBase):
 
         Data from: https://www.misoenergy.org/markets-and-operations/real-time--market-data/market-reports/#nt=%2FMarketReportType%3AHistorical%20LMP%2FMarketReportName%3AWeekly%20Real-Time%205-Min%20LMP%20(zip)&t=10&p=0&s=MarketReportPublished&sd=desc
         """
-        if date == "latest" or utils.is_today(date, tz=self.default_timezone):
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
+        if utils.is_today(date, tz=self.default_timezone):
             raise NotSupported("Only historical data is available for final LMPs")
 
         if date.weekday() != 0:
@@ -913,7 +913,7 @@ class MISO(ISOBase):
         **kwargs: Any,
     ) -> pd.DataFrame:
         if date == "latest":
-            raise NotSupported("Day-ahead LMP market reports need a market day")
+            raise NotSupported(LATEST_NOT_SUPPORTED)
 
         data = self._get_lmp_day_ahead_hourly_market_report(
             date,
@@ -1170,6 +1170,9 @@ class MISO(ISOBase):
     ) -> pd.DataFrame:
         """Get the forecasted generation outages published on the date for the next
         seven days."""
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         return self._get_generation_outages_data(date, type="forecast", verbose=verbose)
 
     @support_date_range(frequency="DAY_START")
@@ -1182,6 +1185,9 @@ class MISO(ISOBase):
         """Get the estimated generation outages published on the date for the past 30
         days. NOTE: since these are estimates, they change with each file published.
         """
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         return self._get_generation_outages_data(date, type="actual", verbose=verbose)
 
     def _get_generation_outages_data(
@@ -1190,12 +1196,6 @@ class MISO(ISOBase):
         type: str = "forecast",
         verbose: bool = False,
     ) -> pd.DataFrame:
-        if date == "latest":
-            # Latest available file is for yesterday
-            date = pd.Timestamp.now(
-                tz=self.default_timezone,
-            ).normalize() - pd.DateOffset(days=1)
-
         url = f"https://docs.misoenergy.org/marketreports/{date.strftime('%Y%m%d')}_mom.xlsx"
 
         logger.info(f"Downloading outages {type} data from {url}")
@@ -2016,8 +2016,7 @@ class MISO(ISOBase):
         verbose: bool = False,
     ) -> pd.DataFrame:
         if date == "latest":
-            # MISO publishes the file around 05:50
-            return self._today_or_yesterday(self.get_look_ahead_hourly, verbose=verbose)
+            raise NotSupported(LATEST_NOT_SUPPORTED)
 
         url = f"https://docs.misoenergy.org/marketreports/{date.strftime('%Y%m%d')}_sr_la_rg.csv"
         logger.info(f"Downloading look-ahead hourly data from {url}")

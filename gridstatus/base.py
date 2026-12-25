@@ -17,6 +17,9 @@ class NotSupported(Exception):
     pass
 
 
+LATEST_NOT_SUPPORTED = 'Pass a date or a range of dates: "latest" is not supported'
+
+
 # Custom exception to raise when no data is found
 class NoDataFoundException(Exception):
     pass
@@ -192,54 +195,6 @@ class ISOBase:
 
     def get_interconnection_queue(self, verbose: bool = False):
         raise NotImplementedError()
-
-    def _latest_lmp_from_today(self, market, locations, **kwargs):
-        lmp_method = getattr(self, "_get_lmp", self.get_lmp)
-        lmp_df = self._today_or_yesterday(
-            lmp_method,
-            market=market,
-            locations=locations,
-            **kwargs,
-        )
-        col_order = lmp_df.columns.tolist()
-
-        # Special case to handle PJM 5 min LMPs
-        grouper_column_name = "Location" if "Location" in col_order else "Location Id"
-
-        # Assume sorted in ascending order
-        latest_df = lmp_df.groupby(grouper_column_name).last().reset_index()
-        latest_df = latest_df[col_order]
-        return latest_df
-
-    def _today_or_yesterday(self, method, *args, **kwargs) -> pd.DataFrame:
-        """Today's data, or yesterday's while the source has none for today, as
-        happens just after midnight."""
-        try:
-            data = method(*args, date="today", **kwargs)
-            if not data.empty:
-                return data
-        except NoDataFoundException:
-            pass
-
-        yesterday = pd.Timestamp.now(
-            tz=self.default_timezone,
-        ).normalize() - pd.DateOffset(days=1)
-        try:
-            data = method(*args, date=yesterday, **kwargs)
-        except NotSupported as error:
-            # The source only serves this data for the current day
-            raise NoDataFoundException("No data for today yet") from error
-        if data.empty:
-            raise NoDataFoundException("No data for today or yesterday")
-        return data
-
-    def _latest_from_today(self, method, *args, **kwargs):
-        data = self._today_or_yesterday(method, *args, **kwargs)
-        latest = data.iloc[-1]
-
-        latest.index = latest.index.str.lower()
-
-        return latest.to_dict()
 
 
 class GridStatus:

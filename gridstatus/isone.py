@@ -9,6 +9,7 @@ from bs4 import BeautifulSoup
 
 from gridstatus import utils
 from gridstatus.base import (
+    LATEST_NOT_SUPPORTED,
     GridStatus,
     InterconnectionQueueStatus,
     ISOBase,
@@ -166,11 +167,7 @@ class ISONE(ISOBase):
         Provided at frequent, but irregular intervals by ISONE
         """
         if date == "latest":
-            return (
-                self._today_or_yesterday(self.get_fuel_mix, verbose=verbose)
-                .tail(1)
-                .reset_index(drop=True)
-            )
+            raise NotSupported(LATEST_NOT_SUPPORTED)
 
         url = "https://www.iso-ne.com/transform/csv/genfuelmix?start=" + date.strftime(
             "%Y%m%d",
@@ -214,7 +211,7 @@ class ISONE(ISOBase):
         # todo document the earliest supported date
         # supports a start and end date
         if date == "latest":
-            return self._today_or_yesterday(self.get_load, verbose=verbose)
+            raise NotSupported(LATEST_NOT_SUPPORTED)
 
         date_str = date.strftime("%Y%m%d")
         url = f"https://www.iso-ne.com/transform/csv/fiveminutesystemload?start={date_str}&end={date_str}"
@@ -285,6 +282,9 @@ class ISONE(ISOBase):
         Forecast is published for 7 days and generated daily by 10 am.
         https://www.iso-ne.com/isoexpress/web/reports/operations/-/tree/seven-day-solar-power-forecast
         """
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         return (
             self._get_solar_or_wind_forecast(
                 date,
@@ -302,6 +302,9 @@ class ISONE(ISOBase):
         Forecast is published for 7 days and generated daily by 10 am.
         https://www.iso-ne.com/isoexpress/web/reports/operations/-/tree/seven-day-wind-power-forecast
         """
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         return (
             self._get_solar_or_wind_forecast(
                 date,
@@ -325,13 +328,6 @@ class ISONE(ISOBase):
 
         Resource type can be "Solar" or "Wind"
         """
-        if date == "latest":
-            return self._today_or_yesterday(
-                self._get_solar_or_wind_forecast,
-                resource_type=resource_type,
-                verbose=verbose,
-            )
-
         value_name = f"{resource_type.capitalize()} Forecast"
         file_designator = "wphf" if resource_type == "Wind" else "sphf"
 
@@ -386,59 +382,10 @@ class ISONE(ISOBase):
 
         return data
 
-    def _get_latest_lmp(
-        self,
-        market: str,
-        locations: list | None = None,
-        verbose=False,
-    ):
-        """
-        Find Node ID mapping: https://www.iso-ne.com/markets-operations/settlements/pricing-node-tables/
-        """
-        if locations is None:
-            locations = "ALL"
-
-        if market == Markets.REAL_TIME_5_MIN:
-            url = "https://www.iso-ne.com/transform/csv/fiveminlmp/current?type=prelim"
-            data = _make_request(url, skiprows=[0, 1, 2, 4], verbose=verbose)
-            data.rename(
-                columns={
-                    "Local Time": "Interval Start",
-                },
-                inplace=True,
-            )
-
-        elif market == Markets.REAL_TIME_HOURLY:
-            url = "https://www.iso-ne.com/transform/csv/hourlylmp/current?type=prelim&market=rt"
-            data = _make_request(url, skiprows=[0, 1, 2, 4], verbose=verbose)
-
-            # reformat this data so it looks like other endpoints
-            # this way it works with process_lmp below
-            data.rename(
-                columns={
-                    "Local Date": "Date",
-                    "Local Time": "Hour Ending",
-                },
-                inplace=True,
-            )
-
-            # data["Hour Ending"] = data["Hour Ending"].astype(str).str.zfill(2)
-
-        else:
-            raise RuntimeError("LMP Market is not supported")
-
-        data = self._process_lmp(
-            data,
-            market,
-            self.default_timezone,
-            locations,
-        )
-        return data
-
     @lmp_config(
         supports={
-            Markets.REAL_TIME_5_MIN: ["latest", "today", "historical"],
-            Markets.REAL_TIME_HOURLY: ["latest", "today", "historical"],
+            Markets.REAL_TIME_5_MIN: ["today", "historical"],
+            Markets.REAL_TIME_HOURLY: ["today", "historical"],
             Markets.DAY_AHEAD_HOURLY: ["today", "historical"],
         },
     )
@@ -456,13 +403,6 @@ class ISONE(ISOBase):
         Find Node ID mapping:
             https://www.iso-ne.com/markets-operations/settlements/pricing-node-tables/
         """
-        if date == "latest":
-            return self._get_latest_lmp(
-                market=market,
-                locations=locations,
-                verbose=verbose,
-            )
-
         date_str = date.strftime("%Y%m%d")
 
         if locations is None:
@@ -590,8 +530,8 @@ class ISONE(ISOBase):
 
     @lmp_config(
         supports={
-            Markets.REAL_TIME_5_MIN: ["latest", "today", "historical"],
-            Markets.REAL_TIME_HOURLY: ["latest", "today", "historical"],
+            Markets.REAL_TIME_5_MIN: ["today", "historical"],
+            Markets.REAL_TIME_HOURLY: ["today", "historical"],
             Markets.DAY_AHEAD_HOURLY: ["today", "historical"],
         },
     )
@@ -1023,7 +963,7 @@ class ISONE(ISOBase):
         Published and sometimes updated in the days following the operating day.
 
         Args:
-            date: Date to query. Supports "latest" and "today"
+            date: Date to query. Supports "today"
             end: End date for date range queries
             verbose: Enable verbose logging
 
@@ -1035,18 +975,7 @@ class ISONE(ISOBase):
             Total Reserve Clearing Price
         """
         if date == "latest":
-            # Published on business days, so the newest day can be most of a week old
-            # after a holiday weekend
-            today = pd.Timestamp.now(tz=self.default_timezone).normalize()
-            for days_ago in range(8):
-                df = self.get_reserve_zone_prices_designations_real_time_5_min_final(
-                    today - pd.DateOffset(days=days_ago),
-                    verbose=verbose,
-                )
-                if not df.empty:
-                    return df
-
-            raise NoDataFoundException("No final reserve zone prices in the last week")
+            raise NotSupported(LATEST_NOT_SUPPORTED)
 
         date_str = date.strftime("%Y%m%d")
 
