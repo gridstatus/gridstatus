@@ -7116,6 +7116,16 @@ def highest_price_sced_source_rows(timestamps):
     )
 
 
+def no_sced_repeated_hour_flags(iso):
+    """Return no SCED repeated-hour flags, so 1 AM rows on DST end days stay
+    ambiguous."""
+    return mock.patch.object(
+        iso,
+        "_get_sced_repeated_hour_flags",
+        return_value=pd.DataFrame(columns=["SCED Timestamp", "Repeated Hour Flag"]),
+    )
+
+
 @pytest.mark.parametrize("day", ["2026-11-01", "2027-11-07"])
 def test_highest_price_sced_omits_ambiguous_rows_before_aggregation(day):
     # November 1 source order: both hours are sorted together. 01:00:23 is
@@ -7138,8 +7148,9 @@ def test_highest_price_sced_omits_ambiguous_rows_before_aggregation(day):
     iso = Ercot()
     with (
         mock.patch.object(iso, "_get_document", return_value=None),
+        no_sced_repeated_hour_flags(iso),
         mock.patch.object(iso, "read_doc", return_value=data),
-        pytest.warns(UserWarning, match=f"Omitting 4 .* on {day}.*both 1 AM hours"),
+        pytest.warns(UserWarning, match=f"Omitting 4 .* on {day}.*single 1 AM hour"),
     ):
         result = iso.get_highest_price_as_offer_selected_sced(day)
 
@@ -7186,6 +7197,7 @@ def test_highest_price_sced_all_ambiguous_returns_empty_schema():
     iso = Ercot()
     with (
         mock.patch.object(iso, "_get_document", return_value=None),
+        no_sced_repeated_hour_flags(iso),
         mock.patch.object(
             iso,
             "read_doc",
