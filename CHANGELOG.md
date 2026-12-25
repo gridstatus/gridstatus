@@ -112,6 +112,7 @@
 * Final five-minute LMP files are read about 10 times faster.
 * Yesterday's fuel mix and 5-minute LMPs no longer return the day before just after midnight.
 * Missing load forecast and look-ahead files raise `NoDataFoundException` instead of `HTTPError`.
+* `MISO.get_load` raises `NoDataFoundException` instead of `KeyError` just after midnight Eastern Standard Time, while MISO has no interval for the new day yet.
 * `MISOAPI.get_interchange_hourly` raises `NoDataFoundException` for a day MISO hasn't published. MISO publishes a day's interchange the next morning.
 
 #### NYISO

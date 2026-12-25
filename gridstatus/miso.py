@@ -177,6 +177,9 @@ class MISO(ISOBase):
             date = pd.to_datetime(r["LoadInfo"]["RefId"].split(" ")[0])
 
             df = pd.DataFrame([x["Load"] for x in r["LoadInfo"]["FiveMinTotalLoad"]])
+            if df.empty:
+                # From the move to the new day until its first interval
+                raise NoDataFoundException(f"No load data found for {date.date()}")
 
             df["Interval Start"] = df["Time"].apply(
                 lambda x, date=date: (

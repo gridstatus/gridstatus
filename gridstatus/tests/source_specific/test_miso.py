@@ -1,3 +1,4 @@
+import time
 from io import BytesIO
 from unittest.mock import call, patch
 from urllib.error import HTTPError
@@ -56,6 +57,17 @@ class TestMISO(BaseTestISO):
         with pytest.raises(NotSupported, match="latest"):
             getattr(self.iso, method)("latest")
 
+    def _wait_for_rows(self, read_feed, get_rows):
+        """MISO empties its feeds when it moves them to the new day, until the first
+        interval arrives a few minutes later. Wait for it, so that the tests always
+        check real rows."""
+        for _ in range(32):
+            response = read_feed()
+            if get_rows(response):
+                break
+            time.sleep(15)
+        return response
+
     def _fuel_mix_feed_day(self, feed: str) -> pd.Timestamp:
         """The first day in a fuel mix feed. MISO moves the feeds to the new day some
         minutes after midnight, so tests set the clock by the feed they read."""
@@ -64,8 +76,10 @@ class TestMISO(BaseTestISO):
 
     def _lmp_feed_day(self, feed: str) -> pd.Timestamp:
         """The day in a 5-minute LMP feed, which labels intervals by their end."""
-        feed_json = self.iso._get_json(
-            f"{self.public_api_url}/MarketPricing/GetRealTimeFiveMinExPost/{feed}",
+        url = f"{self.public_api_url}/MarketPricing/GetRealTimeFiveMinExPost/{feed}"
+        feed_json = self._wait_for_rows(
+            lambda: self.iso._get_json(url),
+            lambda response: response["data"],
         )
         interval = feed_json["data"][0][feed_json["headers"].index("INTERVAL")]
         return self.local_start_of_day(interval)
@@ -474,6 +488,25 @@ class TestMISO(BaseTestISO):
             ):
                 assert self.iso.get_lmp_real_time_5_min(day).empty
 
+    def test_get_lmp_real_time_5_min_before_first_interval_of_day(self):
+        cassette_name = "test_get_lmp_real_time_5_min_before_first_interval.yaml"
+        with miso_vcr.use_cassette(cassette_name):
+            feed_json = self.iso._get_json(
+                f"{self.public_api_url}/MarketPricing/GetRealTimeFiveMinExPost/Rolling",
+            )
+            feed_json["data"] = []
+            node_types = self.iso._get_node_to_type_mapping()
+
+        yesterday = self.local_start_of_today() - pd.Timedelta(days=1)
+        with (
+            patch.object(self.iso, "_get_json", return_value=feed_json),
+            patch.object(MISO, "_get_node_to_type_mapping", return_value=node_types),
+        ):
+            for date in ("latest", "today", yesterday):
+                df = self.iso.get_lmp_real_time_5_min(date)
+                assert df.empty
+                assert df.columns.tolist() == self.lmp_cols
+
     def test_get_lmp_locations(self):
         cassette_name = "test_get_lmp_locations.yaml"
         with miso_vcr.use_cassette(cassette_name):
@@ -499,7 +532,10 @@ class TestMISO(BaseTestISO):
     def _check_load_source_day(self, date: str):
         """MISO holds yesterday until some minutes after midnight. Its rows keep their
         own day, and stay available until MISO moves to the new day."""
-        response = self.iso._get_load_data()
+        response = self._wait_for_rows(
+            self.iso._get_load_data,
+            lambda response: response["LoadInfo"]["FiveMinTotalLoad"],
+        )
         reference_day = response["LoadInfo"]["RefId"].split(" ")[0]
         day = self.local_start_of_day(pd.to_datetime(reference_day))
 
@@ -516,6 +552,15 @@ class TestMISO(BaseTestISO):
     def test_get_load_today(self):
         with miso_vcr.use_cassette("test_get_load_today.yaml"):
             self._check_load_source_day("today")
+
+    def test_get_load_before_first_interval_of_day(self):
+        with miso_vcr.use_cassette("test_get_load_before_first_interval.yaml"):
+            response = self.iso._get_load_data()
+        response["LoadInfo"]["FiveMinTotalLoad"] = []
+
+        with patch.object(self.iso, "_get_load_data", return_value=response):
+            with pytest.raises(NoDataFoundException):
+                self.iso.get_load("today")
 
     """get_load_forecast"""
 

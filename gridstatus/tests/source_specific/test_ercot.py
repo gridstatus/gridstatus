@@ -4579,8 +4579,9 @@ class TestErcot(BaseTestISO):
 
         assert df["RUC Timestamp"].nunique() == 3
         assert df["Interval Start"].min() == date + pd.Timedelta(hours=1)
-        assert df["Interval Start"].max() == self.local_start_of_today() - pd.Timedelta(
-            hours=1,
+        assert df["Interval Start"].max() == midnight + pd.DateOffset(
+            days=1,
+            hours=-1,
         )
 
     """get_dam_total_as_sold"""
@@ -4646,8 +4647,9 @@ class TestErcot(BaseTestISO):
 
         assert df["RUC Timestamp"].nunique() == 3
         assert df["Interval Start"].min() == date + pd.Timedelta(hours=1)
-        assert df["Interval Start"].max() == self.local_start_of_today() - pd.Timedelta(
-            hours=1,
+        assert df["Interval Start"].max() == midnight + pd.DateOffset(
+            days=1,
+            hours=-1,
         )
 
     """get_as_demand_curves_daily_ruc"""
