@@ -2674,7 +2674,7 @@ class SPP(ISOBase):
         """Get Real-Time Binding Constraints
 
         Args:
-            date: date to get data for.
+            date: date to get data for. Supports "latest" for most recent interval.
             end: end date
             verbose: print url
 
@@ -2682,7 +2682,11 @@ class SPP(ISOBase):
             pd.DataFrame: Real-Time Binding Constraints
         """
         if date == "latest":
-            raise NotSupported(LATEST_NOT_SUPPORTED)
+            return self._get_binding_constraints_real_time_5_min_from_intervals(
+                date,
+                end=end,
+                verbose=verbose,
+            )
 
         start_ts = utils._handle_date(date, self.default_timezone)
         end_ts = (
@@ -2778,12 +2782,15 @@ class SPP(ISOBase):
         verbose: bool = False,
     ) -> pd.DataFrame:
         """Get Real-Time Binding Constraints from 5-minute interval files."""
-        url = self._format_5_min_url(
-            date,
-            end,
-            RTBM_BINDING_CONSTRAINTS,
-            "RTBM-BC",
-        )
+        if date == "latest":
+            url = f"{FILE_BROWSER_DOWNLOAD_URL}/{RTBM_BINDING_CONSTRAINTS}?path=/RTBM-BC-latestInterval.csv"
+        else:
+            url = self._format_5_min_url(
+                date,
+                end,
+                RTBM_BINDING_CONSTRAINTS,
+                "RTBM-BC",
+            )
 
         logger.info(f"Downloading {url}...")
         df = pd.read_csv(url)
