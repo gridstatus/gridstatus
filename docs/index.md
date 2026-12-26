@@ -16,8 +16,8 @@ kernelspec:
 </p>
 
 <p align="center">
-    <a href="https://github.com/gridstatus/gridstatus/actions?query=branch%3Amain+workflow%3ATests" target="_blank">
-        <img src="https://github.com/gridstatus/gridstatus/workflows/Tests/badge.svg?branch=main" alt="Tests" />
+    <a href="https://github.com/gridstatus/gridstatus/actions/workflows/tests-pr.yaml?query=branch%3Amain" target="_blank">
+        <img src="https://github.com/gridstatus/gridstatus/actions/workflows/tests-pr.yaml/badge.svg?branch=main" alt="Tests" />
     </a>
     <a href="https://codecov.io/gh/gridstatus/gridstatus" target="_blank">
         <img src="https://codecov.io/gh/gridstatus/gridstatus/branch/main/graph/badge.svg" alt="Code Coverage"/>
