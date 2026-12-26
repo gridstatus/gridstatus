@@ -12,10 +12,12 @@ import requests
 import gridstatus
 from gridstatus import utils
 from gridstatus.base import (
+    LATEST_NOT_SUPPORTED,
     InterconnectionQueueStatus,
     ISOBase,
     Markets,
     NoDataFoundException,
+    NotSupported,
 )
 from gridstatus.decorators import support_date_range
 from gridstatus.gs_logging import logger
@@ -552,7 +554,7 @@ class NYISO(ISOBase):
         Source: https://oasis.prod.nysdi.com/BTM_INSTALLED_CAPACITY_TRACKING
         """
         if date == "latest":
-            raise ValueError("Latest not supported for BTM installed capacity")
+            raise NotSupported(LATEST_NOT_SUPPORTED)
 
         data = self._download_nyiso_archive(
             date=date,
@@ -1005,23 +1007,15 @@ class NYISO(ISOBase):
     ) -> pd.DataFrame:
         """Get interface limits and flows for a date"""
         if date == "latest":
-            data, last_modified = _read_latest_oasis_postings_csv(
-                "INTERFACE_LIMITS_FLOWS",
-            )
-            data = self._handle_time(
-                data,
-                INTERFACE_LIMITS_AND_FLOWS_DATASET,
-                groupby="Interface Name",
-                last_modified=last_modified,
-            )
-        else:
-            data = self._download_nyiso_archive(
-                date,
-                end=end,
-                dataset_name=INTERFACE_LIMITS_AND_FLOWS_DATASET,
-                groupby="Interface Name",
-                verbose=verbose,
-            )
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
+        data = self._download_nyiso_archive(
+            date,
+            end=end,
+            dataset_name=INTERFACE_LIMITS_AND_FLOWS_DATASET,
+            groupby="Interface Name",
+            verbose=verbose,
+        )
 
         # The source has these values as MWH but they are actually MW
         data = data.rename(
@@ -1094,9 +1088,9 @@ class NYISO(ISOBase):
             Markets.REAL_TIME_5_MIN: ["latest", "today", "historical"],
             # TODO: add historical RTC data.
             # https://www.nyiso.com/custom-reports?report=ham_lbmp_gen
-            Markets.REAL_TIME_15_MIN: ["latest", "today"],
-            Markets.REAL_TIME_HOURLY: ["latest", "today", "historical"],
-            Markets.DAY_AHEAD_HOURLY: ["latest", "today", "historical"],
+            Markets.REAL_TIME_15_MIN: ["today"],
+            Markets.REAL_TIME_HOURLY: ["today", "historical"],
+            Markets.DAY_AHEAD_HOURLY: ["today", "historical"],
         },
     )
     @support_date_range(frequency="MONTH_START")
@@ -1138,23 +1132,15 @@ class NYISO(ISOBase):
             locations = "ALL"
 
         if date == "latest":
-            # The 5 minute data has a dedicated latest interval file
-            if market != Markets.REAL_TIME_5_MIN:
-                return self._latest_lmp_from_today(
-                    market=market,
-                    locations=locations,
-                    location_type=location_type,
-                    verbose=verbose,
-                )
-            else:
-                folder = OASIS_POSTINGS[f"{marketname}_{file_location_type}"].folder
-                df, last_modified = _read_latest_oasis_postings_csv(folder)
-                df = self._handle_time(
-                    df,
-                    dataset_name=marketname,
-                    last_modified=last_modified,
-                )
-                df["Market"] = market.value
+            # Only the 5 minute data has a dedicated latest interval file
+            folder = OASIS_POSTINGS[f"{marketname}_{file_location_type}"].folder
+            df, last_modified = _read_latest_oasis_postings_csv(folder)
+            df = self._handle_time(
+                df,
+                dataset_name=marketname,
+                last_modified=last_modified,
+            )
+            df["Market"] = market.value
         else:
             filename = marketname + f"_{file_location_type}"
 
@@ -1290,9 +1276,9 @@ class NYISO(ISOBase):
     @lmp_config(
         supports={
             Markets.REAL_TIME_5_MIN: ["latest", "today", "historical"],
-            Markets.REAL_TIME_15_MIN: ["latest", "today"],
-            Markets.REAL_TIME_HOURLY: ["latest", "today", "historical"],
-            Markets.DAY_AHEAD_HOURLY: ["latest", "today", "historical"],
+            Markets.REAL_TIME_15_MIN: ["today"],
+            Markets.REAL_TIME_HOURLY: ["today", "historical"],
+            Markets.DAY_AHEAD_HOURLY: ["today", "historical"],
         },
     )
     def get_lmp(
@@ -1710,10 +1696,9 @@ class NYISO(ISOBase):
         # NB: pd.read_excel(url) goes through urllib, whose default certificate
         # store often lacks the root that nyiso.com chains to
         response = requests.get(capacity_url_2024, timeout=60)
-        response.raise_for_status()
 
         generators = pd.read_excel(
-            BytesIO(response.content),
+            utils.get_response_blob(response),
             sheet_name=[
                 "Table III-2a",
                 "Table III-2b",
@@ -2136,7 +2121,15 @@ class NYISO(ISOBase):
 
         logger.info(f"Requesting {url}")
 
-        df = pd.read_excel(url, sheet_name="MCP Table", header=[0, 1])
+        # NB: pd.read_excel(url) goes through urllib, whose default certificate
+        # store often lacks the root that nyiso.com chains to
+        response = requests.get(url, timeout=60)
+
+        df = pd.read_excel(
+            utils.get_response_blob(response),
+            sheet_name="MCP Table",
+            header=[0, 1],
+        )
 
         df.rename(columns={"Unnamed: 0_level_0": "", "Date": ""}, inplace=True)
         df.set_index("", inplace=True)
@@ -2226,23 +2219,15 @@ class NYISO(ISOBase):
         verbose: bool = False,
     ) -> pd.DataFrame:
         if date == "latest":
-            data, last_modified = _read_latest_oasis_postings_csv(
-                "LIMITING_CONSTRAINTS",
-            )
-            data = self._handle_time(
-                data,
-                LIMITING_CONSTRAINTS_REAL_TIME_DATASET,
-                groupby="Limiting Facility",
-                last_modified=last_modified,
-            )
-        else:
-            data = self._download_nyiso_archive(
-                date,
-                end=end,
-                dataset_name=LIMITING_CONSTRAINTS_REAL_TIME_DATASET,
-                groupby="Limiting Facility",
-                verbose=verbose,
-            )
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
+        data = self._download_nyiso_archive(
+            date,
+            end=end,
+            dataset_name=LIMITING_CONSTRAINTS_REAL_TIME_DATASET,
+            groupby="Limiting Facility",
+            verbose=verbose,
+        )
 
         data = data.rename(columns={"Constraint Cost($)": "Constraint Cost"})
 

@@ -568,6 +568,25 @@ def _value_texts(values: np.ndarray) -> np.ndarray:
     return np.array([f"{value}" for value in unique_values], dtype=object)[inverse]
 
 
+def _join_pairs_by_row(mw_arr, price_arr, make_pairs, join_pairs, index):
+    """One curve per row from the row's MW and price blocks, None for a row without
+    a complete pair. Works on all pairs at once instead of row by row."""
+    valid = ~(np.isnan(mw_arr) | np.isnan(price_arr))
+
+    # Valid pairs in row-major order: each row's pairs in block order.
+    rows, blocks = np.nonzero(valid)
+    pairs = make_pairs(mw_arr[rows, blocks], price_arr[rows, blocks])
+
+    result = np.full(len(index), None, dtype=object)
+    if pairs:
+        boundaries = np.flatnonzero(np.diff(rows)) + 1
+        starts = np.concatenate(([0], boundaries)).tolist()
+        ends = np.concatenate((boundaries, [len(pairs)])).tolist()
+        for row, start, end in zip(rows[starts].tolist(), starts, ends):
+            result[row] = join_pairs(pairs[start:end])
+    return pd.Series(result, index=index)
+
+
 def extract_curve_as_pg_string(df, mw_cols, price_cols):
     """Like extract_curve() but returns PG array strings directly.
 
@@ -575,26 +594,19 @@ def extract_curve_as_pg_string(df, mw_cols, price_cols):
     instead of Python list-of-lists. ~3x less peak memory. Each distinct value is
     formatted once and the pairs are joined per row from whole-array operations.
     """
-    mw_arr = df[mw_cols].round(2).values  # (N, blocks) float64
-    price_arr = df[price_cols].round(2).values
-    valid = ~(np.isnan(mw_arr) | np.isnan(price_arr))
-
-    # Valid pairs in row-major order: each row's pairs in block order.
-    rows, blocks = np.nonzero(valid)
-    mw_texts = _value_texts(mw_arr[rows, blocks]).tolist()
-    price_texts = _value_texts(price_arr[rows, blocks]).tolist()
-    pairs = [f"{{{mw},{price}}}" for mw, price in zip(mw_texts, price_texts)]
-
-    result = np.full(len(df), None, dtype=object)
-    if pairs:
-        boundaries = np.flatnonzero(np.diff(rows)) + 1
-        starts = np.concatenate(([0], boundaries))
-        ends = np.concatenate((boundaries, [len(pairs)]))
-        result[rows[starts]] = [
-            "{" + ",".join(pairs[start:end]) + "}"
-            for start, end in zip(starts.tolist(), ends.tolist())
-        ]
-    return pd.Series(result, index=df.index)
+    return _join_pairs_by_row(
+        df[mw_cols].round(2).values,  # (N, blocks) float64
+        df[price_cols].round(2).values,
+        make_pairs=lambda mw, price: [
+            f"{{{mw_text},{price_text}}}"
+            for mw_text, price_text in zip(
+                _value_texts(mw).tolist(),
+                _value_texts(price).tolist(),
+            )
+        ],
+        join_pairs=lambda pairs: "{" + ",".join(pairs) + "}",
+        index=df.index,
+    )
 
 
 def extract_curve(
@@ -639,23 +651,19 @@ def extract_curve(
     if output_format == CurveOutputFormat.PG_ARRAY_AS_STRING:
         return extract_curve_as_pg_string(df, mw_cols, price_cols)
 
-    # Vectorized extraction using numpy arrays
-    mw_arr = df[mw_cols].round(2).values
-    price_arr = df[price_cols].round(2).values
-    n_rows = len(df)
-    n_points = len(mw_cols)
+    mw_arr = df[mw_cols].round(2).values.astype(float)
+    price_arr = df[price_cols].round(2).values.astype(float)
 
-    # Build curves using vectorized operations
-    curves = []
-    for i in range(n_rows):
-        curve = [
-            [float(mw_arr[i, j]), float(price_arr[i, j])]
-            for j in range(n_points)
-            if not (np.isnan(mw_arr[i, j]) or np.isnan(price_arr[i, j]))
-        ]
-        curves.append(curve if curve else None)
-
-    return pd.Series(curves, index=df.index)
+    return _join_pairs_by_row(
+        mw_arr,
+        price_arr,
+        make_pairs=lambda mw, price: [
+            [mw_value, price_value]
+            for mw_value, price_value in zip(mw.tolist(), price.tolist())
+        ],
+        join_pairs=lambda pairs: pairs,
+        index=df.index,
+    )
 
 
 def process_dam_gen(
