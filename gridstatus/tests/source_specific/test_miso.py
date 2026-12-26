@@ -617,7 +617,9 @@ class TestMISO(BaseTestISO):
             )
 
     def test_get_load_forecast_historical_with_date_range(self):
-        past_date = self.local_today() - pd.Timedelta(days=250)
+        # Fixed dates: MISO's file for 2026-04-21 holds one day fewer than the others,
+        # so a range relative to today fails on the day its last file is that one
+        past_date = pd.Timestamp("2026-04-22").date()
         end_date = past_date + pd.Timedelta(days=2)
         cassette_name = f"test_get_load_forecast_historical_with_date_range_{past_date.strftime('%Y-%m-%d')}_{end_date.strftime('%Y-%m-%d')}.yaml"
         with miso_vcr.use_cassette(cassette_name):
