@@ -71,7 +71,6 @@ class TestSPP(BaseTestISO):
         "method",
         [
             "get_binding_constraints_day_ahead_hourly",
-            "get_binding_constraints_real_time_5_min",
             "get_interchange_real_time",
             "get_lmp_real_time_weis",
             "get_load",
@@ -3063,6 +3062,15 @@ class TestSPP(BaseTestISO):
         assert pd.api.types.is_integer_dtype(df["NERC ID"]), (
             "NERC ID column must be of integer type"
         )
+
+    def test_get_binding_constraints_real_time_5_min_latest(self):
+        with api_vcr.use_cassette(
+            "test_get_binding_constraints_real_time_5_min_latest.yaml",
+        ):
+            df = self.iso.get_binding_constraints_real_time_5_min(date="latest")
+
+        self._check_binding_constraints_real_time(df)
+        assert df["Interval Start"].nunique() == 1
 
     def test_get_binding_constraints_real_time_historical_date_range(self):
         three_days_ago = self.local_start_of_today() - pd.DateOffset(days=3)

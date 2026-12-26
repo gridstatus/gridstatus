@@ -12,7 +12,7 @@
   * `ISONEAPI`: `get_load_forecast_by_zone_5_min`, `get_zonal_load_estimated_5_min`, `get_binding_constraints_preliminary_real_time_15_min`
   * `MISO`: `get_lmp_real_time_5_min`, `get_interchange_5_min`
   * `NYISO`: `get_lmp_real_time_5_min`, `get_generation_outages_forecast`
-  * `SPP`: `get_fuel_mix`, `get_fuel_mix_by_baa`, `get_fuel_mix_detailed`, `get_fuel_mix_by_baa_detailed`, `get_lmp_real_time_5_min_by_location`, `get_lmp_real_time_5_min_by_bus`, `get_as_prices_real_time_5_min`, `get_operating_reserves`
+  * `SPP`: `get_fuel_mix`, `get_fuel_mix_by_baa`, `get_fuel_mix_detailed`, `get_fuel_mix_by_baa_detailed`, `get_lmp_real_time_5_min_by_location`, `get_lmp_real_time_5_min_by_bus`, `get_as_prices_real_time_5_min`, `get_operating_reserves`, `get_binding_constraints_real_time_5_min`
 
 ### Additions (New Features/Datasets)
 
