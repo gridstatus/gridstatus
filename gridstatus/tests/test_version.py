@@ -2,4 +2,4 @@ from gridstatus import __version__
 
 
 def test_version():
-    assert __version__ == "0.37.0"
+    assert __version__ == "0.38.0"

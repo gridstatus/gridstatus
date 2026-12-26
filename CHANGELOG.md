@@ -1,6 +1,6 @@
 # Changelog
 
-## v.Next
+## v0.38.0 - December 26, 2026
 
 ### Breaking Changes
 

@@ -1,12 +1,11 @@
 <p align="center">
-<img width=75% src="./gridstatus-header.png" alt="gridstatus logo" />
+<img width=75% src="https://raw.githubusercontent.com/gridstatus/gridstatus/main/gridstatus-header.png" alt="gridstatus logo" />
 </p>
 
 <p align="center">
-    <!-- disable until tests more reliable -->
-    <!-- <a href="https://github.com/gridstatus/gridstatus/actions/workflows/tests-pr.yaml?query=branch%3Amain" target="_blank">
+    <a href="https://github.com/gridstatus/gridstatus/actions/workflows/tests-pr.yaml?query=branch%3Amain" target="_blank">
         <img src="https://github.com/gridstatus/gridstatus/actions/workflows/tests-pr.yaml/badge.svg?branch=main" alt="Tests" />
-    </a> -->
+    </a>
     <a href="https://codecov.io/gh/gridstatus/gridstatus" target="_blank">
         <img src="https://codecov.io/gh/gridstatus/gridstatus/branch/main/graph/badge.svg" alt="Code Coverage"/>
     </a>
@@ -57,7 +56,7 @@ uv pip install gridstatus
 pip install gridstatus
 ```
 
-Some sources require credentials, such as an EIA API key or ERCOT API username and password. See [.env.template](.env.template) for the full list and supported environment variables.
+Some sources require credentials, such as an EIA API key or ERCOT API username and password. See [.env.template](https://github.com/gridstatus/gridstatus/blob/main/.env.template) for the full list and supported environment variables.
 
 ## Getting started
 
@@ -109,6 +108,6 @@ Setup steps for each client are in the [MCP server docs](https://docs.gridstatus
 
 ## Resources & help
 
-- **Open source:** [API reference and examples](https://opensource.gridstatus.io/) · [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md)
+- **Open source:** [API reference and examples](https://opensource.gridstatus.io/) · [Changelog](https://github.com/gridstatus/gridstatus/blob/main/CHANGELOG.md) · [Contributing](https://github.com/gridstatus/gridstatus/blob/main/CONTRIBUTING.md)
 - **Hosted API:** [data catalog](https://www.gridstatus.io/datasets) · [OpenAPI spec](https://api.gridstatus.io/openapi.json) · [docs assistant](https://docs.gridstatus.io/)
 - **Support:** Open a [GitHub issue](https://github.com/gridstatus/gridstatus/issues) for questions or bugs. Grid Status support is primarily focused on hosted API users, but we'll do our best to help with open source issues.
