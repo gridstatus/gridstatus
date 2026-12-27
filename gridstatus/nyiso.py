@@ -2203,7 +2203,7 @@ class NYISO(ISOBase):
         us whether the report is posted.
 
         Raises:
-            FileNotFoundError: Every candidate returned ``404``.
+            NoDataFoundException: Every candidate returned ``404``.
             requests.RequestException: A candidate could not be checked.
         """
         candidates = self._capacity_report_candidate_urls(date)
@@ -2223,60 +2223,26 @@ class NYISO(ISOBase):
                 )
             return url
 
-        raise FileNotFoundError(
+        raise NoDataFoundException(
             f"Could not resolve an ICAP Market Report for {date.strftime('%B %Y')}. "
             f"Tried {len(candidates)} candidate filenames.",
         )
-
-    def _resolve_latest_capacity_report(
-        self,
-        now: pd.Timestamp,
-        verbose: bool = False,
-    ) -> tuple[pd.Timestamp, str]:
-        """Return the month and URL of the newest posted ICAP Market Report.
-
-        NYISO posts a month's report some days into that month, so "latest" falls
-        back one month when the current report doesn't exist yet. Failed requests
-        and years without a known document folder are raised instead, since the
-        current report may be posted and last month's data would be stale.
-        """
-        month_start = now.normalize().replace(day=1)
-        try:
-            return month_start, self._resolve_capacity_report_url(
-                month_start,
-                verbose=verbose,
-            )
-        except FileNotFoundError:
-            previous = month_start - pd.DateOffset(months=1)
-            if verbose:
-                logger.info(
-                    f"No ICAP Market Report for {month_start.strftime('%B %Y')} "
-                    f"yet; using {previous.strftime('%B %Y')}",
-                )
-            return previous, self._resolve_capacity_report_url(
-                previous,
-                verbose=verbose,
-            )
 
     def _download_capacity_report(
         self,
         date: pd.Timestamp,
         verbose: bool = False,
-        url: str | None = None,
     ) -> tuple[pd.ExcelFile, str, pd.Timestamp | None]:
         """Resolve and download the ICAP Market Report workbook for ``date``.
-
-        Pass ``url`` when it has already been resolved to skip the lookup.
 
         Returns a tuple of ``(ExcelFile, resolved_url, publish_time)`` where
         ``publish_time`` is parsed from the ``Last-Modified`` header if available.
         """
-        if url is None:
-            url = self._resolve_capacity_report_url(date, verbose=verbose)
+        url = self._resolve_capacity_report_url(date, verbose=verbose)
         if verbose:
             logger.info(f"Requesting {url}")
         response = requests.get(url, timeout=60)
-        response.raise_for_status()
+        workbook = utils.get_response_blob(response)
 
         publish_time = None
         last_modified = response.headers.get("Last-Modified")
@@ -2285,7 +2251,7 @@ class NYISO(ISOBase):
                 self.default_timezone,
             )
 
-        return pd.ExcelFile(BytesIO(response.content)), url, publish_time
+        return pd.ExcelFile(workbook), url, publish_time
 
     def get_capacity_prices(
         self,
@@ -2307,20 +2273,15 @@ class NYISO(ISOBase):
             a DataFrame of monthly capacity prices (all three auctions) for \
                 each of the four capacity localities within NYISO
         """
-        report_url = None
-        if date is None or date in ("latest", "today"):
-            date, report_url = self._resolve_latest_capacity_report(
-                pd.Timestamp.now(tz=self.default_timezone),
-                verbose=verbose,
-            )
+        if isinstance(date, str) and date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
+        if date is None:
+            date = pd.Timestamp.now(tz=self.default_timezone)
         else:
             date = utils._handle_date(date, tz=self.default_timezone)
 
-        excel_file, url, _ = self._download_capacity_report(
-            date,
-            verbose=verbose,
-            url=report_url,
-        )
+        excel_file, url, _ = self._download_capacity_report(date, verbose=verbose)
         logger.info(f"Requesting {url}")
 
         # Report vintages before ~2019 use a single-sheet layout with no
@@ -2350,7 +2311,7 @@ class NYISO(ISOBase):
 
         Parses the monthly NYISO ICAP Market Report workbook and returns a tidy,
         one-row-per-(delivery month, capacity locality) DataFrame for the requested
-        auction type. Supports ``"latest"``, ``"today"``, a single month, or a
+        auction type. Supports ``"today"``, a single month, or a
         ``date``/``end`` range (one report is fetched per delivery month).
 
         Prices are reported by **capacity locality** -- a small set of nested zones
@@ -2372,8 +2333,8 @@ class NYISO(ISOBase):
         separate data sources and are left to follow-up work.
 
         Arguments:
-            date: The delivery month to fetch (``"latest"``, ``"today"``, a
-                timestamp, or the start of a range).
+            date: The delivery month to fetch (``"today"``, a timestamp, or the
+                start of a range).
             end: Optional end of a delivery-month range (exclusive).
             auction_type: One of ``"spot"`` (default), ``"monthly"`` or
                 ``"strip"``. See :class:`CapacityAuctionType`.
@@ -2401,6 +2362,9 @@ class NYISO(ISOBase):
         Source: monthly ICAP Market Report,
         https://www.nyiso.com/installed-capacity-market
         """
+        if isinstance(date, str) and date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         auction_type = str(auction_type).lower()  # type: ignore[assignment]
         if auction_type not in CAPACITY_AUCTION_COLUMN:
             raise ValueError(
@@ -2408,12 +2372,6 @@ class NYISO(ISOBase):
                 f"{list(CAPACITY_AUCTION_COLUMN)}.",
             )
 
-        report_url = None
-        if isinstance(date, str) and date == "latest":
-            date, report_url = self._resolve_latest_capacity_report(
-                pd.Timestamp.now(tz=self.default_timezone),
-                verbose=verbose,
-            )
         # support_date_range has already resolved date to a Timestamp for every
         # other input (single date or the start of a range chunk).
         date = cast(pd.Timestamp, date)
@@ -2428,7 +2386,6 @@ class NYISO(ISOBase):
         excel_file, url, publish_time = self._download_capacity_report(
             month_start,
             verbose=verbose,
-            url=report_url,
         )
         if verbose:
             logger.info(f"Parsing capacity market results from {url}")
