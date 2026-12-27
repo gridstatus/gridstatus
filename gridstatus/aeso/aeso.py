@@ -15,7 +15,7 @@ from gridstatus.aeso.aeso_constants import (
     RESERVES_COLUMN_MAPPING,
     SUPPLY_DEMAND_COLUMN_MAPPING,
 )
-from gridstatus.base import NotSupported
+from gridstatus.base import LATEST_NOT_SUPPORTED, NoDataFoundException, NotSupported
 from gridstatus.decorators import support_date_range
 from gridstatus.gs_logging import setup_gs_logger
 
@@ -33,7 +33,9 @@ class AESO:
     # NB: Data is also typically provided in UTC. Alberta stays on UTC-6 year
     # round from November 1, 2026, which US/Mountain does not.
     default_timezone = "America/Edmonton"
-    MAX_NAVIGATION_ATTEMPTS = 100
+    # Transmission outage reports chain back one page per publication, about two
+    # a week, so this has to reach well past the earliest available date.
+    MAX_NAVIGATION_ATTEMPTS = 1000
 
     HISTORICAL_FORECAST_EARLIEST = pd.Timestamp("2023-03-01").tz_localize(
         default_timezone,
@@ -128,7 +130,7 @@ class AESO:
             DataFrame containing load data
         """
         if date == "latest":
-            return self.get_load(date="today")
+            raise NotSupported(LATEST_NOT_SUPPORTED)
 
         start_date = pd.Timestamp(date).strftime("%Y-%m-%d")
         end_date = pd.Timestamp(end).strftime("%Y-%m-%d") if end else None
@@ -176,17 +178,7 @@ class AESO:
             DataFrame containing load forecast data with publish times.
         """
         if date == "latest":
-            current_time = pd.Timestamp.now(tz=self.default_timezone)
-            today_7am = current_time.floor("D") + pd.Timedelta(hours=7)
-            publish_time = (
-                today_7am
-                if current_time >= today_7am
-                else today_7am - pd.Timedelta(days=1)
-            )
-            end = publish_time + pd.Timedelta(days=13)
-            df = self.get_load_forecast(date=publish_time, end=end)
-            df = df[df["Publish Time"] == publish_time]
-            return df
+            raise NotSupported(LATEST_NOT_SUPPORTED)
 
         start_date = pd.Timestamp(date).strftime("%Y-%m-%d")
         end_date = pd.Timestamp(end).strftime("%Y-%m-%d") if end else None
@@ -435,7 +427,7 @@ class AESO:
             DataFrame containing pool price data
         """
         if date == "latest":
-            return self.get_pool_price(date="today")
+            raise NotSupported(LATEST_NOT_SUPPORTED)
         return self._get_pool_price_data(date, end, actual_or_forecast="actual")
 
     @support_date_range(frequency=None)
@@ -452,7 +444,7 @@ class AESO:
             DataFrame containing pool price data
         """
         if date == "latest":
-            return self.get_forecast_pool_price(date="today")
+            raise NotSupported(LATEST_NOT_SUPPORTED)
         return self._get_pool_price_data(date, end, actual_or_forecast="forecast")
 
     def _get_pool_price_data(
@@ -475,6 +467,8 @@ class AESO:
             endpoint += f"&endDate={end_date}"
         data = self._make_request(endpoint)
         df = pd.json_normalize(data["return"]["Pool Price Report"])
+        if df.empty:
+            raise NoDataFoundException(f"No pool price data found for {start_date}")
         df["Interval Start"] = pd.to_datetime(
             df["begin_datetime_utc"],
             utc=True,
@@ -543,9 +537,11 @@ class AESO:
             DataFrame containing daily average price data
         """
         if date == "latest":
-            return self.get_daily_average_pool_price(date="today")
+            raise NotSupported(LATEST_NOT_SUPPORTED)
 
         hourly_df = self._get_pool_price_data(date, end, actual_or_forecast="actual")
+        if hourly_df.empty:
+            raise NoDataFoundException(f"No pool prices published yet for {date}")
         hourly_df["Is On Peak"] = hourly_df["Interval End"].dt.hour.isin(range(8, 24))
         hourly_df["Pool Price"] = pd.to_numeric(
             hourly_df["Pool Price"],
@@ -584,15 +580,12 @@ class AESO:
             day_date = day_row["Interval Start"]
             day_hourly = hourly_df[hourly_df["Interval Start"].dt.date == day_date]
 
+            # The mean of no prices is NaN, as for today's on-peak hours before 8 AM
             on_peak_prices = day_hourly[day_hourly["Is On Peak"]]["Pool Price"]
-            daily_on_peak_avg = (
-                on_peak_prices.mean() if not on_peak_prices.empty else None
-            )
+            daily_on_peak_avg = on_peak_prices.mean()
 
             off_peak_prices = day_hourly[~day_hourly["Is On Peak"]]["Pool Price"]
-            daily_off_peak_avg = (
-                off_peak_prices.mean() if not off_peak_prices.empty else None
-            )
+            daily_off_peak_avg = off_peak_prices.mean()
 
             daily_averages.append(
                 {
@@ -669,7 +662,7 @@ class AESO:
             DataFrame containing system marginal price data with minutely intervals
         """
         if date == "latest":
-            return self.get_system_marginal_price(date="today")
+            raise NotSupported(LATEST_NOT_SUPPORTED)
 
         start_date = pd.Timestamp(date).strftime("%Y-%m-%d")
         end_date = pd.Timestamp(end).strftime("%Y-%m-%d") if end else None
@@ -678,6 +671,11 @@ class AESO:
         if end_date:
             endpoint += f"&endDate={end_date}"
         data = self._make_request(endpoint)
+        # A day with no prices yet has no "return" key
+        if "return" not in data:
+            raise NoDataFoundException(
+                f"No system marginal price data found for {start_date}",
+            )
         df = pd.json_normalize(data["return"]["System Marginal Price Report"])
 
         df["Interval Start"] = pd.to_datetime(
@@ -828,7 +826,7 @@ class AESO:
         Get hourly generator outage data.
 
         Args:
-            date: Start date for the data. Can be "latest" to get current data.
+            date: Start date for the data.
             end: End date for the data. If not provided, will get 24 months of data.
             verbose: Whether to print verbose output.
 
@@ -836,11 +834,7 @@ class AESO:
             DataFrame containing generator outage data
         """
         if date == "latest":
-            current_time = pd.Timestamp.now(tz=self.default_timezone)
-            return self.get_generator_outages_hourly(
-                date=current_time,
-                end=current_time + pd.DateOffset(months=4),
-            )
+            raise NotSupported(LATEST_NOT_SUPPORTED)
         else:
             start_date = pd.Timestamp(date)
             if start_date.tz is None:
@@ -1003,68 +997,14 @@ class AESO:
         Get transmission outages data.
 
         Args:
-            date: Start date for the data. Can be "latest" to get current data.
+            date: Start date for the data.
             end: End date for the data. If not provided, will get data for the specified date.
 
         Returns:
             DataFrame containing transmission outage data
         """
         if date == "latest":
-            url = "http://ets.aeso.ca/outage_reports/qryOpPlanTransmissionTable_1.html"
-            logger.info("Fetching latest transmission outages data")
-            response = self._get(url)
-
-            soup = BeautifulSoup(response.text, "html.parser")
-            csv_link = soup.find("a", href=lambda x: x and "csvData" in x)
-            csv_href = csv_link["href"].replace("\\", "/")
-            csv_url = self._generate_csv_url(csv_href)
-            logger.info(f"Found CSV link: {csv_url}")
-
-            publish_match = re.search(
-                r"(\d{4}-\d{2}-\d{2})_(\d{2}-\d{2}-\d{2})",
-                csv_href,
-            )
-            if publish_match:
-                publish_date = publish_match.group(1)
-                publish_time = publish_match.group(2).replace("-", ":")
-                publish_datetime = pd.to_datetime(f"{publish_date} {publish_time}")
-                publish_datetime = publish_datetime.tz_localize(self.default_timezone)
-
-            df = self._read_csv(csv_url)
-
-            df["Interval Start"] = pd.to_datetime(
-                df["From"],
-                format="%d-%b-%y %H:%M",
-            ).dt.tz_localize(self.default_timezone)
-            df["Interval End"] = pd.to_datetime(
-                df["To"],
-                format="%d-%b-%y %H:%M",
-            ).dt.tz_localize(self.default_timezone)
-            df["Publish Time"] = publish_datetime
-
-            df = df.rename(
-                columns={
-                    "Owner": "Transmission Owner",
-                    "Date/Time Comments": "Date Time Comments",
-                },
-            )
-
-            df = df[
-                [
-                    "Interval Start",
-                    "Interval End",
-                    "Publish Time",
-                    "Transmission Owner",
-                    "Type",
-                    "Element",
-                    "Scheduled Activity",
-                    "Date Time Comments",
-                    "Interconnection",
-                ]
-            ]
-
-            return df
-
+            raise NotSupported(LATEST_NOT_SUPPORTED)
         else:
             # NB: For historical data, we need to navigate backwards through Previous Version links
             # as there doesn't seem to be a better way to do it.
