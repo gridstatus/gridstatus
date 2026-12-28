@@ -1,5 +1,6 @@
 import copy
 import io
+import logging
 import re
 import time
 import warnings
@@ -34,6 +35,10 @@ from gridstatus.caiso.caiso_constants import (
 from gridstatus.decorators import get_in_date_range, support_date_range
 from gridstatus.gs_logging import logger
 from gridstatus.lmp_config import lmp_config
+
+# pdfminer warns "CropBox missing from /Page" for every page of every curtailment
+# report, which is thousands of lines for a long date range
+logging.getLogger("pdfminer.pdfpage").setLevel(logging.ERROR)
 
 # The PRC_CORR_GRP summary lists every market/correction-method combination for a
 # trade date; combinations with no corrections carry this sentinel in the reason

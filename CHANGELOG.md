@@ -1,6 +1,6 @@
 # Changelog
 
-## v0.38.0 - December 27, 2026
+## v0.38.0 - December 28, 2026
 
 ### Documentation & Packaging
 
@@ -67,6 +67,7 @@
 * `get_price_corrections` handles a correction with several reasons. OASIS separates them with an unquoted newline, so the second reason was read as a new row whose `Trade Date` failed to parse. Since October 23, 2026, every range that included trade date October 13, 2026 raised `ValueError`. The reasons are now joined with `; ` in `Correction Reason`.
 * `get_price_corrections` logs why each failed attempt failed: the HTTP status, or the OASIS error code and description, such as `1015` while OASIS is still building the summary. Failed attempts were retried without a log, so a trade date that returned nothing gave no reason.
 * Daily energy storage methods raise `NotSupported` for `"latest"` instead of a date parsing error.
+* `get_curtailment_legacy` no longer logs a `CropBox missing from /Page` warning for every page of every report.
 * `get_lmp_day_ahead_hourly` returns older days, with `GHG` as 0, instead of failing with `KeyError: "['GHG'] not in index"`. OASIS leaves the GHG component out of the all-node file for those days and returns it as 0 when one node is requested.
 * `get_load`, `get_fuel_mix` and `get_storage` keep the newest interval between midnight and 1 AM Pacific, which was always dropped. Just after midnight, `get_load("today")` could return the whole previous day's load labeled as today, because the previous day's file ends with a midnight row.
 * `get_seven_day_resource_adequacy_outlook("today")` raises `NoDataFoundException` while CAISO still serves the previous day's file, instead of giving it today's `Publish Time`.
@@ -151,6 +152,7 @@
 * `get_interchange_real_time` and `get_west_interchange_real_time` retry a download that SPP interrupts, or cuts off in the middle of a line, while it rewrites the file.
 
 #### All ISOs
+* Date ranges that are split into chunks of whole days keep every chunk at the range's local time of day across a clock change. Each day was counted as 24 hours, so after the spring change the chunks started at 01:00, and sources that only accept whole days rejected them. A request for one CAISO node's day-ahead prices from January to July 2024 returned 49 of April's 720 hours and none of May's. This affects the CAISO OASIS methods that request 31 days at a time (`get_oasis_dataset`, the load forecasts, `get_load_hourly`, `get_gas_prices`, `get_ghg_allowance`, `get_as_procurement`, `get_nomogram_branch_shadow_prices_day_ahead_hourly` and LMPs for named locations), `AESO.get_generator_outages_hourly`, and the PJM methods that request 30 or 365 days at a time.
 * `viz.load_over_time` works with load data that has `Interval Start` and `Interval End` columns instead of raising `ValueError`.
 * Methods that split requests by hour or 5 minutes return the whole day for `"today"` on DST days. The range was 24 hours, so it stopped at 23:00 on the 25 hour fall-back day and ran into the next day on the 23 hour spring-forward day.
 
