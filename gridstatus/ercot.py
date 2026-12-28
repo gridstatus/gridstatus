@@ -2,7 +2,9 @@ import datetime
 import io
 import time
 import warnings
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from enum import Enum
 from typing import BinaryIO, Literal
@@ -14,9 +16,12 @@ import requests
 import tqdm
 from bs4 import BeautifulSoup
 from pytz.exceptions import NonExistentTimeError
+from requests.adapters import HTTPAdapter
+from urllib3.util.retry import Retry
 
 from gridstatus import utils
 from gridstatus.base import (
+    LATEST_NOT_SUPPORTED,
     GridStatus,
     InterconnectionQueueStatus,
     ISOBase,
@@ -166,14 +171,10 @@ SYSTEM_WIDE_ACTUALS_RTID = 12340
 SHORT_TERM_SYSTEM_ADEQUACY_REPORT_RTID = 12315
 
 
-# Real-Time ORDC and Reliability Deployment Price Adders and Reserves by SCED Interval
-# (ORDC = Operating Reserve Demand Curve)
-# Adders and reserves stopped being published on December 5
-# https://www.ercot.com/mp/data-products/data-product-details?id=NP6-323-CD
-REAL_TIME_ADDERS_AND_RESERVES_RTID = 13221
-
 # Real-Time ORDC and Reliability Deployment Price Adders
-# Adders only started being published on December 5
+# (ORDC = Operating Reserve Demand Curve)
+# https://www.ercot.com/mp/data-products/data-product-details?id=NP6-323-CD
+# The report also had reserves until December 5, 2025
 REAL_TIME_ADDERS_RTID = 13221
 
 # https://www.ercot.com/mp/data-products/data-product-details?id=NP4-722-CD
@@ -539,6 +540,38 @@ def parse_timestamp_from_friendly_name(friendly_name: str) -> pd.Timestamp:
     return timestamp
 
 
+# Only for dropped connections. Error statuses are raised without another request.
+DROPPED_CONNECTION_RETRIES = Retry(
+    total=3,
+    status=0,
+    backoff_factor=0.5,
+    respect_retry_after_header=False,
+)
+
+# The session read_doc downloads with while share_document_session is open. A context
+# variable instead of an argument, so subclasses that override read_doc still see
+# whether the caller chose a session.
+_shared_document_session: ContextVar[requests.Session | None] = ContextVar(
+    "shared_document_session",
+    default=None,
+)
+
+
+@contextmanager
+def share_document_session() -> Iterator[None]:
+    """Download every document read inside the block over one connection, which is
+    several times faster than opening one per document. ERCOT sometimes closes the
+    connection between two documents, so a dropped request is sent again."""
+    with requests.Session() as session:
+        session.mount("https://", HTTPAdapter(max_retries=DROPPED_CONNECTION_RETRIES))
+        session.mount("http://", HTTPAdapter(max_retries=DROPPED_CONNECTION_RETRIES))
+        token = _shared_document_session.set(session)
+        try:
+            yield
+        finally:
+            _shared_document_session.reset(token)
+
+
 class Ercot(ISOBase):
     """Electric Reliability Council of Texas (ERCOT)"""
 
@@ -613,7 +646,7 @@ class Ercot(ISOBase):
         the dashboard are available, even when a longer range is requested.
         """
         if date == "latest":
-            raise NotSupported("Provide a date or date range for DC tie flows.")
+            raise NotSupported(LATEST_NOT_SUPPORTED)
 
         data = self._get_json(self.BASE + "/dc-tie-flows.json", verbose=verbose)
         df = pd.DataFrame(data["data"])
@@ -798,7 +831,12 @@ class Ercot(ISOBase):
 
         parsed_date = utils._handle_date(date, self.default_timezone)
 
-        return data[data["Time"].dt.date == parsed_date.date()].reset_index(drop=True)
+        data = data[data["Time"].dt.date == parsed_date.date()].reset_index(drop=True)
+        if data.empty:
+            raise NoDataFoundException(
+                f"No fuel mix on the ERCOT dashboard for {parsed_date.date()}",
+            )
+        return data
 
     def get_fuel_mix_detailed(
         self,
@@ -885,6 +923,9 @@ class Ercot(ISOBase):
 
 
         """
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         if utils.is_today(date, tz=self.default_timezone):
             df = self._get_todays_outlook_non_forecast(date, verbose=verbose)
             df = df.rename(columns={"demand": "Load"})
@@ -1300,7 +1341,7 @@ class Ercot(ISOBase):
 
         Updates every 5 minutes
         """
-        assert date == "latest" or utils.is_today(
+        assert utils.is_today(
             date,
             self.default_timezone,
         ), "Only today's data is supported"
@@ -1456,6 +1497,8 @@ class Ercot(ISOBase):
         Source:
             https://www.ercot.com/mp/data-products/data-product-details?id=NP3-565-CD
         """
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
 
         def handle_doc(doc: Document, verbose: bool = False) -> pd.DataFrame:
             df = self.read_doc(doc, verbose=verbose)
@@ -1531,6 +1574,8 @@ class Ercot(ISOBase):
         Source:
             https://www.ercot.com/mp/data-products/data-product-details?id=NP3-562-CD
         """
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
 
         def handle_doc(doc: Document, verbose: bool = False) -> pd.DataFrame:
             df = self.read_doc(doc, parse=False, verbose=verbose)
@@ -2287,6 +2332,9 @@ class Ercot(ISOBase):
         """Deprecated. Use the per-dataset methods instead:
         :meth:`get_lmp_by_settlement_point`, :meth:`get_lmp_by_bus`.
         """
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         warnings.warn(
             "ERCOT.get_lmp is deprecated; use the per-dataset methods "
             "get_lmp_by_settlement_point or get_lmp_by_bus instead.",
@@ -2307,6 +2355,9 @@ class Ercot(ISOBase):
         verbose: bool = False,
     ) -> pd.DataFrame:
         """Get real-time SCED LMPs by settlement point (every five minutes)."""
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         return self._get_lmp(
             date,
             end=end,
@@ -2321,6 +2372,9 @@ class Ercot(ISOBase):
         verbose: bool = False,
     ) -> pd.DataFrame:
         """Get real-time SCED LMPs by electrical bus (every five minutes)."""
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         return self._get_lmp(
             date,
             end=end,
@@ -3007,6 +3061,9 @@ class Ercot(ISOBase):
         Returns:
             pandas.DataFrame: A DataFrame with prices for ECRS, NSPIN, REGDN, REGUP, RRS
         """
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         doc_info = self._get_document(
             report_type_id=DAM_ANCILLARY_SERVICE_PLAN_RTID,
             date=date,
@@ -3886,25 +3943,12 @@ class Ercot(ISOBase):
         date: str = "latest",
         verbose: bool = False,
     ) -> pd.DataFrame:
-        """Get Ancillary Service Capacity Monitor.
-
-        Parses table from
-        https://www.ercot.com/content/cdr/html/as_capacity_monitor.html
-
-        Arguments:
-            date (str): only supports "latest"
-            verbose (bool, optional): print verbose output. Defaults to False.
-
-        Returns:
-            pandas.DataFrame: A DataFrame with ancillary service capacity monitor data
-        """
-
-        url = "https://www.ercot.com/content/cdr/html/as_capacity_monitor.html"
-        logger.info(f"Getting Ancillary Service Capacity Monitor from {url}")
-        html_content = requests.get(url).content
-        df = self._parse_html_table(html_content)
-
-        return df
+        """ERCOT has removed the page this read. Use
+        ``get_system_as_capacity_monitor``."""
+        raise NotSupported(
+            "ERCOT removed the Ancillary Service Capacity Monitor page. "
+            "Use get_system_as_capacity_monitor.",
+        )
 
     def get_system_as_capacity_monitor(
         self,
@@ -4321,6 +4365,9 @@ class Ercot(ISOBase):
         Returns:
             pandas.DataFrame: A DataFrame with hourly wind report data
         """
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         df = self._get_hourly_report(
             start=date,
             end=end,
@@ -4350,6 +4397,9 @@ class Ercot(ISOBase):
         Returns:
             pandas.DataFrame: A DataFrame with hourly wind report data
         """
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         df = self._get_hourly_report(
             start=date,
             end=end,
@@ -4380,6 +4430,9 @@ class Ercot(ISOBase):
         Returns:
             pandas.DataFrame: A DataFrame with hourly solar report data
         """
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         df = self._get_hourly_report(
             start=date,
             end=end,
@@ -4416,6 +4469,9 @@ class Ercot(ISOBase):
         Returns:
             pandas.DataFrame: A DataFrame with hourly solar report data
         """
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         df = self._get_hourly_report(
             start=date,
             end=end,
@@ -4565,6 +4621,8 @@ class Ercot(ISOBase):
         Returns:
             pandas.DataFrame: A DataFrame with hourly resource outage capacity data
         """
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
 
         df = self._get_hourly_report(
             start=date,
@@ -4673,6 +4731,9 @@ class Ercot(ISOBase):
         Returns:
             pandas.DataFrame: A DataFrame with hourly planned outage capacity data
         """
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         return (
             self._get_hourly_report(
                 start=date,
@@ -4731,6 +4792,9 @@ class Ercot(ISOBase):
         Returns:
             pandas.DataFrame: A DataFrame with daily planned outage capacity data
         """
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         return (
             self._get_hourly_report(
                 start=date,
@@ -4933,7 +4997,7 @@ class Ercot(ISOBase):
             tz=self.default_timezone,
         ):
             raise ValueError(
-                "This method is not supported starting with the file published on 2025-12-08 (with data for 2025-12-06) because the data significantly changed with the launch of ERCOT RTC+B. Please use get_reports_as_dam on or after this date.",
+                "This method is not supported starting with the file published on 2025-12-08 (with data for 2025-12-06) because the data significantly changed with the launch of ERCOT RTC+B. Please use get_as_reports_dam on or after this date.",
             )
 
         report_date = date.normalize() + pd.DateOffset(days=2)
@@ -4944,16 +5008,16 @@ class Ercot(ISOBase):
             verbose=verbose,
         )
 
-        return self._handle_as_reports_file(doc.url, verbose=verbose)
+        return self._handle_as_reports_file(
+            utils.get_zip_folder(doc.url, verbose=verbose),
+            verbose=verbose,
+        )
 
     def _handle_as_reports_file(
         self,
-        file_path: str,
+        z: ZipFile,
         verbose: bool = False,
-        **kwargs,
     ) -> pd.DataFrame:
-        z = utils.get_zip_folder(file_path, verbose=verbose, **kwargs)
-
         # extract the date from the file name
         date_str = z.namelist()[0][-13:-4]
 
@@ -5120,19 +5184,19 @@ class Ercot(ISOBase):
             verbose=verbose,
         )
 
-        return self._handle_as_reports_dam_file(doc.url, verbose=verbose)
+        return self._handle_as_reports_dam_file(
+            utils.get_zip_folder(doc.url, verbose=verbose),
+            verbose=verbose,
+        )
 
     def _handle_as_reports_dam_file(
         self,
-        file_path: str,
+        z: ZipFile,
         verbose: bool = False,
-        **kwargs,
     ) -> pd.DataFrame:
         """Parse DAM AS reports into long format with columns:
         interval_start, interval_end, as_type, cleared, self_arranged, offer_curve
         """
-        z = utils.get_zip_folder(file_path, verbose=verbose, **kwargs)
-
         # extract the date from the file name
         date_str = z.namelist()[0][-13:-4]
 
@@ -5276,13 +5340,15 @@ class Ercot(ISOBase):
             verbose=verbose,
         )
 
-        return self._handle_as_reports_sced_file(doc.url, verbose=verbose)
+        return self._handle_as_reports_sced_file(
+            utils.get_zip_folder(doc.url, verbose=verbose),
+            verbose=verbose,
+        )
 
     def _handle_as_reports_sced_file(
         self,
-        file_path: str,
+        z: ZipFile,
         verbose: bool = False,
-        **kwargs,
     ) -> pd.DataFrame:
         """Parse SCED AS reports with columns:
         sced_timestamp, as_type, offer_curve (list of [MW, Price] pairs)
@@ -5290,8 +5356,6 @@ class Ercot(ISOBase):
         Based on primary key: sced_timestamp, as_type, mw_offered
         But output format uses offer_curve column containing list of pairs
         """
-        z = utils.get_zip_folder(file_path, verbose=verbose, **kwargs)
-
         all_dfs = []
 
         for file_name in z.namelist():
@@ -5739,27 +5803,19 @@ class Ercot(ISOBase):
         docs: list[Document],
         verbose: bool = False,
     ) -> pd.DataFrame:
-        all_dfs = []
-        for doc in tqdm.tqdm(
+        df = self.read_docs(
             docs,
-            desc="Reading SCED System Lambda files",
-            disable=not verbose,
-        ):
-            logger.info(f"Reading {doc.url}")
-            df = pd.read_csv(doc.url, compression="zip")
-            all_dfs.append(df)
-
-        if len(all_dfs) == 0:
-            df = pd.DataFrame(
+            parse=False,
+            empty_df=pd.DataFrame(
                 columns=[
                     "SCEDTimeStamp",
                     "RepeatedHourFlag",
                     "SystemLambda",
                     "UncappedSystemLambda",
                 ],
-            )
-        else:
-            df = pd.concat(all_dfs)
+            ),
+            verbose=verbose,
+        )
 
         return self._handle_sced_system_lambda_df(df, verbose=verbose)
 
@@ -6732,9 +6788,12 @@ class Ercot(ISOBase):
         columns to the legacy names before concatenating. See
         PRICE_CORRECTION_CAPPED_TO_LEGACY_COLUMNS."""
         frames = []
-        for doc in tqdm.tqdm(docs, desc="Reading files", disable=not verbose):
-            df = self.read_doc(doc, parse=False, verbose=verbose)
-            frames.append(df.rename(columns=PRICE_CORRECTION_CAPPED_TO_LEGACY_COLUMNS))
+        with share_document_session():
+            for doc in tqdm.tqdm(docs, desc="Reading files", disable=not verbose):
+                df = self.read_doc(doc, parse=False, verbose=verbose)
+                frames.append(
+                    df.rename(columns=PRICE_CORRECTION_CAPPED_TO_LEGACY_COLUMNS),
+                )
 
         return pd.concat(frames).reset_index(drop=True)
 
@@ -7043,9 +7102,11 @@ class Ercot(ISOBase):
                 verbose=verbose,
             )
 
-        all_df = [
-            self._handle_system_wide_actual_load(doc, verbose=verbose) for doc in docs
-        ]
+        with share_document_session():
+            all_df = [
+                self._handle_system_wide_actual_load(doc, verbose=verbose)
+                for doc in docs
+            ]
 
         return pd.concat(all_df).sort_values("Interval Start")
 
@@ -7068,6 +7129,9 @@ class Ercot(ISOBase):
         Returns:
             pandas.DataFrame: A DataFrame with system adequacy data
         """
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         return self._get_hourly_report(
             start=date,
             end=end,
@@ -7123,57 +7187,18 @@ class Ercot(ISOBase):
 
         return df
 
-    @support_date_range(frequency=None)
     def get_real_time_adders_and_reserves(
         self,
         date: str | pd.Timestamp | tuple[pd.Timestamp, pd.Timestamp],
         end: str | pd.Timestamp | tuple[pd.Timestamp, pd.Timestamp] | None = None,
         verbose: bool = False,
     ) -> pd.DataFrame:
-        """Get Real-Time ORDC and Reliability Deployment Price Adders and
-            Reserves by SCED Interval
-
-        At: https://www.ercot.com/mp/data-products/data-product-details?id=NP6-323-CD
-
-        Arguments:
-            date (str, datetime): date to get data for
-            end (str, datetime): end date to get data for
-            verbose (bool, optional): print verbose output. Defaults to False.
-        Returns:
-            pandas.DataFrame: A DataFrame with ORDC data
-
-        NOTE: data only goes back 5 days
-        """
-        # Set date to get a full day of published data
-        if not end:
-            end = date + pd.DateOffset(days=1)
-
-        docs = self._get_documents(
-            report_type_id=REAL_TIME_ADDERS_AND_RESERVES_RTID,
-            published_after=date,
-            published_before=end,
-            extension="csv",
-            verbose=verbose,
+        """ERCOT stopped publishing the reserves on December 5, 2025, and lists only
+        the last few days of reports. Use ``get_real_time_adders``."""
+        raise NotSupported(
+            "ERCOT stopped publishing real-time reserves with the adders on "
+            "December 5, 2025. Use get_real_time_adders.",
         )
-
-        return self._handle_real_time_adders_and_reserves_docs(docs, verbose=verbose)
-
-    def _handle_real_time_adders_and_reserves_docs(
-        self,
-        docs: list[Document],
-        verbose: bool = False,
-    ) -> pd.DataFrame:
-        df = self.read_docs(docs, parse=False, verbose=verbose)
-        df = self._handle_sced_timestamp(df)
-
-        df = utils.move_cols_to_front(
-            df,
-            ["SCED Timestamp", "Interval Start", "Interval End", "BatchID"],
-        )
-
-        df = df.rename(columns={"SystemLambda": "System Lambda"})
-
-        return df.sort_values("SCED Timestamp")
 
     @support_date_range(frequency=None)
     def get_temperature_forecast_by_weather_zone(
@@ -7466,12 +7491,8 @@ class Ercot(ISOBase):
                 verbose=verbose,
             )
 
-        all_df = []
-        for doc in docs:
-            df = handle_doc(doc, verbose=verbose)
-            all_df.append(df)
-
-        df = pd.concat(all_df)
+        with share_document_session():
+            df = pd.concat([handle_doc(doc, verbose=verbose) for doc in docs])
 
         df = df.sort_values("Publish Time")
 
@@ -7590,6 +7611,9 @@ class Ercot(ISOBase):
         end: str | pd.Timestamp | None = None,
         verbose: bool = False,
     ) -> pd.DataFrame:
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         return self._get_settlement_points_csv(
             filename_contains="Settlement_Points",
             column_mapping={
@@ -7616,6 +7640,9 @@ class Ercot(ISOBase):
         end: str | pd.Timestamp | None = None,
         verbose: bool = False,
     ) -> pd.DataFrame:
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         return self._get_settlement_points_csv(
             filename_contains="CCP_Resource_Names",
             column_mapping={
@@ -7634,6 +7661,9 @@ class Ercot(ISOBase):
         end: str | pd.Timestamp | None = None,
         verbose: bool = False,
     ) -> pd.DataFrame:
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         return self._get_settlement_points_csv(
             filename_contains="NOIE_Mapping",
             column_mapping={
@@ -7655,6 +7685,9 @@ class Ercot(ISOBase):
         end: str | pd.Timestamp | None = None,
         verbose: bool = False,
     ) -> pd.DataFrame:
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         return self._get_settlement_points_csv(
             filename_contains="Resource_Node_to_Unit",
             column_mapping={
@@ -7674,6 +7707,9 @@ class Ercot(ISOBase):
         end: str | pd.Timestamp | None = None,
         verbose: bool = False,
     ) -> pd.DataFrame:
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         return self._get_settlement_points_csv(
             filename_contains="Hub_Name_AND_DC_Ties",
             column_mapping={
@@ -7695,11 +7731,13 @@ class Ercot(ISOBase):
     ) -> pd.DataFrame:
         logger.debug(f"Reading {doc.url}")
 
+        session = session or _shared_document_session.get()
         if request_kwargs or session:
             requester = session or requests
-            response = requester.get(doc.url, **(request_kwargs or {})).content
+            response = requester.get(doc.url, **(request_kwargs or {}))
+            response.raise_for_status()
             df = pd.read_csv(
-                io.BytesIO(response),
+                io.BytesIO(response.content),
                 compression="zip",
                 **(read_csv_kwargs or {}),
             )
@@ -7723,16 +7761,17 @@ class Ercot(ISOBase):
             return empty_df
 
         dfs = []
-        for doc in tqdm.tqdm(docs, desc="Reading files", disable=not verbose):
-            dfs.append(
-                self.read_doc(
-                    doc,
-                    parse=parse,
-                    verbose=verbose,
-                    request_kwargs=request_kwargs,
-                    session=session,
-                ),
-            )
+        with share_document_session():
+            for doc in tqdm.tqdm(docs, desc="Reading files", disable=not verbose):
+                dfs.append(
+                    self.read_doc(
+                        doc,
+                        parse=parse,
+                        verbose=verbose,
+                        request_kwargs=request_kwargs,
+                        session=session,
+                    ),
+                )
         return pd.concat(dfs).reset_index(drop=True)
 
     def ambiguous_based_on_dstflag(self, df: pd.DataFrame) -> pd.Series:
@@ -8822,14 +8861,15 @@ class Ercot(ISOBase):
         )
 
         # Add the publish time to deal with duplicates downstream
-        df = pd.concat(
-            [
-                self.read_doc(doc, parse=False, verbose=verbose).assign(
-                    **{"Publish Time": doc.publish_date},
-                )
-                for doc in docs
-            ],
-        )
+        with share_document_session():
+            df = pd.concat(
+                [
+                    self.read_doc(doc, parse=False, verbose=verbose).assign(
+                        **{"Publish Time": doc.publish_date},
+                    )
+                    for doc in docs
+                ],
+            )
 
         return self._handle_as_total_capability(df)
 

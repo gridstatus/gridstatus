@@ -14,7 +14,11 @@ from tzfpy import get_tz
 from urllib3.response import HTTPResponse
 from urllib3.util.retry import Retry
 
-from gridstatus.base import NoDataFoundException, NotSupported
+from gridstatus.base import (
+    LATEST_NOT_SUPPORTED,
+    NoDataFoundException,
+    NotSupported,
+)
 from gridstatus.decorators import support_date_range
 from gridstatus.epa.epa_constants import (
     ATTRIBUTE_COLUMN_RENAMES,
@@ -164,9 +168,7 @@ class EPA:
         Chunk large national date ranges at the caller to bound response size.
         """
         if date == "latest":
-            raise NotSupported(
-                "EPA CAMPD requires an explicit date; latest is not supported",
-            )
+            raise NotSupported(LATEST_NOT_SUPPORTED)
         # The decorator normalizes dates to UTC without splitting the range.
         start = cast(pd.Timestamp, date)
         end = cast(pd.Timestamp, end or start + pd.Timedelta(days=1))

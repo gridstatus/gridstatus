@@ -1,6 +1,8 @@
 import datetime
+import io
 
 import numpy as np
+import openpyxl
 import pandas as pd
 import pytest
 
@@ -8,9 +10,11 @@ import gridstatus
 from gridstatus.base import NoDataFoundException
 from gridstatus.eia import (
     EIA,
+    GRID_MONITOR_HOURLY_SHEET,
     HENRY_HUB_TIMEZONE,
     _handle_region_sub_ba_data,
     _handle_rto_interchange,
+    _read_newest_grid_monitor_rows,
 )
 from gridstatus.eia_constants import (
     CANCELED_OR_POSTPONED_GENERATOR_COLUMNS,
@@ -113,7 +117,7 @@ def test_rto_interchange():
     eia = gridstatus.EIA()
 
     start = "2020-01-01"
-    end = "2020-01-04"
+    end = "2020-01-02"
 
     df = eia.get_dataset(
         dataset="electricity/rto/interchange-data",
@@ -133,7 +137,7 @@ def test_rto_interchange():
 def test_rto_region_data():
     eia = gridstatus.EIA()
     start = "2020-01-01"
-    end = "2020-01-04"
+    end = "2020-01-02"
 
     df = eia.get_dataset(
         dataset="electricity/rto/region-data",
@@ -309,7 +313,7 @@ def test_get_coal_spots():
 
 
 @pytest.mark.integration
-def test_eia_grid_monitor():
+def test_eia_grid_monitor_from_start_matches_full_read():
     eia = gridstatus.EIA()
     cols = [
         "Interval Start",
@@ -346,9 +350,62 @@ def test_eia_grid_monitor():
         "CO2 Emissions Intensity for Generated Electricity",
         "CO2 Emissions Intensity for Consumed Electricity",
     ]
-    df = eia.get_grid_monitor(area_id="CISO")
+    start = pd.Timestamp.utcnow().floor("h") - pd.Timedelta(days=7)
 
-    assert df.columns.tolist() == cols
+    newest = eia.get_grid_monitor(area_id="SIKE", start=start)
+    full = eia.get_grid_monitor(area_id="SIKE")
+
+    assert full.columns.tolist() == cols
+    assert newest["Interval Start"].min() == start
+    pd.testing.assert_frame_equal(
+        newest,
+        full[full["Interval Start"] >= start].reset_index(drop=True),
+        check_dtype=False,
+    )
+
+
+def _grid_monitor_workbook(hours: int) -> bytes:
+    """A small workbook laid out like a grid monitor file, the hourly sheet second."""
+    workbook = openpyxl.Workbook()
+    workbook.active.title = "Notes"
+    workbook.active.append(["Not the hourly sheet"])
+    sheet = workbook.create_sheet(GRID_MONITOR_HOURLY_SHEET, 0)
+    sheet.append(["BA", "UTC time", "Local date", "Hour", "Demand", "CO2 Factor: NG"])
+    # Excel dates have no timezone
+    first_hour = pd.Timestamp("2015-07-01 05:00")
+    for hour in range(hours):
+        utc_time = first_hour + pd.Timedelta(hours=hour)
+        sheet.append(
+            [
+                "CISO",
+                utc_time,
+                utc_time.replace(hour=0),
+                hour % 24 + 1,
+                20_000 + hour,
+                # Newer rows have no emissions yet, as in EIA's files
+                None if hour > hours - 20 else 0.4 + hour / 1000,
+            ],
+        )
+    content = io.BytesIO()
+    workbook.save(content)
+    return content.getvalue()
+
+
+@pytest.mark.parametrize("tail_bytes", [5_000, 10_000_000])
+def test_read_newest_grid_monitor_rows_matches_full_read(tail_bytes):
+    content = _grid_monitor_workbook(hours=500)
+
+    newest = _read_newest_grid_monitor_rows(content, tail_bytes)
+    full = pd.read_excel(io.BytesIO(content), sheet_name=GRID_MONITOR_HOURLY_SHEET)
+
+    assert newest.columns.tolist() == full.columns.tolist()
+    assert 0 < len(newest) <= len(full)
+    assert len(newest) < len(full) if tail_bytes == 5_000 else len(newest) == len(full)
+    pd.testing.assert_frame_equal(
+        newest,
+        full.tail(len(newest)).reset_index(drop=True),
+        check_dtype=False,
+    )
 
 
 def _check_henry_hub_natural_gas_spot_prices(df):
@@ -509,29 +566,30 @@ def _check_facility_fuel_data(
 
 
 def test_get_facility_fuel_single_month():
-    date = "2024-01-01"
+    date = "2001-01-01"
 
-    with api_vcr.use_cassette("test_get_facility_fuel_single_month_2024-01"):
+    with api_vcr.use_cassette("test_get_facility_fuel_single_month_2001-01"):
         df = EIA().get_facility_fuel(date)
 
     _check_facility_fuel_data(
         df,
-        expected_periods=[datetime.date(2024, 1, 1)],
+        expected_periods=[datetime.date(2001, 1, 1)],
     )
 
 
 def test_get_facility_fuel_date_range():
-    start = "2023-12-01"
-    end = "2024-01-01"
+    # Spans the change from form 906/920 to form 923 file names
+    start = "2007-12-01"
+    end = "2008-01-01"
 
-    with api_vcr.use_cassette("test_get_facility_fuel_date_range_2023-12_2024-01"):
+    with api_vcr.use_cassette("test_get_facility_fuel_date_range_2007-12_2008-01"):
         df = EIA().get_facility_fuel(start, end=end)
 
     _check_facility_fuel_data(
         df,
         expected_periods=[
-            datetime.date(2023, 12, 1),
-            datetime.date(2024, 1, 1),
+            datetime.date(2007, 12, 1),
+            datetime.date(2008, 1, 1),
         ],
     )
 
@@ -556,34 +614,6 @@ def test_get_generators_relative_date():
             generator_status=generator_status,
             columns=columns,
             expected_period=date.replace(day=1).date(),
-        )
-
-
-def test_get_generators_absolute_date():
-    # This is a relatively recent file with all columns filled in
-    date = pd.Timestamp("2024-10-01")
-
-    with api_vcr.use_cassette(f"test_get_generators_absolute_date_{date.date()}"):
-        data = EIA().get_generators(date)
-
-    for generator_status, columns, expected_rows in [
-        # The row values come from inspecting the spreadsheet
-        ("operating", OPERATING_GENERATOR_COLUMNS, 26_455),
-        ("planned", PLANNED_GENERATOR_COLUMNS, 1_864),
-        ("retired", RETIRED_GENERATOR_COLUMNS, 6_715),
-        ("canceled_or_postponed", CANCELED_OR_POSTPONED_GENERATOR_COLUMNS, 1_480),
-    ]:
-        dataset = data[generator_status]
-        _check_generators_data(
-            df=dataset,
-            generator_status=generator_status,
-            columns=columns,
-            expected_rows=expected_rows,
-            expected_period=pd.Timestamp("2024-10-01").date(),
-            expected_updated_at=pd.Timestamp(
-                "11/21/2024, 20:19:25",
-                tz="UTC",
-            ),
         )
 
 

@@ -54,6 +54,7 @@ dependencies = [
     "tzfpy >=1.0,<3",
     "tqdm ~=4.67",
     "openpyxl ~=3.1",
+    "python-calamine ~=0.9",
     "pdfplumber ~=0.11",
     "lxml >=6.1.0,<7",
     "plotly ~=6.0",
@@ -130,10 +131,7 @@ build-backend = "hatchling.build"
 [tool.pytest.ini_options]
 testpaths = ["gridstatus/tests/*"]
 markers = [
-    "slow: marks tests as slow (deselect with '-m \"not slow\"')",
     "integration: marks tests as integration tests that pull from an external API (deselect with '-m \"not integration\"')",
-    "real_sleep: do not mock time.sleep for retries/throttling (use when re-recording VCR cassettes against rate-limited APIs)",
-    "caiso_oasis: CAISO OASIS tests that share a rate limit; adds cooldown between tests when VCR_RECORD_MODE=all (use with real_sleep)",
 ]
 
 [tool.ruff]
