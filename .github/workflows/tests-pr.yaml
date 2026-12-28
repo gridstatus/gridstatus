@@ -68,6 +68,8 @@ jobs:
       - name: Upload coverage
         uses: codecov/codecov-action@v7
         with:
+          # Codecov rejects uploads from this repository's own branches without a token
+          token: ${{ secrets.CODECOV_TOKEN }}
           files: ${{ github.workspace }}/coverage.xml
           flags: ${{ matrix.iso }}
           fail_ci_if_error: false
