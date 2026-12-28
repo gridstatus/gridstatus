@@ -61,25 +61,31 @@ Some sources require credentials, such as an EIA API key or ERCOT API username a
 ## Getting started
 
 ```python
-from gridstatus import CAISO, Ercot, SPP, list_isos
+from gridstatus import CAISO, NYISO, Ercot, list_isos
 
 # See the ISO classes exposed by the discovery helper
 list_isos()
 
-# Pick an ISO and pull a dataset for a fixed date
-iso = Ercot()
-fuel_mix = iso.get_fuel_mix("2024-06-01")
+# Pick an ISO and pull a dataset for the current day
+caiso = CAISO()
+fuel_mix = caiso.get_fuel_mix("today")
+
+# Pass a start and an end to get a range of days
+load = caiso.get_load(start="2024-06-01", end="2024-06-03")
 
 # Source-specific methods expose other datasets and market intervals
-ercot_lmp = Ercot().get_lmp_by_settlement_point("2024-06-01")
-spp_lmp = SPP().get_lmp_real_time_5_min_by_location("2024-06-01")
-real_time_15_min_lmp = CAISO().get_lmp_real_time_15_min("2024-06-01")
-day_ahead_hourly_lmp = CAISO().get_lmp_day_ahead_hourly("2024-06-01")
+day_ahead_hourly_lmp = caiso.get_lmp_day_ahead_hourly("today")
+real_time_5_min_lmp = NYISO().get_lmp_real_time_5_min("today")
+settlement_point_prices = Ercot().get_spp(
+    "today",
+    market="DAY_AHEAD_HOURLY",
+    location_type="Trading Hub",
+)
 
 print(fuel_mix.head())
 ```
 
-Most dataset methods return pandas DataFrames, with timezone-aware columns for time-indexed data; columns vary by method and source. Date arguments accept `"today"`, `"historical"`, an ISO-8601 string (`"2024-06-01"`), a `pd.Timestamp`, or a `(start, end)` range — **interpreted in the ISO's own local timezone**. Use fixed dates for reproducible results.
+Most dataset methods return pandas DataFrames, with timezone-aware columns for time-indexed data; columns vary by method and source. Date arguments accept `"today"`, an ISO-8601 string (`"2024-06-01"`), a `pd.Timestamp`, or a `(start, end)` range — **interpreted in the ISO's own local timezone**. A few methods that return the current state also accept `"latest"`. How far back a method goes depends on how long its source keeps the data.
 
 ## What's available
 

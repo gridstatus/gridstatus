@@ -30,7 +30,6 @@ extensions = [
     "sphinxext.opengraph",
     "sphinx_favicon",
     "sphinx.ext.inheritance_diagram",
-    "sphinxext.opengraph",
     "sphinx.ext.napoleon",
 ]
 
@@ -88,8 +87,8 @@ todo_include_todos = True
 favicons = [
     {
         "rel": "icon",
-        "static-file": "icon.ico",  # => use `_static/icon.svg`
-        "type": "image/ico",
+        "static-file": "favicon.ico",
+        "type": "image/x-icon",
     },
     {
         "sizes": "16x16",
@@ -115,6 +114,8 @@ source_suffix = {
     ".myst": "myst-nb",
 }
 nb_execution_mode = "cache"
+# Executed pages show the returned data, not the library's request log
+nb_output_stderr = "remove"
 
 autoapi_type = "python"
 autoapi_dirs = ["../gridstatus"]
@@ -145,5 +146,4 @@ html_js_files = [
 # -- Options for open graph ------------------------------------------------
 
 ogp_site_url = "https://www.gridstatus.io"
-# TODO: this image does not exist
-ogp_image = "https://opensource.gridstatus.io/en/latest/_static/grid-status-og.jpg"
+ogp_image = "https://opensource.gridstatus.io/en/latest/_static/grid-status-og.png"

@@ -1,6 +1,13 @@
 # Changelog
 
-## v0.38.0 - December 26, 2026
+## v0.38.0 - December 27, 2026
+
+### Documentation & Packaging
+
+* The logo and the Tests badge show on PyPI, and the README's links to repository files work there
+* The README's getting-started example, the LMP guide and the example notebooks use current methods and dates the sources still serve
+* The EIA examples appear in the documentation's navigation, and executed pages no longer show the library's request log
+* Package metadata declares the license as `BSD-3-Clause` and lists Python 3.11 through 3.14
 
 ### Breaking Changes
 
@@ -16,8 +23,11 @@
 
 ### Additions (New Features/Datasets)
 
+* Every method that accepts a date range also accepts `max_workers`, which requests that many chunks of the range at the same time and returns them in date order. The default of 1 requests them one after another, as before. `CAISO.get_load`, `CAISO.get_fuel_mix`, `CAISO.get_storage` and the NYISO daily files also keep each worker's connection open between requests. Three years of `CAISO.get_fuel_mix` takes 13 seconds with `max_workers=16`, down from about 4.5 minutes.
+
 #### EPA
 * Hourly CAMPD emissions and generation via `EPA.get_clean_air_markets_program_data` in [#917](https://github.com/gridstatus/gridstatus/pull/917)
+* Bulk downloads of CAMPD history via `EPA.get_clean_air_markets_program_data_bulk` in [#1007](https://github.com/gridstatus/gridstatus/pull/1007)
 
 #### ERCOT
 * `get_60_day_dam_disclosure` and `get_60_day_sced_disclosure` process a disclosure much faster, with the same output: the DAM AS offer curves (about 220 s to 1 s per day) and the curve strings with `output_format=CurveOutputFormat.PG_ARRAY_AS_STRING` are built from whole-frame operations instead of row by row.
@@ -57,6 +67,7 @@
 * `get_price_corrections` handles a correction with several reasons. OASIS separates them with an unquoted newline, so the second reason was read as a new row whose `Trade Date` failed to parse. Since October 23, 2026, every range that included trade date October 13, 2026 raised `ValueError`. The reasons are now joined with `; ` in `Correction Reason`.
 * `get_price_corrections` logs why each failed attempt failed: the HTTP status, or the OASIS error code and description, such as `1015` while OASIS is still building the summary. Failed attempts were retried without a log, so a trade date that returned nothing gave no reason.
 * Daily energy storage methods raise `NotSupported` for `"latest"` instead of a date parsing error.
+* `get_lmp_day_ahead_hourly` returns older days, with `GHG` as 0, instead of failing with `KeyError: "['GHG'] not in index"`. OASIS leaves the GHG component out of the all-node file for those days and returns it as 0 when one node is requested.
 * `get_load`, `get_fuel_mix` and `get_storage` keep the newest interval between midnight and 1 AM Pacific, which was always dropped. Just after midnight, `get_load("today")` could return the whole previous day's load labeled as today, because the previous day's file ends with a midnight row.
 * `get_seven_day_resource_adequacy_outlook("today")` raises `NoDataFoundException` while CAISO still serves the previous day's file, instead of giving it today's `Publish Time`.
 

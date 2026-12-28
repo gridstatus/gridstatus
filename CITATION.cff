@@ -18,7 +18,7 @@ abstract: >-
   gridstatus is a Python library that provides a uniform API
   for accessing electricity supply, demand, and pricing data
   for the major Independent System Operators (ISOs) in the
-  United States.
+  United States and Canada.
 keywords:
   - energy
   - electricity
@@ -27,4 +27,4 @@ keywords:
   - data
 license: BSD-3-Clause
 version: 0.38.0
-date-released: 2026-12-26
+date-released: 2026-12-27

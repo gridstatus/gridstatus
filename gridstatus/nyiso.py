@@ -19,7 +19,7 @@ from gridstatus.base import (
     NoDataFoundException,
     NotSupported,
 )
-from gridstatus.decorators import support_date_range
+from gridstatus.decorators import get_in_date_range, support_date_range
 from gridstatus.gs_logging import logger
 from gridstatus.lmp_config import lmp_config
 
@@ -2020,7 +2020,7 @@ class NYISO(ISOBase):
                 f"{filename}-{day:%Y%m%d}.csv"
             )
             logger.info(f"Requesting {url}")
-            response = requests.get(url)
+            response = get_in_date_range(url)
             if response.status_code == 404:
                 logger.info(f"{url} not found")
                 continue

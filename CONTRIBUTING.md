@@ -59,9 +59,9 @@ source .venv/bin/activate
 uv sync
 ```
 
-* Installing the dev dependencies enables a pre-commit hook that ensures linting has been run before committing
+* Install the pre-commit hooks, which lint and format the code on each commit, by running `uv run pre-commit install`
 
-The best way to ensure everything is installed correctly is by running the tests. They should all pass.
+The best way to ensure everything is installed correctly is by running `make test-base`. These tests need no credentials and should all pass.
 
 ## Environment Variables
 
@@ -74,6 +74,12 @@ The best way to ensure everything is installed correctly is by running the tests
 To ensure that your changes are correct and follow our style guide, we ask you to run the tests and linting before submitting a pull request. You can use the following commands to do so:
 
 ```
+# Run the tests that need no credentials
+make test-base
+
+# Run the tests for one source, such as CAISO
+make test-caiso
+
 # Run all tests
 make test
 
@@ -84,7 +90,7 @@ make lint
 make lint-fix
 ```
 
-We use `pytest` for testing, so you can also run the test directly with the `pytest` command.
+The source tests read live data from each source, and some sources need the credentials described above. We use `pytest` for testing, so you can also run the test directly with the `pytest` command.
 
 
 ## Adding Documentation and Examples
@@ -95,7 +101,7 @@ To add documentation and examples to the project, follow these steps:
 
 2. Add a link to the notebook in `docs/Examples/<folder>/index.md` to include it in the table of contents.
 
-3. Build the documentation to confirm that the notebook is visible. You can do this locally by running `make docs` from the root directory. Read the Docs will also build the documentation on every pull request, which you can view by clicking on the details of the Read The Doc GitHub action from the PR.
+3. Build the documentation to confirm that the notebook is visible. You can do this locally by running `make docs` from the root directory. GitHub Actions also builds the documentation on every pull request.
 
 We welcome contributions to the documentation and examples, and appreciate any efforts to improve them.
 
@@ -115,6 +121,6 @@ We may ask for additional changes or clarification before merging a pull request
 
 When you submit a PR, the following actions are automatically performed
 
-1. GitHub Actions runs the tests in all supported Python versions
+1. GitHub Actions runs the tests on Python 3.11 against each source's live data
 2. GitHub Actions ensures the code is properly linted
-3. Our documentation host, Read the Docs, will build a copy of the docs for your PR
+3. GitHub Actions builds the documentation and installs the built package

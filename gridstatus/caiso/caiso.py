@@ -31,7 +31,7 @@ from gridstatus.caiso.caiso_constants import (
     OASIS_DATASET_CONFIG,
     get_dataframe_config_for_renewables_report,
 )
-from gridstatus.decorators import support_date_range
+from gridstatus.decorators import get_in_date_range, support_date_range
 from gridstatus.gs_logging import logger
 from gridstatus.lmp_config import lmp_config
 
@@ -150,7 +150,7 @@ def _get_historical(
         latest = False
     logger.info(f"Fetching URL: {url}")
     # NOTE: Use requests instead of pd.read_csv(url); urllib fails SSL verify on CAISO's Sectigo R46 chain with macOS system CAs.
-    r = requests.get(url, timeout=120)
+    r = get_in_date_range(url, timeout=120)
     r.raise_for_status()
     df = pd.read_csv(io.StringIO(r.text))
 
@@ -1711,6 +1711,11 @@ class CAISO(ISOBase):
             },
         )
 
+        # OASIS leaves the GHG component out of the all-node file for older days, and
+        # returns it as 0 when the same day is requested for one node
+        if "GHG" not in df.columns:
+            df["GHG"] = 0.0
+
         df["Market"] = market.value
         df["Location Type"] = "Node"
 
@@ -2347,7 +2352,7 @@ class CAISO(ISOBase):
         url = f"{base_url}{date_str}.pdf"
         logger.info(f"Fetching URL: {url}")
 
-        r = requests.get(url)
+        r = get_in_date_range(url)
         if r.status_code == 404:
             raise ValueError(f"Could not find curtailment PDF for {date}")
 

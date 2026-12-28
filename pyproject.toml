@@ -6,8 +6,8 @@ description = "Access electricity grid data (load, fuel mix, prices, forecasts) 
 requires-python = ">=3.11,<3.15"
 authors = [
     { name = "Max Kanter", email = "kmax12@gmail.com" },
-    { name = "Will Koehrsen", email = "will@gridstatus.com"},
-    { name = "Ryan Kladar", email = "ryan@gridstatus.com"},
+    { name = "Will Koehrsen", email = "will@gridstatus.io"},
+    { name = "Ryan Kladar", email = "ryan@gridstatus.io"},
 ]
 
 keywords = [
@@ -38,11 +38,15 @@ classifiers = [
     "Intended Audience :: Science/Research",
     "Intended Audience :: Financial and Insurance Industry",
     "Topic :: Scientific/Engineering :: Information Analysis",
-    "License :: OSI Approved :: BSD License",
     "Operating System :: OS Independent",
     "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
 ]
-license = { file = "LICENSE" }
+license = "BSD-3-Clause"
+license-files = ["LICENSE"]
 dependencies = [
     "requests>=2.34.2,<3",
     "pandas ~=2.2",

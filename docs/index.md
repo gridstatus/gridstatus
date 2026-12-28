@@ -120,7 +120,7 @@ interconnection_queues
 :caption: Examples
 
 Examples/caiso/index.md
-Examples/eia/index.md
+Examples/EIA/index.md
 Examples/ercot/index.md
 Examples/ercot_api/index.md
 Examples/nyiso/index.md

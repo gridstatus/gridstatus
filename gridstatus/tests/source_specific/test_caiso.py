@@ -1435,6 +1435,21 @@ class TestCAISO(BaseTestISO):
         components = df["Energy"] + df["Congestion"] + df["Loss"] + df["GHG"]
         assert np.allclose(df["LMP"], components, atol=0.01)
 
+    def test_get_lmp_day_ahead_hourly_of_all_nodes_historical(self):
+        # OASIS leaves the GHG component out of the all-node file for older days
+        start = pd.Timestamp(HISTORICAL_START, tz=self.iso.default_timezone)
+        end = start + pd.Timedelta(hours=1)
+        with caiso_vcr.use_cassette(
+            f"test_get_lmp_day_ahead_hourly_all_nodes_{start.date()}.yaml",
+        ):
+            df = self.iso.get_lmp_day_ahead_hourly(start, end=end)
+
+        assert df.columns.tolist() == self.lmp_cols
+        assert df["Interval Start"].min() == start
+        assert df["Location"].nunique() > 8_000
+        components = df["Energy"] + df["Congestion"] + df["Loss"] + df["GHG"]
+        assert np.allclose(df["LMP"], components, atol=0.01)
+
     # all nodes having problems
     # also not working on oasis web portal
     # as of may 11, 2023
