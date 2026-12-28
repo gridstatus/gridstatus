@@ -32,9 +32,6 @@ jobs:
   test-iso:
     needs: [test-base]
     runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      id-token: write # Codecov accepts the workflow's OIDC token in place of an upload token
     strategy:
       fail-fast: false
       matrix:
@@ -71,7 +68,6 @@ jobs:
       - name: Upload coverage
         uses: codecov/codecov-action@v7
         with:
-          use_oidc: true
           files: ${{ github.workspace }}/coverage.xml
           flags: ${{ matrix.iso }}
           fail_ci_if_error: false
