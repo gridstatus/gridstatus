@@ -550,7 +550,10 @@ class EIA:
 
         return df
 
-    def get_daily_spots_and_futures(self, verbose=False):
+    def get_daily_spots_and_futures(
+        self: "EIA",
+        verbose: bool = False,
+    ) -> dict[str, pd.DataFrame]:
         """
         Retrieves daily spots and futures for select energy products.
 
@@ -577,8 +580,8 @@ class EIA:
             ],
         )
 
-        def contains_wholesale_petroleum(text):
-            return text and "Wholesale Spot Petroleum Prices" in text
+        def contains_wholesale_petroleum(text: str | None) -> bool:
+            return text is not None and "Wholesale Spot Petroleum Prices" in text
 
         if verbose:
             logger.info(f"Downloading {url}", verbose)
@@ -610,9 +613,7 @@ class EIA:
                         rowspan -= 1  # down index by one (crack spread)
                         s2 = s1.find_next_sibling("td", class_="s2").text
                         d1 = s1.find_next_sibling("td", class_="d1").text
-                        direction = float(
-                            s1.find_next_sibling("td", class_=directions).text,
-                        )
+                        direction = s1.find_next_sibling("td", class_=directions).text
                         df_petrol.loc[len(df_petrol)] = (
                             text,
                             s2,
@@ -643,15 +644,15 @@ class EIA:
                 except TypeError:
                     s2 = s1.find_next_sibling("td", class_="s2").text
                     d1 = s1.find_next_sibling("td", class_="d1").text
-                    direction = float(
-                        s1.find_next_sibling("td", class_=directions).text,
-                    )
+                    direction = s1.find_next_sibling("td", class_=directions).text
                     df_petrol.loc[len(df_petrol)] = (
                         text,
                         s2,
                         float(d1) if d1 != "NA" else np.nan,
                         float(direction) if direction != "NA" else np.nan,
                     )
+                    # A product without a rowspan still occupies one row.
+                    rowspan_sum += 1
 
             natural_gas_spots = soup.select_one(
                 "table[summary='Spot Natural Gas and Electric Power Prices']",
@@ -1261,7 +1262,7 @@ def _handle_rto_interchange(df):
     return df
 
 
-def _handle_fuel_type_data(df):
+def _handle_fuel_type_data(df: pd.DataFrame) -> pd.DataFrame:
     """electricity/rto/fuel-type-data"""
     df = _handle_time(df, frequency="1h")
 
@@ -1277,8 +1278,7 @@ def _handle_fuel_type_data(df):
     df["MW"] = df["MW"].astype(float)
 
     # The raw data will sometimes have case-sensitive duplicates
-    # (e.g. "Pumped Storage","Pumped storage"). We can handle that through the pivot
-    # table by summing the duplicates across case-insensitive names.
+    # (e.g. "Pumped Storage", "Pumped storage"). Sum them under the same name.
     df["type-name"] = df["type-name"].str.lower()
 
     # These columns are grouped together by EIA as confirmed by inspection of the EIA
@@ -1292,13 +1292,14 @@ def _handle_fuel_type_data(df):
         },
     )
 
-    # Pivot on fuel type
-    df = df.pivot_table(
-        index=["Interval Start", "Interval End", "Respondent", "Respondent Name"],
-        columns="type-name",
-        values="MW",
-        aggfunc="sum",
-    ).reset_index()
+    # An all-null group means EIA did not report generation for this fuel.
+    keys = ["Interval Start", "Interval End", "Respondent", "Respondent Name"]
+    df = (
+        df.groupby([*keys, "type-name"])["MW"]
+        .sum(min_count=1)
+        .unstack("type-name")
+        .reset_index()
+    )
 
     df.columns.name = None
 
