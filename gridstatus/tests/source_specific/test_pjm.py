@@ -2113,8 +2113,9 @@ class TestPJM(BaseTestISO):
                 days=1,
             )
 
-    def test_get_load_metered_hourly_historical_date_range(self):
-        date = self.local_today() - pd.Timedelta(days=5)
+    def test_get_load_metered_hourly_historical_date_range(self) -> None:
+        # PJM can take more than five days to publish metered load over holidays.
+        date = pd.Timestamp("2026-12-14")
         end_date = date + pd.Timedelta(days=2)
         with pjm_vcr.use_cassette(
             f"test_get_load_metered_hourly_historical_date_range_{date.strftime('%Y-%m-%d')}_{end_date.strftime('%Y-%m-%d')}.yaml",
