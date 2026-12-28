@@ -551,7 +551,7 @@ class EIA:
         return df
 
     def get_daily_spots_and_futures(
-        self,
+        self: "EIA",
         verbose: bool = False,
     ) -> dict[str, pd.DataFrame]:
         """
@@ -580,8 +580,8 @@ class EIA:
             ],
         )
 
-        def contains_wholesale_petroleum(text):
-            return text and "Wholesale Spot Petroleum Prices" in text
+        def contains_wholesale_petroleum(text: str | None) -> bool:
+            return text is not None and "Wholesale Spot Petroleum Prices" in text
 
         if verbose:
             logger.info(f"Downloading {url}", verbose)
@@ -651,6 +651,8 @@ class EIA:
                         float(d1) if d1 != "NA" else np.nan,
                         float(direction) if direction != "NA" else np.nan,
                     )
+                    # A product without a rowspan still occupies one row.
+                    rowspan_sum += 1
 
             natural_gas_spots = soup.select_one(
                 "table[summary='Spot Natural Gas and Electric Power Prices']",

@@ -262,25 +262,54 @@ def test_facets():
     assert df.columns.tolist() == EIA_FUEL_MIX_COLUMNS
 
 
-def test_daily_spots_preserves_missing_and_zero_percent_changes() -> None:
+@pytest.mark.parametrize("rowspan", ["", ' rowspan="2"'])
+def test_daily_spots_preserves_missing_and_zero_percent_changes(rowspan: str) -> None:
     with patch("gridstatus.eia.requests.get") as get:
-        get.return_value.__enter__.return_value.content = b"""
+        get.return_value.__enter__.return_value.content = f"""
             <b>Wholesale Spot Petroleum Prices, 12/25/26</b>
             <table summary="Spot Petroleum Prices">
-              <tr><td class="s1">Propane</td><td class="s2">Conway</td>
-                  <td class="d1">NA</td><td class="nc">NA</td></tr>
-              <tr><td class="s1" rowspan="2"><a>Crack Spread</a></td>
-                  <td class="s2">Gulf Coast</td>
+              <tr><td class="s1"{rowspan}><a>3:2:1 Crack Spread</a> ($/barrel)</td>
+                  <td class="s2">Gulf Coast (LLS)</td>
                   <td class="d1">12.50</td><td class="nc">NA</td></tr>
-              <tr><td class="s1">Gasoline</td><td class="s2">U.S. Average</td>
+              <tr><td class="s1">Propane</td><td class="s2">Mont Belvieu, TX</td>
+                  <td class="d1">NA</td><td class="nc">NA</td></tr>
+              <tr><td class="s1">Regular Gasoline</td><td class="s2">U.S. Average</td>
                   <td class="d1">3.35</td><td class="nc">0.0</td></tr>
+            </table>
+            <table summary="Spot Natural Gas and Electric Power Prices"></table>
+        """.encode()
+        petroleum = EIA(api_key="test").get_daily_spots_and_futures()["petroleum"]
+
+    np.testing.assert_equal(petroleum["price"].to_numpy(), [12.5, np.nan, 3.35])
+    np.testing.assert_equal(petroleum["percent_change"].to_numpy(), [np.nan, np.nan, 0])
+
+
+def test_daily_spots_keeps_crack_spread_separate_from_diesel() -> None:
+    with patch("gridstatus.eia.requests.get") as get:
+        get.return_value.__enter__.return_value.content = b"""
+            <b>Wholesale Spot Petroleum Prices, 12/22/26 Close</b>
+            <table summary="Spot Petroleum Prices">
+              <tr><td class="s1"><a>3:2:1 Crack Spread</a> ($/barrel)</td>
+                  <td class="s2">Gulf Coast (LLS)</td>
+                  <td class="d1">21.28</td><td class="dn">-2.4</td></tr>
+              <tr><td class="s1" rowspan="3">Low-Sulfur Diesel ($/gallon)</td>
+                  <td class="s2">NY Harbor</td>
+                  <td class="d1">3.39</td><td class="up">+1.6</td></tr>
+              <tr><td class="s2">Gulf Coast</td>
+                  <td class="d1">3.21</td><td class="up">+1.1</td></tr>
+              <tr><td class="s2">Los Angeles</td>
+                  <td class="d1">4.01</td><td class="up">+14.9</td></tr>
             </table>
             <table summary="Spot Natural Gas and Electric Power Prices"></table>
         """
         petroleum = EIA(api_key="test").get_daily_spots_and_futures()["petroleum"]
 
-    np.testing.assert_equal(petroleum["price"].to_numpy(), [np.nan, 12.5, 3.35])
-    np.testing.assert_equal(petroleum["percent_change"].to_numpy(), [np.nan, np.nan, 0])
+    assert petroleum.iloc[0]["product"] == "3:2:1 Crack Spread ($/barrel)"
+    assert petroleum.iloc[0]["price"] == 21.28
+    diesel = petroleum[petroleum["product"] == "Low-Sulfur Diesel ($/gallon)"]
+    assert diesel["area"].tolist() == ["NY Harbor", "Gulf Coast", "Los Angeles"]
+    assert diesel["price"].tolist() == [3.39, 3.21, 4.01]
+    assert diesel["percent_change"].tolist() == [1.6, 1.1, 14.9]
 
 
 @pytest.mark.integration

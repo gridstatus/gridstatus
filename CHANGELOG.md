@@ -61,6 +61,7 @@
 * `get_seven_day_resource_adequacy_outlook("today")` raises `NoDataFoundException` while CAISO still serves the previous day's file, instead of giving it today's `Publish Time`.
 
 #### EIA
+* Keep the crack spread separate from low-sulfur diesel prices in `get_daily_spots_and_futures` and include the Los Angeles diesel price.
 * Preserve missing hourly fuel values as NaN when EIA supplies only nulls for a fuel. Reported zeros remain zero.
 * `get_daily_spots_and_futures` returns NaN when EIA lists a petroleum price change as `NA`. Previously, one missing change could prevent the entire report from loading.
 * `get_dataset` returns `MW` as floats for `electricity/rto/interchange-data` and `electricity/rto/region-sub-ba-data`. The EIA API sends values as strings, and these two datasets passed them through, so `df["MW"].sum()` joined the strings (`'-433-96'`) instead of adding them.
