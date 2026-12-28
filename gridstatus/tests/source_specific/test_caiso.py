@@ -1501,11 +1501,9 @@ class TestCAISO(BaseTestISO):
             assert df["Location"].nunique() > 1900
             assert df["Interval Start"].dt.hour.nunique() == 2
 
-    @pytest.mark.parametrize(
-        "date",
-        [pd.Timestamp.now().date() - pd.Timedelta(days=1201)],
-    )
-    def test_get_lmp_too_far_in_past_raises_custom_exception(self, date):
+    def test_get_lmp_too_far_in_past_raises_custom_exception(self) -> None:
+        # Use a date before the 15-minute market, independent of OASIS retention.
+        date = "2000-01-01"
         with caiso_vcr.use_cassette(
             f"test_get_lmp_too_far_in_past_raises_custom_exception_{date}.yaml",
         ):
