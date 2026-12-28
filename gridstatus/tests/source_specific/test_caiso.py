@@ -1516,9 +1516,14 @@ class TestCAISO(BaseTestISO):
             assert df["Location"].nunique() > 1900
             assert df["Interval Start"].dt.hour.nunique() == 2
 
+    # OASIS serves the last 1,200 days, counted from today in Pacific time. Counted
+    # from the UTC date, day 1,201 is still served from 00:00 to 08:00 UTC.
     @pytest.mark.parametrize(
         "date",
-        [pd.Timestamp.now().date() - pd.Timedelta(days=1201)],
+        [
+            pd.Timestamp.now(tz=CAISO.default_timezone).date()
+            - pd.Timedelta(days=1201),
+        ],
     )
     def test_get_lmp_too_far_in_past_raises_custom_exception(self, date):
         with caiso_vcr.use_cassette(
