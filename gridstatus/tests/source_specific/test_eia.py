@@ -1,5 +1,6 @@
 import datetime
 import io
+from unittest.mock import patch
 
 import numpy as np
 import openpyxl
@@ -258,6 +259,27 @@ def test_facets():
     assert (df["Respondent Name"] == "PacifiCorp East").all()
 
     assert df.columns.tolist() == EIA_FUEL_MIX_COLUMNS
+
+
+def test_daily_spots_preserves_missing_and_zero_percent_changes() -> None:
+    with patch("gridstatus.eia.requests.get") as get:
+        get.return_value.__enter__.return_value.content = b"""
+            <b>Wholesale Spot Petroleum Prices, 12/25/26</b>
+            <table summary="Spot Petroleum Prices">
+              <tr><td class="s1">Propane</td><td class="s2">Conway</td>
+                  <td class="d1">NA</td><td class="nc">NA</td></tr>
+              <tr><td class="s1" rowspan="2"><a>Crack Spread</a></td>
+                  <td class="s2">Gulf Coast</td>
+                  <td class="d1">12.50</td><td class="nc">NA</td></tr>
+              <tr><td class="s1">Gasoline</td><td class="s2">U.S. Average</td>
+                  <td class="d1">3.35</td><td class="nc">0.0</td></tr>
+            </table>
+            <table summary="Spot Natural Gas and Electric Power Prices"></table>
+        """
+        petroleum = EIA(api_key="test").get_daily_spots_and_futures()["petroleum"]
+
+    np.testing.assert_equal(petroleum["price"].to_numpy(), [np.nan, 12.5, 3.35])
+    np.testing.assert_equal(petroleum["percent_change"].to_numpy(), [np.nan, np.nan, 0])
 
 
 @pytest.mark.integration

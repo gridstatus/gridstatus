@@ -550,7 +550,10 @@ class EIA:
 
         return df
 
-    def get_daily_spots_and_futures(self, verbose=False):
+    def get_daily_spots_and_futures(
+        self,
+        verbose: bool = False,
+    ) -> dict[str, pd.DataFrame]:
         """
         Retrieves daily spots and futures for select energy products.
 
@@ -610,9 +613,7 @@ class EIA:
                         rowspan -= 1  # down index by one (crack spread)
                         s2 = s1.find_next_sibling("td", class_="s2").text
                         d1 = s1.find_next_sibling("td", class_="d1").text
-                        direction = float(
-                            s1.find_next_sibling("td", class_=directions).text,
-                        )
+                        direction = s1.find_next_sibling("td", class_=directions).text
                         df_petrol.loc[len(df_petrol)] = (
                             text,
                             s2,
@@ -643,9 +644,7 @@ class EIA:
                 except TypeError:
                     s2 = s1.find_next_sibling("td", class_="s2").text
                     d1 = s1.find_next_sibling("td", class_="d1").text
-                    direction = float(
-                        s1.find_next_sibling("td", class_=directions).text,
-                    )
+                    direction = s1.find_next_sibling("td", class_=directions).text
                     df_petrol.loc[len(df_petrol)] = (
                         text,
                         s2,
