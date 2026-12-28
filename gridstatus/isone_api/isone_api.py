@@ -8,7 +8,11 @@ import pytz
 import requests
 
 from gridstatus import utils
-from gridstatus.base import NoDataFoundException
+from gridstatus.base import (
+    LATEST_NOT_SUPPORTED,
+    NoDataFoundException,
+    NotSupported,
+)
 from gridstatus.decorators import support_date_range
 from gridstatus.gs_logging import logger as log
 from gridstatus.isone_api.isone_api_constants import (
@@ -185,18 +189,15 @@ class ISONEAPI:
                 time.sleep(delay)
                 delay *= 2
             else:
-                if retries > self.max_retries:
-                    error_message = (
-                        f"Error: Rate-limited still after {self.max_retries} retries. "
-                        f"Failed to get data from {url} with params: {api_params}"
-                    )
-                else:
-                    error_message = (
-                        f"Error: Failed to get data from {url} with params:"
-                        f" {api_params}"
-                    )
+                # The URL's query and the response body are left out of the error
+                error_message = (
+                    f"Error: Failed to get data from {url.split('?')[0]}"
+                    f" (HTTP {response.status_code})"
+                )
+                if response.status_code == 429:
+                    error_message += f" after {self.max_retries} retries"
                 log.error(error_message)
-                response.raise_for_status()
+                raise requests.HTTPError(error_message, response=response)
 
         if parse_json:
             return response.json()
@@ -583,24 +584,24 @@ class ISONEAPI:
     @support_date_range("DAY_START")
     def get_fuel_mix(
         self,
-        date: str | pd.Timestamp = "latest",
+        date: str | pd.Timestamp,
         end: str | pd.Timestamp | None = None,
         verbose: bool = False,
     ) -> pd.DataFrame:
         """Return fuel mix data for the specified date range
 
         Args:
-            date (str | pd.Timestamp): The start date for the data request. Use "latest" for most recent data.
-            end (str | pd.Timestamp | None): The end date for the data request. Only used if date is not "latest".
+            date (str | pd.Timestamp): The start date for the data request.
+            end (str | pd.Timestamp | None): The end date for the data request.
             verbose (bool): Whether to print verbose logging information.
 
         Returns:
             pd.DataFrame: DataFrame containing fuel mix data with timestamps and generation by fuel type
         """
         if date == "latest":
-            url = f"{self.base_url}/genfuelmix/current"
-        else:
-            url = f"{self.base_url}/genfuelmix/day/{date.strftime('%Y%m%d')}"
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
+        url = f"{self.base_url}/genfuelmix/day/{date.strftime('%Y%m%d')}"
 
         response = self.make_api_call(url)
         df = pd.DataFrame(response["GenFuelMixes"]["GenFuelMix"])
@@ -623,15 +624,15 @@ class ISONEAPI:
     @support_date_range("DAY_START")
     def get_marginal_fuel_type(
         self,
-        date: str | pd.Timestamp = "latest",
+        date: str | pd.Timestamp,
         end: str | pd.Timestamp | None = None,
         verbose: bool = False,
     ) -> pd.DataFrame:
         """Return marginal-fuel flags per timestamp, one boolean column per fuel type.
 
         Args:
-            date (str | pd.Timestamp): The start date for the data request. Use "latest" for most recent data.
-            end (str | pd.Timestamp | None): The end date for the data request. Only used if date is not "latest".
+            date (str | pd.Timestamp): The start date for the data request.
+            end (str | pd.Timestamp | None): The end date for the data request.
             verbose (bool): Whether to print verbose logging information.
 
         Returns:
@@ -642,9 +643,9 @@ class ISONEAPI:
                 are False.
         """
         if date == "latest":
-            url = f"{self.base_url}/genfuelmix/current"
-        else:
-            url = f"{self.base_url}/genfuelmix/day/{date.strftime('%Y%m%d')}"
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
+        url = f"{self.base_url}/genfuelmix/day/{date.strftime('%Y%m%d')}"
 
         response = self.make_api_call(url)
         df = pd.DataFrame(response["GenFuelMixes"]["GenFuelMix"])
@@ -787,7 +788,7 @@ class ISONEAPI:
     @support_date_range("DAY_START")
     def get_realtime_hourly_demand(
         self,
-        date: str | pd.Timestamp = "latest",
+        date: str | pd.Timestamp,
         end: str | pd.Timestamp | None = None,
         locations: list[str] | None = None,
         verbose: bool = False,
@@ -796,72 +797,44 @@ class ISONEAPI:
         Get the real-time hourly demand data for specified locations and date range.
 
         Args:
-            date (str): The start date for the data request. Use "latest" for most recent data.
-            end_date (str | None): The end date for the data request. Only used if date is not "latest".
+            date (str): The start date for the data request.
+            end_date (str | None): The end date for the data request.
             locations (list[str], optional): List of specific location names to request data for.
                                              If None, data for all locations will be retrieved.
 
         Returns:
             pandas.DataFrame: A DataFrame containing the real-time hourly demand data for all requested locations.
         """
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         all_data = []
 
-        match (date, locations):
-            case ("latest", None):
-                url = f"{self.base_url}/realtimehourlydemand/current"
-                response = self.make_api_call(url)
-                df = pd.DataFrame(response["HourlyRtDemands"]["HourlyRtDemand"])
-                df["LocId"] = df["Location"].apply(lambda x: x["@LocId"])
-                df["Location"] = df["Location"].apply(lambda x: x["$"])
-                return self._handle_demand(df, interval_minutes=60)
+        if not locations:
+            locations = [
+                loc
+                for loc in ZONE_LOCATIONID_MAP
+                if loc not in EXCLUDE_FROM_REALTIME_HOURLY_DEMAND
+            ]
 
-            case ("latest", _):
-                for location in locations:
-                    location_id = ZONE_LOCATIONID_MAP.get(location)
-                    if not location_id:
-                        raise ValueError(
-                            f"{location}: Not a known ISO NE Hub or Zone for this data",
-                        )
-                    url = f"{self.base_url}/realtimehourlydemand/current/location/{location_id}"
-                    response = self.make_api_call(url)
-                    data = response["HourlyRtDemand"]
-                    if not data:
-                        raise NoDataFoundException(
-                            f"No data found for location: {location}",
-                        )
-                    data["Location"] = location
-                    data["LocId"] = location_id
-                    all_data.append(data)
+        for location in locations:
+            location_id = ZONE_LOCATIONID_MAP.get(location)
+            if not location_id or location in EXCLUDE_FROM_REALTIME_HOURLY_DEMAND:
+                raise ValueError(
+                    f"{location}: Not a known ISO NE Hub or Zone for this data",
+                )
 
-            case _:
-                if not locations:
-                    locations = [
-                        loc
-                        for loc in ZONE_LOCATIONID_MAP
-                        if loc not in EXCLUDE_FROM_REALTIME_HOURLY_DEMAND
-                    ]
-
-                for location in locations:
-                    location_id = ZONE_LOCATIONID_MAP.get(location)
-                    if (
-                        not location_id
-                        or location in EXCLUDE_FROM_REALTIME_HOURLY_DEMAND
-                    ):
-                        raise ValueError(
-                            f"{location}: Not a known ISO NE Hub or Zone for this data",
-                        )
-
-                    url = f"{self.base_url}/realtimehourlydemand/day/{date.strftime('%Y%m%d')}/location/{location_id}"
-                    response = self.make_api_call(url)
-                    data = response["HourlyRtDemands"]["HourlyRtDemand"]
-                    if not data:
-                        raise NoDataFoundException(
-                            f"No data found for location: {location}. In favor of not returning incomplete data based on the request, no data has been returned. Please try again.",
-                        )
-                    for item in data:
-                        item["Location"] = location
-                        item["LocId"] = location_id
-                    all_data.extend(data)
+            url = f"{self.base_url}/realtimehourlydemand/day/{date.strftime('%Y%m%d')}/location/{location_id}"
+            response = self.make_api_call(url)
+            data = response["HourlyRtDemands"]["HourlyRtDemand"]
+            if not data:
+                raise NoDataFoundException(
+                    f"No data found for location: {location}. In favor of not returning incomplete data based on the request, no data has been returned. Please try again.",
+                )
+            for item in data:
+                item["Location"] = location
+                item["LocId"] = location_id
+            all_data.extend(data)
 
         if not all_data:
             raise NoDataFoundException(
@@ -881,8 +854,8 @@ class ISONEAPI:
         """Return hourly load data for a given date or date range
 
         Args:
-            date (str | pd.Timestamp): The start date for the data request. Use "latest" for most recent data.
-            end (str | pd.Timestamp, optional): The end date for the data request. Only used if date is not "latest".
+            date (str | pd.Timestamp): The start date for the data request.
+            end (str | pd.Timestamp, optional): The end date for the data request.
             locations (list[str], optional): List of specific location names to request data for.
                                              If None, data for all locations will be retrieved.
             verbose (bool, optional): Whether to print verbose logging information.
@@ -893,13 +866,11 @@ class ISONEAPI:
         """
 
         if date == "latest":
-            url = f"{self.base_url}/hourlysysload/current"
-            response = self.make_api_call(url)
-            raw_data = [response["HourlySystemLoads"]["HourlySystemLoad"]]
-        else:
-            url = f"{self.base_url}/hourlysysload/day/{date.strftime('%Y%m%d')}"
-            response = self.make_api_call(url)
-            raw_data = response["HourlySystemLoads"]["HourlySystemLoad"]
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
+        url = f"{self.base_url}/hourlysysload/day/{date.strftime('%Y%m%d')}"
+        response = self.make_api_call(url)
+        raw_data = response["HourlySystemLoads"]["HourlySystemLoad"]
 
         df = pd.json_normalize(
             raw_data,
@@ -930,7 +901,7 @@ class ISONEAPI:
     @support_date_range("DAY_START")
     def get_dayahead_hourly_demand(
         self,
-        date: str | pd.Timestamp = "latest",
+        date: str | pd.Timestamp,
         end: str | pd.Timestamp | None = None,
         locations: list[str] | None = None,
         verbose: bool = False,
@@ -939,61 +910,36 @@ class ISONEAPI:
         Get the day-ahead hourly demand data for specified locations and date range.
 
         Args:
-            date (str): The start date for the data request. Use "latest" for most recent data.
-            end_date (str | None): The end date for the data request. Only used if date is not "latest".
+            date (str): The start date for the data request.
+            end_date (str | None): The end date for the data request.
             locations (list[str], optional): List of specific location names to request data for.
                                              If None, data for all locations will be retrieved.
 
         Returns:
             pandas.DataFrame: A DataFrame containing the day-ahead hourly demand data for all requested locations.
         """
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         all_data = []
 
-        match (date, locations):
-            case ("latest", None):
-                url = f"{self.base_url}/dayaheadhourlydemand/current"
-                response = self.make_api_call(url)
-                df = pd.DataFrame(response["HourlyDaDemands"]["HourlyDaDemand"])
-                df["LocId"] = df["Location"].apply(lambda x: x["@LocId"])
-                df["Location"] = df["Location"].apply(lambda x: x["$"])
-                return self._handle_demand(df, interval_minutes=60)
+        if not locations:
+            locations = list(ZONE_LOCATIONID_MAP.keys())
 
-            case ("latest", _):
-                for location in locations:
-                    location_id = ZONE_LOCATIONID_MAP.get(location)
-                    if not location_id:
-                        raise ValueError(
-                            f"{location}: Not a known ISO NE Hub or Zone for this data",
-                        )
-                    url = f"{self.base_url}/dayaheadhourlydemand/current/location/{location_id}"
-                    response = self.make_api_call(url)
-                    data = response["HourlyDaDemand"]
-                    if not data:
-                        raise NoDataFoundException(
-                            f"No data found for location: {location}. In favor of not returning incomplete data based on the request, no data has been returned. Please try again.",
-                        )
-                    data["Location"] = location
-                    data["LocId"] = location_id
-                    all_data.append(data)
+        for location in locations:
+            location_id = ZONE_LOCATIONID_MAP.get(location)
+            if not location_id:
+                raise ValueError(
+                    f"{location}: Not a known ISO NE Hub or Zone for this data",
+                )
 
-            case _:
-                if not locations:
-                    locations = list(ZONE_LOCATIONID_MAP.keys())
-
-                for location in locations:
-                    location_id = ZONE_LOCATIONID_MAP.get(location)
-                    if not location_id:
-                        raise ValueError(
-                            f"{location}: Not a known ISO NE Hub or Zone for this data",
-                        )
-
-                    url = f"{self.base_url}/dayaheadhourlydemand/day/{date.strftime('%Y%m%d')}/location/{location_id}"
-                    response = self.make_api_call(url)
-                    data = response["HourlyDaDemands"]["HourlyDaDemand"]
-                    for item in data:
-                        item["Location"] = location
-                        item["LocId"] = location_id
-                    all_data.extend(data)
+            url = f"{self.base_url}/dayaheadhourlydemand/day/{date.strftime('%Y%m%d')}/location/{location_id}"
+            response = self.make_api_call(url)
+            data = response["HourlyDaDemands"]["HourlyDaDemand"]
+            for item in data:
+                item["Location"] = location
+                item["LocId"] = location_id
+            all_data.extend(data)
 
         if not all_data:
             raise NoDataFoundException(
@@ -1063,7 +1009,7 @@ class ISONEAPI:
     @support_date_range("DAY_START")
     def get_load_forecast_hourly(
         self,
-        date: str | pd.Timestamp = "latest",
+        date: str | pd.Timestamp,
         end: str | pd.Timestamp | None = None,
         vintage: Literal["latest", "all"] = "all",
         verbose: bool = False,
@@ -1083,8 +1029,8 @@ class ISONEAPI:
         has done that work for you already.
 
         Args:
-            date (str): The start date for the data request. Use "latest" for most recent data.
-            end_date (str | None): The end date for the data request. Only used if date is not "latest".
+            date (str): The start date for the data request.
+            end_date (str | None): The end date for the data request.
             vintage (Literal["latest", "all"]): The vintage for the data request. Options are "latest" or "all", defaults to "all".
 
         Returns:
@@ -1092,12 +1038,9 @@ class ISONEAPI:
         """
 
         if date == "latest":
-            url = f"{self.base_url}/hourlyloadforecast/current"
-            response = self.make_api_call(url)
-            df = pd.DataFrame(response["HourlyLoadForecast"])
-            return self._handle_load_forecast(df, interval_minutes=60)
+            raise NotSupported(LATEST_NOT_SUPPORTED)
 
-        elif vintage == "all":
+        if vintage == "all":
             url = (
                 f"{self.base_url}/hourlyloadforecast/all/day/{date.strftime('%Y%m%d')}"
             )
@@ -1111,7 +1054,7 @@ class ISONEAPI:
     @support_date_range("DAY_START")
     def get_reliability_region_load_forecast(
         self,
-        date: str | pd.Timestamp = "latest",
+        date: str | pd.Timestamp,
         end: str | pd.Timestamp | None = None,
         vintage: Literal["latest", "all"] = "all",
         verbose: bool = False,
@@ -1120,8 +1063,8 @@ class ISONEAPI:
         Get the regional load forecast data for specified date range and vintages.
 
         Args:
-            date (str): The start date for the data request. Use "latest" for most recent data.
-            end (str | None): The end date for the data request. Only used if date is not "latest".
+            date (str): The start date for the data request.
+            end (str | None): The end date for the data request.
             vintages (Literal["latest", "all"]): The vintage for the data request. Options are "latest" or "all".
 
         Returns:
@@ -1129,8 +1072,9 @@ class ISONEAPI:
         """
 
         if date == "latest":
-            url = f"{self.base_url}/reliabilityregionloadforecast/current"
-        elif vintage == "all":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
+        if vintage == "all":
             url = f"{self.base_url}/reliabilityregionloadforecast/day/{date.strftime('%Y%m%d')}/all"
         else:
             url = f"{self.base_url}/reliabilityregionloadforecast/day/{date.strftime('%Y%m%d')}"
@@ -1225,7 +1169,7 @@ class ISONEAPI:
     @support_date_range("DAY_START")
     def get_interchange_hourly(
         self,
-        date: str | pd.Timestamp = "latest",
+        date: str | pd.Timestamp,
         end: str | pd.Timestamp | None = None,
         verbose: bool = False,
     ) -> pd.DataFrame:
@@ -1234,19 +1178,17 @@ class ISONEAPI:
         multiple locations.
 
         Args:
-            date (str): The start date for the data request. Use "latest" for most
-            recent data.
-            end_date (str | None): The end date for the data request. Only used if date
-            is not "latest".
+            date (str): The start date for the data request.
+            end_date (str | None): The end date for the data request.
 
         Returns:
             pandas.DataFrame: A DataFrame containing the interchange fifteen minute
             data for all requested locations.
         """
         if date == "latest":
-            url = f"{self.base_url}/actualinterchange/current"
-        else:
-            url = f"{self.base_url}/actualinterchange/day/{date.strftime('%Y%m%d')}"
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
+        url = f"{self.base_url}/actualinterchange/day/{date.strftime('%Y%m%d')}"
 
         log.info(f"Requesting interchange data for date: {date}")
 
@@ -1264,7 +1206,7 @@ class ISONEAPI:
     @support_date_range("DAY_START")
     def get_interchange_15_min(
         self,
-        date: str | pd.Timestamp = "latest",
+        date: str | pd.Timestamp,
         end: str | pd.Timestamp | None = None,
         verbose: bool = False,
     ) -> pd.DataFrame:
@@ -1272,19 +1214,17 @@ class ISONEAPI:
         Get the fifteen minute interchange data for specified date range.
 
         Args:
-            date (str): The start date for the data request. Use "latest" for most
-            recent data.
-            end_date (str | None): The end date for the data request. Only used if date
-            is not "latest".
+            date (str): The start date for the data request.
+            end_date (str | None): The end date for the data request.
 
         Returns:
             pandas.DataFrame: A DataFrame containing the interchange fifteen minute
             data for all requested locations.
         """
         if date == "latest":
-            url = f"{self.base_url}/fifteenminuteinterchange/current"
-        else:
-            url = f"{self.base_url}/fifteenminuteinterchange/day/{date.strftime('%Y%m%d')}"
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
+        url = f"{self.base_url}/fifteenminuteinterchange/day/{date.strftime('%Y%m%d')}"
 
         log.info(f"Requesting interchange data for date: {date}")
 
@@ -1328,7 +1268,7 @@ class ISONEAPI:
     @support_date_range("DAY_START")
     def get_external_flows_5_min(
         self,
-        date: str | pd.Timestamp = "latest",
+        date: str | pd.Timestamp,
         end: str | pd.Timestamp | None = None,
         verbose: bool = False,
     ) -> pd.DataFrame:
@@ -1336,21 +1276,17 @@ class ISONEAPI:
         Get the five minute external flow data for specified date range.
 
         Args:
-            date (str): The start date for the data request. Use "latest" for most
-            recent data.
-            end_date (str | None): The end date for the data request. Only used if date
-            is not "latest".
+            date (str): The start date for the data request.
+            end_date (str | None): The end date for the data request.
 
         Returns:
             pandas.DataFrame: A DataFrame containing the external flow five minute
             data for all requested locations.
         """
         if date == "latest":
-            url = f"{self.base_url}/fiveminuteexternalflow/current"
-        else:
-            url = (
-                f"{self.base_url}/fiveminuteexternalflow/day/{date.strftime('%Y%m%d')}"
-            )
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
+        url = f"{self.base_url}/fiveminuteexternalflow/day/{date.strftime('%Y%m%d')}"
 
         log.info(f"Requesting external flow data for date: {date}")
 
@@ -1558,7 +1494,7 @@ class ISONEAPI:
     @support_date_range("DAY_START")
     def get_total_demand(
         self,
-        date: str | pd.Timestamp | Literal["latest"],
+        date: str | pd.Timestamp,
         end: str | pd.Timestamp | None = None,
         verbose: bool = False,
     ) -> pd.DataFrame:
@@ -1570,22 +1506,22 @@ class ISONEAPI:
         ISO-NE /fiveminutesystemload web service endpoint.
 
         Args:
-            date (pd.Timestamp | Literal["latest"]): The start date for the
-                data request. Use "latest" for most recent data.
-            end (pd.Timestamp | None): The end date for the data request. Only
-                used if date is not "latest".
+            date (pd.Timestamp): The start date for the data request.
+            end (pd.Timestamp | None): The end date for the data request.
             verbose (bool): Whether to print verbose logging information.
 
         Returns:
             pd.DataFrame: A DataFrame containing five-minute total demand data.
         """
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         url = self._build_url("fiveminutesystemload", date)
         response = self.make_api_call(url, verbose=verbose)
 
-        # /current returns {"FiveMinSystemLoad": [...]}; /day nests it under
-        # "FiveMinSystemLoads". Collapse both shapes to the inner container.
-        container = response.get("FiveMinSystemLoads", response)
-        records = self._prepare_records(container.get("FiveMinSystemLoad"))
+        records = self._prepare_records(
+            self._safe_get(response, "FiveMinSystemLoads", "FiveMinSystemLoad"),
+        )
 
         if not records:
             raise NoDataFoundException(
@@ -1626,8 +1562,8 @@ class ISONEAPI:
         Get the real-time 5 minute LMP preliminary data for specified date range.
 
         Args:
-            date (str | pd.Timestamp | tuple[pd.Timestamp, pd.Timestamp]): The start date for the data request. Use "latest" for most recent data.
-            end (str | pd.Timestamp | None): The end date for the data request. Only used if date is not "latest".
+            date (str | pd.Timestamp | tuple[pd.Timestamp, pd.Timestamp]): The start date for the data request.
+            end (str | pd.Timestamp | None): The end date for the data request.
             verbose (bool): Whether to print verbose logging information.
 
         Returns:
@@ -1635,8 +1571,7 @@ class ISONEAPI:
         """
 
         if date == "latest":
-            url = f"{self.base_url}/fiveminutelmp/prelim/current/all"
-            return self._handle_lmp_real_time(url, verbose, interval_minutes=5)
+            raise NotSupported(LATEST_NOT_SUPPORTED)
 
         return self._get_lmp_real_time_5_min_hour("prelim", date, verbose)
 
@@ -1651,8 +1586,8 @@ class ISONEAPI:
         Get the real-time 5 minute LMP final data for specified date range.
 
         Args:
-            date (str | pd.Timestamp | tuple[pd.Timestamp, pd.Timestamp]): The start date for the data request. Use "latest" for most recent data.
-            end (str | pd.Timestamp | None): The end date for the data request. Only used if date is not "latest".
+            date (str | pd.Timestamp | tuple[pd.Timestamp, pd.Timestamp]): The start date for the data request.
+            end (str | pd.Timestamp | None): The end date for the data request.
             verbose (bool): Whether to print verbose logging information.
 
         Returns:
@@ -1660,19 +1595,7 @@ class ISONEAPI:
         """
 
         if date == "latest":
-            # NB: We don't quite know when this is published each day,
-            # and don't have a /current/all option for final data, so grab the full day on "latest"
-            try:
-                return self.get_lmp_real_time_5_min_final("today")
-            except Exception:
-                try:
-                    return self.get_lmp_real_time_5_min_final(
-                        pd.Timestamp.now(self.default_timezone) - pd.DateOffset(days=1),
-                    )
-                except Exception:
-                    return self.get_lmp_real_time_5_min_final(
-                        pd.Timestamp.now(self.default_timezone) - pd.DateOffset(days=2),
-                    )
+            raise NotSupported(LATEST_NOT_SUPPORTED)
 
         return self._get_lmp_real_time_5_min_hour("final", date, verbose)
 
@@ -1710,7 +1633,7 @@ class ISONEAPI:
     @support_date_range("DAY_START")
     def get_lmp_real_time_hourly_prelim(
         self,
-        date: str | pd.Timestamp = "latest",
+        date: str | pd.Timestamp,
         end: str | pd.Timestamp | None = None,
         verbose: bool = False,
     ) -> pd.DataFrame:
@@ -1718,25 +1641,22 @@ class ISONEAPI:
         Get the real-time hourly LMP data for specified date range.
 
         Args:
-            date (str | pd.Timestamp): The start date for the data request. Use "latest" for most
-            recent data.
-            end_date (str | pd.Timestamp | None): The end date for the data request. Only used if date
-            is not "latest".
+            date (str | pd.Timestamp): The start date for the data request.
+            end_date (str | pd.Timestamp | None): The end date for the data request.
 
         Returns:
             pandas.DataFrame: A DataFrame containing the real-time hourly LMP data.
         """
         if date == "latest":
-            return self.get_lmp_real_time_hourly_prelim("today", verbose)
-        else:
-            url = f"{self.base_url}/hourlylmp/rt/prelim/day/{date.strftime('%Y%m%d')}"
+            raise NotSupported(LATEST_NOT_SUPPORTED)
 
+        url = f"{self.base_url}/hourlylmp/rt/prelim/day/{date.strftime('%Y%m%d')}"
         return self._handle_lmp_real_time(url, verbose)
 
     @support_date_range("DAY_START")
     def get_lmp_real_time_hourly_final(
         self,
-        date: str | pd.Timestamp = "latest",
+        date: str | pd.Timestamp,
         end: str | pd.Timestamp | None = None,
         verbose: bool = False,
     ) -> pd.DataFrame:
@@ -1744,16 +1664,14 @@ class ISONEAPI:
         Get the real-time hourly LMP data for specified date range.
 
         Args:
-            date (str | pd.Timestamp): The start date for the data request. Use "latest" for most
-            recent data.
-            end_date (str | pd.Timestamp | None): The end date for the data request. Only used if date
-            is not "latest".
+            date (str | pd.Timestamp): The start date for the data request.
+            end_date (str | pd.Timestamp | None): The end date for the data request.
 
         Returns:
             pandas.DataFrame: A DataFrame containing the real-time hourly LMP data.
         """
         if date == "latest":
-            return self.get_lmp_real_time_hourly_prelim("today", verbose)
+            raise NotSupported(LATEST_NOT_SUPPORTED)
 
         url = f"{self.base_url}/hourlylmp/rt/final/day/{date.strftime('%Y%m%d')}"
         return self._handle_lmp_real_time(url, verbose)
@@ -1767,9 +1685,14 @@ class ISONEAPI:
         response = self.make_api_call(url)
 
         if interval_minutes == 60:
-            df = pd.DataFrame(response["HourlyLmps"]["HourlyLmp"])
+            records = self._safe_get(response, "HourlyLmps", "HourlyLmp")
         else:
-            df = pd.DataFrame(response["FiveMinLmps"]["FiveMinLmp"])
+            records = self._safe_get(response, "FiveMinLmps", "FiveMinLmp")
+
+        if not records:
+            raise NoDataFoundException(f"No LMP data found at {url}")
+
+        df = pd.DataFrame(records)
 
         df["Interval Start"] = pd.to_datetime(df["BeginDate"], utc=True).dt.tz_convert(
             self.default_timezone,
@@ -1805,7 +1728,7 @@ class ISONEAPI:
     @support_date_range("DAY_START")
     def get_capacity_forecast_7_day(
         self,
-        date: str | pd.Timestamp = "latest",
+        date: str | pd.Timestamp,
         end: str | pd.Timestamp | None = None,
         verbose: bool = False,
     ) -> pd.DataFrame:
@@ -1813,9 +1736,9 @@ class ISONEAPI:
         Get the capacity forecast for the next 7 days.
         """
         if date == "latest":
-            url = f"{self.base_url}/sevendayforecast/current"
-        else:
-            url = f"{self.base_url}/sevendayforecast/day/{date.strftime('%Y%m%d')}/all"
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
+        url = f"{self.base_url}/sevendayforecast/day/{date.strftime('%Y%m%d')}/all"
 
         return self._handle_capacity_forecast(url, verbose)
 
@@ -1901,7 +1824,7 @@ class ISONEAPI:
     @support_date_range("DAY_START")
     def get_regulation_clearing_prices_real_time_5_min(
         self,
-        date: str | pd.Timestamp | Literal["latest"],
+        date: str | pd.Timestamp,
         end: pd.Timestamp | None = None,
         verbose: bool = False,
     ) -> pd.DataFrame:
@@ -1909,13 +1832,16 @@ class ISONEAPI:
         Get five-minute clearing prices for both regulation capacity and service in real-time.
 
         Args:
-            date (pd.Timestamp | Literal["latest"]): The start date for the data request. Use "latest" for most recent data.
-            end (pd.Timestamp | None): The end date for the data request. Only used if date is not "latest".
+            date (pd.Timestamp): The start date for the data request.
+            end (pd.Timestamp | None): The end date for the data request.
             verbose (bool): Whether to print verbose logging information.
 
         Returns:
             pd.DataFrame: A DataFrame containing five-minute regulation clearing prices.
         """
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         url = self._build_url("fiveminutercp", date)
         response = self.make_api_call(url, verbose=verbose)
         df = pd.DataFrame(self._safe_get(response, "FiveMinRcps", "FiveMinRcp"))
@@ -1964,7 +1890,7 @@ class ISONEAPI:
     @support_date_range("DAY_START")
     def get_reserve_requirements_prices_forecast_day_ahead(
         self,
-        date: str | pd.Timestamp | Literal["latest"],
+        date: str | pd.Timestamp,
         end: pd.Timestamp | None = None,
         verbose: bool = False,
     ) -> pd.DataFrame:
@@ -1972,13 +1898,16 @@ class ISONEAPI:
         Get day-ahead reserve prices, requirements, and forecast for reserve zone 7000 (system-wide).
 
         Args:
-            date (pd.Timestamp | Literal["latest"]): The start date for the data request. Use "latest" for most recent data.
-            end (pd.Timestamp | None): The end date for the data request. Only used if date is not "latest".
+            date (pd.Timestamp): The start date for the data request.
+            end (pd.Timestamp | None): The end date for the data request.
             verbose (bool): Whether to print verbose logging information.
 
         Returns:
             pd.DataFrame: A DataFrame containing day-ahead reserve requirements, prices, and forecast.
         """
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         url = self._build_url("daasreservedata", date)
         response = self.make_api_call(url, verbose=verbose)
 
@@ -2060,7 +1989,7 @@ class ISONEAPI:
     @support_date_range("DAY_START")
     def get_reserve_zone_prices_designations_real_time_5_min(
         self,
-        date: str | pd.Timestamp | Literal["latest"],
+        date: str | pd.Timestamp,
         end: pd.Timestamp | None = None,
         verbose: bool = False,
     ) -> pd.DataFrame:
@@ -2068,13 +1997,16 @@ class ISONEAPI:
         Get five-minute real-time reserve prices, requirements, and designations by zone.
 
         Args:
-            date (pd.Timestamp | Literal["latest"]): The start date for the data request. Use "latest" for most recent data.
-            end (pd.Timestamp | None): The end date for the data request. Only used if date is not "latest".
+            date (pd.Timestamp): The start date for the data request.
+            end (pd.Timestamp | None): The end date for the data request.
             verbose (bool): Whether to print verbose logging information.
 
         Returns:
             pd.DataFrame: A DataFrame containing five-minute reserve zone prices and designations.
         """
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         url = self._build_url("fiveminutereserveprice", date)
         response = self.make_api_call(url, verbose=verbose)
 
@@ -2110,7 +2042,7 @@ class ISONEAPI:
     @support_date_range("DAY_START")
     def get_reserve_zone_prices_designations_real_time_hourly_prelim(
         self,
-        date: str | pd.Timestamp | Literal["latest"],
+        date: str | pd.Timestamp,
         end: pd.Timestamp | None = None,
         verbose: bool = False,
     ) -> pd.DataFrame:
@@ -2118,13 +2050,16 @@ class ISONEAPI:
         Get preliminary hourly reserve prices, requirements, and designations by zone.
 
         Args:
-            date (pd.Timestamp | Literal["latest"]): The start date for the data request. Use "latest" for most recent data.
-            end (pd.Timestamp | None): The end date for the data request. Only used if date is not "latest".
+            date (pd.Timestamp): The start date for the data request.
+            end (pd.Timestamp | None): The end date for the data request.
             verbose (bool): Whether to print verbose logging information.
 
         Returns:
             pd.DataFrame: A DataFrame containing preliminary hourly reserve zone prices and designations.
         """
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         url = self._build_url("hourlyprelimreserveprice", date)
         response = self.make_api_call(url, verbose=verbose)
 
@@ -2158,7 +2093,7 @@ class ISONEAPI:
     @support_date_range("DAY_START")
     def get_reserve_zone_prices_designations_real_time_hourly_final(
         self,
-        date: str | pd.Timestamp | Literal["latest"],
+        date: str | pd.Timestamp,
         end: pd.Timestamp | None = None,
         verbose: bool = False,
     ) -> pd.DataFrame:
@@ -2166,13 +2101,16 @@ class ISONEAPI:
         Get final hourly reserve prices, requirements, and designations by zone.
 
         Args:
-            date (pd.Timestamp | Literal["latest"]): The start date for the data request. Use "latest" for most recent data.
-            end (pd.Timestamp | None): The end date for the data request. Only used if date is not "latest".
+            date (pd.Timestamp): The start date for the data request.
+            end (pd.Timestamp | None): The end date for the data request.
             verbose (bool): Whether to print verbose logging information.
 
         Returns:
             pd.DataFrame: A DataFrame containing final hourly reserve zone prices and designations.
         """
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         url = self._build_url("hourlyfinalreserveprice", date)
         response = self.make_api_call(url, verbose=verbose)
 
@@ -2206,7 +2144,7 @@ class ISONEAPI:
     @support_date_range("DAY_START")
     def get_ancillary_services_strike_prices_day_ahead(
         self,
-        date: str | pd.Timestamp | Literal["latest"],
+        date: str | pd.Timestamp,
         end: pd.Timestamp | None = None,
         verbose: bool = False,
     ) -> pd.DataFrame:
@@ -2214,13 +2152,16 @@ class ISONEAPI:
         Get day-ahead strike prices and close-out components for ISO-NE.
 
         Args:
-            date (pd.Timestamp | Literal["latest"]): The start date for the data request. Use "latest" for most recent data.
-            end (pd.Timestamp | None): The end date for the data request. Only used if date is not "latest".
+            date (pd.Timestamp): The start date for the data request.
+            end (pd.Timestamp | None): The end date for the data request.
             verbose (bool): Whether to print verbose logging information.
 
         Returns:
             pd.DataFrame: A DataFrame containing day-ahead strike prices and related data.
         """
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         url = self._build_url("daasstrikeprices", date)
         response = self.make_api_call(url, verbose=verbose)
 
@@ -2287,6 +2228,10 @@ class ISONEAPI:
             "Strike Price",
         ]
 
+        # ISO-NE leaves the override out of hours that have none
+        if "Expected Closeout Charge Override" not in df:
+            df["Expected Closeout Charge Override"] = float("nan")
+
         for col in numeric_columns:
             df[col] = pd.to_numeric(df[col], errors="coerce")
 
@@ -2314,6 +2259,9 @@ class ISONEAPI:
         end: str | pd.Timestamp | tuple[pd.Timestamp, pd.Timestamp] | None = None,
         verbose: bool = False,
     ) -> pd.DataFrame:
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         url = self._build_url("dayaheadconstraints", date)
         response = self.make_api_call(url, verbose=verbose)
         records = self._prepare_records(
@@ -2360,6 +2308,9 @@ class ISONEAPI:
         end: str | pd.Timestamp | tuple[pd.Timestamp, pd.Timestamp] | None = None,
         verbose: bool = False,
     ) -> pd.DataFrame:
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         return self._get_constraints_fifteen_min(
             date,
             constraint_type="final",
@@ -2405,6 +2356,9 @@ class ISONEAPI:
         end: str | pd.Timestamp | tuple[pd.Timestamp, pd.Timestamp] | None = None,
         verbose: bool = False,
     ) -> pd.DataFrame:
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         return self._get_constraints_five_min(
             date,
             constraint_type="prelim",
@@ -2418,6 +2372,9 @@ class ISONEAPI:
         end: str | pd.Timestamp | tuple[pd.Timestamp, pd.Timestamp] | None = None,
         verbose: bool = False,
     ) -> pd.DataFrame:
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         return self._get_constraints_five_min(
             date,
             constraint_type="final",
@@ -2501,7 +2458,7 @@ class ISONEAPI:
     @support_date_range(frequency="MONTH_START")
     def get_fcm_reconfiguration_monthly(
         self,
-        date: str | pd.Timestamp = "latest",
+        date: str | pd.Timestamp,
         end: str | pd.Timestamp | None = None,
         verbose: bool = False,
     ) -> pd.DataFrame:
@@ -2509,21 +2466,19 @@ class ISONEAPI:
         Get FCM Monthly Reconfiguration Auction data.
 
         Args:
-            date (str | pd.Timestamp): The start date for the data request. Use "latest" for most recent data.
-            end (str | pd.Timestamp | None): The end date for the data request. Only used if date is not "latest".
+            date (str | pd.Timestamp): The start date for the data request.
+            end (str | pd.Timestamp | None): The end date for the data request.
             verbose (bool): Whether to print verbose logging information.
 
         Returns:
             pd.DataFrame: A DataFrame containing monthly reconfiguration auction data.
         """
         if date == "latest":
-            endpoint = f"{self.base_url}/fcmmra/current"
-        else:
-            start = date[0] if isinstance(date, tuple) else pd.Timestamp(date)
-            cp_label = self._get_fcm_commitment_period_label(start)
-            endpoint = (
-                f"{self.base_url}/fcmmra/cp/{cp_label}/month/{date.strftime('%Y%m')}"
-            )
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
+        start = date[0] if isinstance(date, tuple) else pd.Timestamp(date)
+        cp_label = self._get_fcm_commitment_period_label(start)
+        endpoint = f"{self.base_url}/fcmmra/cp/{cp_label}/month/{date.strftime('%Y%m')}"
 
         response = self.make_api_call(endpoint, verbose=verbose)
         auctions = self._prepare_records(
@@ -2552,7 +2507,7 @@ class ISONEAPI:
     @support_date_range(frequency="YEAR_START")
     def get_fcm_reconfiguration_annual(
         self,
-        date: str | pd.Timestamp = "latest",
+        date: str | pd.Timestamp,
         end: str | pd.Timestamp | None = None,
         verbose: bool = False,
     ) -> pd.DataFrame:
@@ -2563,8 +2518,8 @@ class ISONEAPI:
         /fcmara/cp/{cp}/ara/{ARA} where {ARA} can be ARA1, ARA2, or ARA3.
 
         Args:
-            date (str | pd.Timestamp): The start date for the data request. Use "latest" for most recent data.
-            end (str | pd.Timestamp | None): The end date for the data request. Only used if date is not "latest".
+            date (str | pd.Timestamp): The start date for the data request.
+            end (str | pd.Timestamp | None): The end date for the data request.
             verbose (bool): Whether to print verbose logging information.
 
         Returns:
@@ -2574,92 +2529,23 @@ class ISONEAPI:
                           (e.g., ARA3 may not exist yet for recent periods).
         """
         if date == "latest":
-            endpoint = f"{self.base_url}/fcmara/current"
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
+        start = date[0] if isinstance(date, tuple) else pd.Timestamp(date)
+        target_cp = self._get_fcm_commitment_period_label(start)
+
+        annotated_auctions: list[tuple[dict, pd.Timestamp, pd.Timestamp]] = []
+
+        cp_start_year = int(target_cp.split("-")[0])
+        use_historical_endpoint = cp_start_year <= 2020
+
+        if use_historical_endpoint:
+            endpoint = f"{self.base_url}/fcmara/cp/{target_cp}"
             response = self.make_api_call(endpoint, verbose=verbose)
             auctions = self._prepare_records(
                 self._safe_get(response, "FCMRAResults", "FCMRAResult"),
             )
-            target_cp = None
-            if auctions:
-                auction = auctions[0].get("Auction", auctions[0])
-                period = auction.get("CommitmentPeriod", {})
-                if isinstance(period, dict) and period.get("Description"):
-                    target_cp = period["Description"]
-        else:
-            start = date[0] if isinstance(date, tuple) else pd.Timestamp(date)
-            target_cp = self._get_fcm_commitment_period_label(start)
 
-        annotated_auctions: list[tuple[dict, pd.Timestamp, pd.Timestamp]] = []
-
-        if target_cp:
-            cp_start_year = int(target_cp.split("-")[0])
-            use_historical_endpoint = cp_start_year <= 2020
-
-            if use_historical_endpoint:
-                endpoint = f"{self.base_url}/fcmara/cp/{target_cp}"
-                response = self.make_api_call(endpoint, verbose=verbose)
-                auctions = self._prepare_records(
-                    self._safe_get(response, "FCMRAResults", "FCMRAResult"),
-                )
-
-                for wrapper in auctions:
-                    auction = wrapper.get("Auction", wrapper)
-                    period = auction.get("CommitmentPeriod", {})
-                    begin = period.get("BeginDate")
-                    end_date = period.get("EndDate")
-
-                    if begin and end_date:
-                        interval_start = pd.Timestamp(begin)
-                        interval_end = pd.Timestamp(end_date)
-                    else:
-                        description = auction.get("Description")
-                        interval_start = (
-                            pd.Timestamp(description)
-                            if description
-                            else pd.Timestamp(auction.get("ApprovalDate"))
-                        )
-                        interval_end = interval_start + pd.DateOffset(years=1)
-
-                    annotated_auctions.append(
-                        (auction, interval_start, interval_end),
-                    )
-            else:
-                for ara_type in ["ARA1", "ARA2", "ARA3"]:
-                    endpoint = f"{self.base_url}/fcmara/cp/{target_cp}/ara/{ara_type}"
-
-                    try:
-                        response = self.make_api_call(endpoint, verbose=verbose)
-                        auctions = self._prepare_records(
-                            self._safe_get(response, "FCMRAResults", "FCMRAResult"),
-                        )
-
-                        for wrapper in auctions:
-                            auction = wrapper.get("Auction", wrapper)
-                            period = auction.get("CommitmentPeriod", {})
-                            begin = period.get("BeginDate")
-                            end_date = period.get("EndDate")
-
-                            if begin and end_date:
-                                interval_start = pd.Timestamp(begin)
-                                interval_end = pd.Timestamp(end_date)
-                            else:
-                                description = auction.get("Description")
-                                interval_start = (
-                                    pd.Timestamp(description)
-                                    if description
-                                    else pd.Timestamp(auction.get("ApprovalDate"))
-                                )
-                                interval_end = interval_start + pd.DateOffset(years=1)
-
-                            annotated_auctions.append(
-                                (auction, interval_start, interval_end),
-                            )
-                    except Exception as e:
-                        log.debug(
-                            f"Could not fetch {ara_type} for CP {target_cp}: {e}",
-                        )
-
-        else:
             for wrapper in auctions:
                 auction = wrapper.get("Auction", wrapper)
                 period = auction.get("CommitmentPeriod", {})
@@ -2678,7 +2564,44 @@ class ISONEAPI:
                     )
                     interval_end = interval_start + pd.DateOffset(years=1)
 
-                annotated_auctions.append((auction, interval_start, interval_end))
+                annotated_auctions.append(
+                    (auction, interval_start, interval_end),
+                )
+        else:
+            for ara_type in ["ARA1", "ARA2", "ARA3"]:
+                endpoint = f"{self.base_url}/fcmara/cp/{target_cp}/ara/{ara_type}"
+
+                try:
+                    response = self.make_api_call(endpoint, verbose=verbose)
+                    auctions = self._prepare_records(
+                        self._safe_get(response, "FCMRAResults", "FCMRAResult"),
+                    )
+
+                    for wrapper in auctions:
+                        auction = wrapper.get("Auction", wrapper)
+                        period = auction.get("CommitmentPeriod", {})
+                        begin = period.get("BeginDate")
+                        end_date = period.get("EndDate")
+
+                        if begin and end_date:
+                            interval_start = pd.Timestamp(begin)
+                            interval_end = pd.Timestamp(end_date)
+                        else:
+                            description = auction.get("Description")
+                            interval_start = (
+                                pd.Timestamp(description)
+                                if description
+                                else pd.Timestamp(auction.get("ApprovalDate"))
+                            )
+                            interval_end = interval_start + pd.DateOffset(years=1)
+
+                        annotated_auctions.append(
+                            (auction, interval_start, interval_end),
+                        )
+                except Exception as e:
+                    log.debug(
+                        f"Could not fetch {ara_type} for CP {target_cp}: {e}",
+                    )
 
         return self._parse_fcm_reconfiguration_dataframe(
             annotated_auctions,
