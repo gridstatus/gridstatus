@@ -53,6 +53,8 @@ DATA_MINER_MIN_LIVE_ROW_COUNT = 49000
 # Date filter fields that Data Miner only offers in EPT. Every other filter
 # field has a UTC counterpart.
 DATA_MINER_EPT_ONLY_FILTER_FIELDS = {"forecast_execution_date", "generated_at"}
+# Width of the short name and of the voltage in a full pnode name.
+PNODE_NAME_FIELD_WIDTH = 8
 # A full pnode name with equipment: the short name padded to 8 characters,
 # the voltage padded to 8, then the equipment, as in "SUSQUEHA230 KV  L2".
 FULL_PNODE_NAME_WITH_EQUIPMENT = re.compile(
@@ -762,7 +764,10 @@ class PJM(ISOBase):
           ``pnode_name``, plus ``voltage`` and ``equipment``. The full name is
           the short name and the voltage, each padded to 8 characters, then
           the equipment. A node without equipment (hubs, zones, aggregates,
-          interfaces and EHV buses) is named by its short name alone.
+          interfaces and EHV buses) is named by its short name alone. So is
+          a node whose ``pnode_name`` is longer than 8 characters: on some
+          older days the feed repeats the end of such a name in
+          ``equipment``, as in "WILLIAMSPORT - AP" with equipment "P".
         * The unverified real-time and IT SCED feeds send the full name. The
           short name is the full name's first 8 characters when the name has
           a voltage and equipment, and the whole name otherwise.
@@ -774,11 +779,15 @@ class PJM(ISOBase):
         if "equipment" in data.columns and "voltage" in data.columns:
             equipment = data["equipment"].astype("string").fillna("")
             voltage = data["voltage"].astype("string").fillna("")
-            with_equipment = equipment != ""
+            with_equipment = (equipment != "") & (
+                names.str.len() <= PNODE_NAME_FIELD_WIDTH
+            )
             data["pnode_short_name"] = names
             data["pnode_name"] = names.where(
                 ~with_equipment,
-                names.str.ljust(8) + voltage.str.ljust(8) + equipment,
+                names.str.ljust(PNODE_NAME_FIELD_WIDTH)
+                + voltage.str.ljust(PNODE_NAME_FIELD_WIDTH)
+                + equipment,
             )
         else:
             parts = names.str.extract(FULL_PNODE_NAME_WITH_EQUIPMENT)

@@ -287,13 +287,29 @@ class TestPJM(BaseTestISO):
     ):
         """The day-ahead and verified feeds send the short name, voltage and
         equipment. Nodes without equipment, such as hubs and EHV buses, are
-        named by the short name alone, as PJM's directory names them."""
+        named by the short name alone, as PJM's directory names them. So are
+        nodes with longer names, whose last characters some older days repeat
+        in the equipment."""
         feed = pd.DataFrame(
             {
-                "pnode_id": [2156122635, 51288, 52443, 2156122415],
-                "pnode_name": ["SUSQUEHA", "WESTERN HUB", "ALBURTIS", "CENTERBU"],
-                "voltage": ["230 KV", None, "500 KV", "34.5 KV"],
-                "equipment": ["L2", None, None, "HARV1BSP"],
+                "pnode_id": [
+                    2156122635,
+                    51288,
+                    52443,
+                    2156122415,
+                    22515686,
+                    34509209,
+                ],
+                "pnode_name": [
+                    "SUSQUEHA",
+                    "WESTERN HUB",
+                    "ALBURTIS",
+                    "CENTERBU",
+                    "WILLIAMSPORT - AP",
+                    "NORTH PROCTORVILLE",
+                ],
+                "voltage": ["230 KV", None, "500 KV", "34.5 KV", None, "765 KV"],
+                "equipment": ["L2", None, None, "HARV1BSP", "P", "LE"],
             },
         )
 
@@ -304,12 +320,16 @@ class TestPJM(BaseTestISO):
             "WESTERN HUB",
             "ALBURTIS",
             "CENTERBU34.5 KV HARV1BSP",
+            "WILLIAMSPORT - AP",
+            "NORTH PROCTORVILLE",
         ]
         assert named["pnode_short_name"].tolist() == [
             "SUSQUEHA",
             "WESTERN HUB",
             "ALBURTIS",
             "CENTERBU",
+            "WILLIAMSPORT - AP",
+            "NORTH PROCTORVILLE",
         ]
 
     def test_add_pnode_info_reads_short_names_from_full_names(self):
