@@ -282,6 +282,82 @@ class TestPJM(BaseTestISO):
         assert first_hour["Location Name"].notna().all()
         assert first_hour["Location Id"].is_unique
 
+    def test_add_pnode_info_builds_full_names_from_short_name_voltage_and_equipment(
+        self,
+    ):
+        """The day-ahead and verified feeds send the short name, voltage and
+        equipment. Nodes without equipment, such as hubs and EHV buses, are
+        named by the short name alone, as PJM's directory names them. So are
+        nodes with longer names, whose last characters some older days repeat
+        in the equipment."""
+        feed = pd.DataFrame(
+            {
+                "pnode_id": [
+                    2156122635,
+                    51288,
+                    52443,
+                    2156122415,
+                    22515686,
+                    34509209,
+                ],
+                "pnode_name": [
+                    "SUSQUEHA",
+                    "WESTERN HUB",
+                    "ALBURTIS",
+                    "CENTERBU",
+                    "WILLIAMSPORT - AP",
+                    "NORTH PROCTORVILLE",
+                ],
+                "voltage": ["230 KV", None, "500 KV", "34.5 KV", None, "765 KV"],
+                "equipment": ["L2", None, None, "HARV1BSP", "P", "LE"],
+            },
+        )
+
+        named = self.iso._add_pnode_info_to_lmp_data(feed)
+
+        assert named["pnode_name"].tolist() == [
+            "SUSQUEHA230 KV  L2",
+            "WESTERN HUB",
+            "ALBURTIS",
+            "CENTERBU34.5 KV HARV1BSP",
+            "WILLIAMSPORT - AP",
+            "NORTH PROCTORVILLE",
+        ]
+        assert named["pnode_short_name"].tolist() == [
+            "SUSQUEHA",
+            "WESTERN HUB",
+            "ALBURTIS",
+            "CENTERBU",
+            "WILLIAMSPORT - AP",
+            "NORTH PROCTORVILLE",
+        ]
+
+    def test_add_pnode_info_reads_short_names_from_full_names(self):
+        """The unverified and IT SCED feeds send the full name. Its short name
+        is the first 8 characters when a voltage and equipment follow, and the
+        whole name otherwise."""
+        feed = pd.DataFrame(
+            {
+                "pnode_id": [2156122635, 51288, 51281, 2156122437],
+                "pnode_name": [
+                    "SUSQUEHA230 KV  L2",
+                    "WESTERN HUB",
+                    "WALLENPAUPACK",
+                    "BUNKER  34.5 KV LD1",
+                ],
+            },
+        )
+
+        named = self.iso._add_pnode_info_to_lmp_data(feed)
+
+        assert named["pnode_name"].tolist() == feed["pnode_name"].tolist()
+        assert named["pnode_short_name"].tolist() == [
+            "SUSQUEHA",
+            "WESTERN HUB",
+            "WALLENPAUPACK",
+            "BUNKER",
+        ]
+
     """get_it_sced_lmp_5_min"""
 
     def _check_it_sced_lmp_5_min(self, df):
@@ -2113,10 +2189,9 @@ class TestPJM(BaseTestISO):
                 days=1,
             )
 
-    def test_get_load_metered_hourly_historical_date_range(self):
-        # PJM posts metered load several days late, and later over holidays: on
-        # December 28, 2026 the newest day was December 22
-        date = self.local_today() - pd.Timedelta(days=10)
+    def test_get_load_metered_hourly_historical_date_range(self) -> None:
+        # PJM can take more than five days to publish metered load over holidays.
+        date = pd.Timestamp("2026-12-14")
         end_date = date + pd.Timedelta(days=2)
         with pjm_vcr.use_cassette(
             f"test_get_load_metered_hourly_historical_date_range_{date.strftime('%Y-%m-%d')}_{end_date.strftime('%Y-%m-%d')}.yaml",

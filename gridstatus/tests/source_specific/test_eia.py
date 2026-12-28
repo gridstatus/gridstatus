@@ -1,5 +1,6 @@
 import datetime
 import io
+from unittest.mock import patch
 
 import numpy as np
 import openpyxl
@@ -12,6 +13,8 @@ from gridstatus.eia import (
     EIA,
     GRID_MONITOR_HOURLY_SHEET,
     HENRY_HUB_TIMEZONE,
+    _handle_fuel_type_data,
+    _handle_region_data,
     _handle_region_sub_ba_data,
     _handle_rto_interchange,
     _read_newest_grid_monitor_rows,
@@ -175,6 +178,27 @@ def test_rto_region_subba_data():
     _check_region_subba_data(df)
 
 
+def test_fuel_type_preserves_missing_values_and_reported_zeros() -> None:
+    raw = pd.DataFrame(
+        {
+            "period": ["2024-03-12T08"] * 5 + ["2024-03-12T09"],
+            "respondent": "SRP",
+            "respondent-name": "Salt River Project",
+            "type-name": ["Hydro", "Solar", "Other", "other", "Unknown", "Hydro"],
+            "value": [None, "0", "2", None, "3", None],
+        },
+    )
+
+    df = _handle_fuel_type_data(raw)
+
+    _check_fuel_type(df)
+    assert len(df) == 2
+    assert df["Hydro"].isna().all()
+    assert df["Solar"].iloc[0] == 0
+    assert df["Other"].iloc[0] == 5
+    assert df[EIA_FUEL_MIX_COLUMNS[4:]].iloc[1].isna().all()
+
+
 @pytest.mark.integration
 def test_fuel_type():
     eia = gridstatus.EIA()
@@ -236,6 +260,56 @@ def test_facets():
     assert (df["Respondent Name"] == "PacifiCorp East").all()
 
     assert df.columns.tolist() == EIA_FUEL_MIX_COLUMNS
+
+
+@pytest.mark.parametrize("rowspan", ["", ' rowspan="2"'])
+def test_daily_spots_preserves_missing_and_zero_percent_changes(rowspan: str) -> None:
+    with patch("gridstatus.eia.requests.get") as get:
+        get.return_value.__enter__.return_value.content = f"""
+            <b>Wholesale Spot Petroleum Prices, 12/25/26</b>
+            <table summary="Spot Petroleum Prices">
+              <tr><td class="s1"{rowspan}><a>3:2:1 Crack Spread</a> ($/barrel)</td>
+                  <td class="s2">Gulf Coast (LLS)</td>
+                  <td class="d1">12.50</td><td class="nc">NA</td></tr>
+              <tr><td class="s1">Propane</td><td class="s2">Mont Belvieu, TX</td>
+                  <td class="d1">NA</td><td class="nc">NA</td></tr>
+              <tr><td class="s1">Regular Gasoline</td><td class="s2">U.S. Average</td>
+                  <td class="d1">3.35</td><td class="nc">0.0</td></tr>
+            </table>
+            <table summary="Spot Natural Gas and Electric Power Prices"></table>
+        """.encode()
+        petroleum = EIA(api_key="test").get_daily_spots_and_futures()["petroleum"]
+
+    np.testing.assert_equal(petroleum["price"].to_numpy(), [12.5, np.nan, 3.35])
+    np.testing.assert_equal(petroleum["percent_change"].to_numpy(), [np.nan, np.nan, 0])
+
+
+def test_daily_spots_keeps_crack_spread_separate_from_diesel() -> None:
+    with patch("gridstatus.eia.requests.get") as get:
+        get.return_value.__enter__.return_value.content = b"""
+            <b>Wholesale Spot Petroleum Prices, 12/22/26 Close</b>
+            <table summary="Spot Petroleum Prices">
+              <tr><td class="s1"><a>3:2:1 Crack Spread</a> ($/barrel)</td>
+                  <td class="s2">Gulf Coast (LLS)</td>
+                  <td class="d1">21.28</td><td class="dn">-2.4</td></tr>
+              <tr><td class="s1" rowspan="3">Low-Sulfur Diesel ($/gallon)</td>
+                  <td class="s2">NY Harbor</td>
+                  <td class="d1">3.39</td><td class="up">+1.6</td></tr>
+              <tr><td class="s2">Gulf Coast</td>
+                  <td class="d1">3.21</td><td class="up">+1.1</td></tr>
+              <tr><td class="s2">Los Angeles</td>
+                  <td class="d1">4.01</td><td class="up">+14.9</td></tr>
+            </table>
+            <table summary="Spot Natural Gas and Electric Power Prices"></table>
+        """
+        petroleum = EIA(api_key="test").get_daily_spots_and_futures()["petroleum"]
+
+    assert petroleum.iloc[0]["product"] == "3:2:1 Crack Spread ($/barrel)"
+    assert petroleum.iloc[0]["price"] == 21.28
+    diesel = petroleum[petroleum["product"] == "Low-Sulfur Diesel ($/gallon)"]
+    assert diesel["area"].tolist() == ["NY Harbor", "Gulf Coast", "Los Angeles"]
+    assert diesel["price"].tolist() == [3.39, 3.21, 4.01]
+    assert diesel["percent_change"].tolist() == [1.6, 1.1, 14.9]
 
 
 @pytest.mark.integration
@@ -723,3 +797,64 @@ def test_handle_region_sub_ba_data_casts_mw_to_float():
 
     assert pd.api.types.is_float_dtype(df["MW"])
     assert df["MW"].sum() == 21006.0
+
+
+def test_handle_region_data_pivots_types_to_float_columns():
+    raw = pd.DataFrame(
+        {
+            "period": ["2024-01-01T01"] * 4 + ["2024-01-01T02"] * 4,
+            "respondent": ["CISO"] * 8,
+            "respondent-name": ["California Independent System Operator"] * 8,
+            "type": ["D", "DF", "NG", "TI"] * 2,
+            "type-name": [
+                "Demand",
+                "Day-ahead demand forecast",
+                "Net generation",
+                "Total interchange",
+            ]
+            * 2,
+            "value": ["24510", "24800", "20311", "-4199"]
+            + ["23987", None, "19842", "-4145"],
+            "value-units": ["megawatthours"] * 8,
+        },
+    )
+
+    df = _handle_region_data(raw)
+
+    _check_region_data(df)
+    for col in ["Load", "Load Forecast", "Net Generation", "Total Interchange"]:
+        assert pd.api.types.is_float_dtype(df[col])
+    assert df["Load"].tolist() == [24510.0, 23987.0]
+    assert df["Total Interchange"].tolist() == [-4199.0, -4145.0]
+    assert df["Load Forecast"].isna().tolist() == [False, True]
+
+
+def test_handle_fuel_type_data_sums_case_duplicates():
+    raw = pd.DataFrame(
+        {
+            "period": ["2024-01-01T01"] * 4 + ["2024-01-01T02"] * 2,
+            "respondent": ["CISO"] * 6,
+            "respondent-name": ["California Independent System Operator"] * 6,
+            "fueltype": ["SUN", "WND", "PS", "PS", "SUN", "PS"],
+            "type-name": [
+                "Solar",
+                "Wind",
+                "Pumped Storage",
+                "Pumped storage",
+                "Solar",
+                "Pumped Storage",
+            ],
+            "value": ["5120", "812", "-150", "-50", "4987", "-120"],
+            "value-units": ["megawatthours"] * 6,
+        },
+    )
+
+    df = _handle_fuel_type_data(raw)
+
+    _check_fuel_type(df)
+    for col in EIA_FUEL_MIX_COLUMNS[4:]:
+        assert pd.api.types.is_float_dtype(df[col])
+    assert df["Solar"].tolist() == [5120.0, 4987.0]
+    assert df["Pumped Storage"].tolist() == [-200.0, -120.0]
+    assert df["Wind"].isna().tolist() == [False, True]
+    assert df["Coal"].isna().all()

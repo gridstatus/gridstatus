@@ -22,6 +22,7 @@ from gridstatus import CAISO, Markets
 from gridstatus.base import NoDataFoundException, NotSupported
 from gridstatus.caiso import caiso, daily_energy_storage
 from gridstatus.caiso.caiso import (
+    _caiso_handle_start_end,
     _collapse_group_to_array,
     _oasis_error_message,
     _read_price_corrections_csv,
@@ -1294,6 +1295,45 @@ class TestCAISO(BaseTestISO):
         assert df["Interval Start"].iloc[-1] == last_start
         assert df["SOC"].iloc[-1] == 287
 
+    @pytest.mark.parametrize(
+        "date_str, expected_start, expected_end",
+        [
+            ("2026-06-15", "20260615T07:00-0000", "20260616T07:00-0000"),
+            ("2026-11-01", "20261101T07:00-0000", "20261102T08:00-0000"),
+            ("2026-03-08", "20260308T08:00-0000", "20260309T07:00-0000"),
+        ],
+    )
+    def test_caiso_handle_start_end_covers_full_local_day_on_dst_days(
+        self,
+        date_str,
+        expected_start,
+        expected_end,
+    ):
+        day_start = pd.Timestamp(date_str, tz=self.iso.default_timezone)
+        next_day_start = day_start + pd.DateOffset(days=1)
+
+        assert _caiso_handle_start_end(day_start) == (expected_start, expected_end)
+        assert _caiso_handle_start_end(day_start, next_day_start) == (
+            expected_start,
+            expected_end,
+        )
+
+    @pytest.mark.parametrize(
+        "date_str, expected_start, expected_end",
+        [
+            ("2026-03-07 02:30", "20260307T10:30-0000", "20260308T10:30-0000"),
+            ("2026-10-31 01:30", "20261031T08:30-0000", "20261101T08:30-0000"),
+        ],
+    )
+    def test_caiso_handle_start_end_keeps_24_hours_for_non_midnight(
+        self,
+        date_str,
+        expected_start,
+        expected_end,
+    ):
+        start = pd.Timestamp(date_str, tz=self.iso.default_timezone)
+        assert _caiso_handle_start_end(start) == (expected_start, expected_end)
+
     """get_gas_prices"""
 
     @pytest.mark.parametrize("date", ["2022-10-15"])
@@ -1516,16 +1556,9 @@ class TestCAISO(BaseTestISO):
             assert df["Location"].nunique() > 1900
             assert df["Interval Start"].dt.hour.nunique() == 2
 
-    # OASIS serves the last 1,200 days, counted from today in Pacific time. Counted
-    # from the UTC date, day 1,201 is still served from 00:00 to 08:00 UTC.
-    @pytest.mark.parametrize(
-        "date",
-        [
-            pd.Timestamp.now(tz=CAISO.default_timezone).date()
-            - pd.Timedelta(days=1201),
-        ],
-    )
-    def test_get_lmp_too_far_in_past_raises_custom_exception(self, date):
+    def test_get_lmp_too_far_in_past_raises_custom_exception(self) -> None:
+        # Use a date before the 15-minute market, independent of OASIS retention.
+        date = "2000-01-01"
         with caiso_vcr.use_cassette(
             f"test_get_lmp_too_far_in_past_raises_custom_exception_{date}.yaml",
         ):
