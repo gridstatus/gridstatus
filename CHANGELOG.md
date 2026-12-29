@@ -284,7 +284,7 @@
 #### All ISOs
 * `viz.load_over_time` works with load data that has `Interval Start` and `Interval End` columns instead of raising `ValueError`.
 * Methods that split requests by hour or 5 minutes return the whole day for `"today"` on DST days. The range was 24 hours, so it stopped at 23:00 on the 25 hour fall-back day and ran into the next day on the 23 hour spring-forward day.
-* Date ranges with no data raise `NoDataFoundException` instead of `ValueError: No objects to concatenate`. A range where a request failed for another reason still raises the `ValueError`.
+* Date ranges with no data raise `NoDataFoundException` instead of `ValueError: No objects to concatenate`. A range where every request failed for another reason, such as a timeout, raises the last of those errors instead of the `ValueError`.
 * Zip downloads, such as `SPP.get_hourly_load_annual`, raise `NoDataFoundException` when the file does not exist, instead of `BadZipFile`.
 * Methods that split requests by hour or by 5 minutes no longer ignore `end` when `date` is `"today"`.
 * `"latest"` works together with `error=` and `start=` on date range methods instead of raising `TypeError`.

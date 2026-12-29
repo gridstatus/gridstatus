@@ -119,7 +119,7 @@ class support_date_range:
 
             error = self.default_error
             errors = []
-            only_no_data_errors = True
+            last_failure: Exception | None = None
             if "error" in args_dict:
                 error = args_dict.pop("error")
 
@@ -274,7 +274,7 @@ class support_date_range:
                             df = None
                             errors += [args_dict.copy()]
                             if not isinstance(e, NoDataFoundException):
-                                only_no_data_errors = False
+                                last_failure = e
                             print(f"Error: {e}")
                             print(f"Args: {args_dict}\n")
                         else:
@@ -296,8 +296,10 @@ class support_date_range:
             if self.return_raw:
                 return all_df
 
-            # A failure other than missing data must not be reported as no data
-            if not all_df and only_no_data_errors:
+            if not all_df:
+                # A failure other than missing data must not be reported as no data
+                if last_failure is not None:
+                    raise last_failure
                 raise NoDataFoundException(
                     f"No data found between {dates[0]} and {dates[-1]}",
                 )

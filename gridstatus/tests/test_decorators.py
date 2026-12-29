@@ -110,13 +110,23 @@ def test_range_without_any_data_raises_no_data_found():
     ]
 
 
-def test_range_that_fails_is_not_reported_as_no_data():
+def test_range_that_fails_raises_the_failure():
     source = SourceWithMissingDays(
-        {1: NoDataFoundException("No file"), 2: ConnectionError("Connection reset")},
+        {1: ConnectionError("Connection reset"), 2: NoDataFoundException("No file")},
     )
 
-    with pytest.raises(ValueError, match="No objects to concatenate"):
+    with pytest.raises(ConnectionError, match="Connection reset"):
         source.get_days("2026-01-01", end="2026-01-03")
+
+
+def test_range_with_some_data_returns_it_despite_a_failure():
+    source = SourceWithMissingDays({1: ConnectionError("Connection reset")})
+
+    df = source.get_days("2026-01-01", end="2026-01-03")
+
+    assert df["Interval Start"].tolist() == [
+        pd.Timestamp("2026-01-02", tz="US/Central"),
+    ]
 
 
 def test_pjm_archive_split_keeps_the_day_the_clocks_change():
