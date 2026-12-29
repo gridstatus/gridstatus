@@ -3,6 +3,7 @@ import time
 
 import pandas as pd
 import pytest
+import requests
 import time_machine
 
 from gridstatus import decorators
@@ -105,9 +106,7 @@ class DailySource:
     @support_date_range("DAY_START")
     def get_days(self, date, end=None, verbose=False):
         self.all_in_flight.wait(timeout=10)
-        self.kept_connections.append(
-            hasattr(decorators._date_range_worker, "session"),
-        )
+        self.kept_connections.append(decorators._date_range_thread.session)
         if date == self.failing_day:
             raise ValueError(f"No file for {date}")
         return pd.DataFrame({"Interval Start": [date]})
@@ -123,14 +122,35 @@ def test_max_workers_requests_chunks_at_the_same_time_in_date_order():
     pd.testing.assert_frame_equal(df, one_at_a_time)
     assert df["Interval Start"].is_monotonic_increasing
     assert len(df) == 8
-    assert all(source.kept_connections)
+    # One connection per worker
+    assert len(set(source.kept_connections)) == 4
 
 
-def test_one_worker_keeps_no_connection_open():
+def test_one_worker_keeps_one_connection_open_for_the_range():
     source = DailySource()
     source.get_days("2026-03-01", end="2026-03-04")
 
-    assert source.kept_connections == [False, False, False]
+    assert len(source.kept_connections) == 3
+    assert len(set(source.kept_connections)) == 1
+    assert isinstance(source.kept_connections[0], requests.Session)
+    assert decorators._date_range_thread.session is None
+
+
+def test_a_range_inside_a_range_uses_its_connection():
+    class MonthlySource(DailySource):
+        @support_date_range("MONTH_START")
+        def get_months(self, date, end=None, verbose=False):
+            self.kept_connections.append(decorators._date_range_thread.session)
+            return self.get_days(date, end=end)
+
+    source = MonthlySource()
+    df = source.get_months("2026-03-30", end="2026-04-03")
+
+    assert len(df) == 4
+    # Two months and four days
+    assert len(source.kept_connections) == 6
+    assert len(set(source.kept_connections)) == 1
+    assert decorators._date_range_thread.session is None
 
 
 def test_max_workers_skips_or_raises_a_failing_chunk():

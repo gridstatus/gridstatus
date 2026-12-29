@@ -5,6 +5,7 @@
 ### Additions (New Features/Datasets)
 
 * Every method that accepts a date range also accepts `max_workers`, which requests that many chunks of the range at the same time and returns them in date order. The default of 1 requests them one after another, as before. With `error="raise"`, the first chunk that fails stops the range and the chunks that have not started are dropped. `CAISO.get_load`, `CAISO.get_fuel_mix`, `CAISO.get_storage`, `CAISO.get_curtailment_legacy` and the NYISO daily files also keep each worker's connection open: three months of `CAISO.get_fuel_mix` take 2.6 s with `max_workers=16`, against 22 s. CAISO OASIS rate limits overlapping requests, so OASIS methods still request one chunk at a time and are no faster.
+* A date range keeps its connection open between requests in `CAISO.get_load`, `CAISO.get_fuel_mix`, `CAISO.get_storage`, `CAISO.get_curtailment_legacy` and the NYISO daily files, without `max_workers` too. Two months of `NYISO.get_fuel_mix` take 10.3 s, against 18.8 s, and 60 days of `CAISO.get_fuel_mix` take 10.1 s, against 15.7 s.
 
 ## v0.38.0 - December 28, 2026
 

@@ -16,18 +16,18 @@ from gridstatus.base import Markets
 P = ParamSpec("P")
 T = TypeVar("T")
 
-# The session of a date range worker thread, set while a range runs with max_workers
-_date_range_worker = threading.local()
+# The session of the date range that is running in this thread
+_date_range_thread = threading.local()
 
 
 def get_in_date_range(url: str, **kwargs: Any) -> requests.Response:
     """``requests.get`` for a method that a date range calls once per chunk.
 
-    When the range runs with ``max_workers``, each worker thread keeps its connection
-    open between chunks. Opening a connection takes longer than downloading a small
-    file, so this is most of the speedup.
+    A range keeps its connection open between requests, and with ``max_workers``
+    each worker thread keeps its own. Opening a connection takes about as long as
+    downloading a small file.
     """
-    session = getattr(_date_range_worker, "session", None)
+    session = getattr(_date_range_thread, "session", None)
     if session is None:
         return requests.get(url, **kwargs)
     return session.get(url, **kwargs)
@@ -348,8 +348,8 @@ class support_date_range:
                     sessions = []
 
                     def open_session() -> None:
-                        _date_range_worker.session = requests.Session()
-                        sessions.append(_date_range_worker.session)
+                        _date_range_thread.session = requests.Session()
+                        sessions.append(_date_range_thread.session)
 
                     executor = ThreadPoolExecutor(
                         max_workers=max_workers,
@@ -374,8 +374,16 @@ class support_date_range:
                         executor.shutdown(cancel_futures=True)
                         for session in sessions:
                             session.close()
-                else:
+                elif getattr(_date_range_thread, "session", None) is not None:
+                    # Inside another range, which already keeps a connection open
                     results = [get_chunk(chunk) for chunk in chunks]
+                else:
+                    with requests.Session() as session:
+                        _date_range_thread.session = session
+                        try:
+                            results = [get_chunk(chunk) for chunk in chunks]
+                        finally:
+                            _date_range_thread.session = None
 
             all_df = [df for df in results if df is not None]
 
