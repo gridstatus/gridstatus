@@ -1,5 +1,11 @@
 # Changelog
 
+## v.Next
+
+### Additions (New Features/Datasets)
+
+* Every method that accepts a date range also accepts `max_workers`, which requests that many chunks of the range at the same time and returns them in date order. The default of 1 requests them one after another, as before. With `error="raise"`, the first chunk that fails stops the range and the chunks that have not started are dropped. `CAISO.get_load`, `CAISO.get_fuel_mix`, `CAISO.get_storage`, `CAISO.get_curtailment_legacy` and the NYISO daily files also keep each worker's connection open: three months of `CAISO.get_fuel_mix` take 2.6 s with `max_workers=16`, against 22 s. CAISO OASIS rate limits overlapping requests, so OASIS methods still request one chunk at a time and are no faster.
+
 ## v0.38.0 - December 28, 2026
 
 ### Documentation & Packaging
@@ -22,8 +28,6 @@
   * `SPP`: `get_fuel_mix`, `get_fuel_mix_by_baa`, `get_fuel_mix_detailed`, `get_fuel_mix_by_baa_detailed`, `get_lmp_real_time_5_min_by_location`, `get_lmp_real_time_5_min_by_bus`, `get_as_prices_real_time_5_min`, `get_operating_reserves`, `get_binding_constraints_real_time_5_min`
 
 ### Additions (New Features/Datasets)
-
-* Every method that accepts a date range also accepts `max_workers`, which requests that many chunks of the range at the same time and returns them in date order. The default of 1 requests them one after another, as before. `CAISO.get_load`, `CAISO.get_fuel_mix`, `CAISO.get_storage` and the NYISO daily files also keep each worker's connection open between requests. Three years of `CAISO.get_fuel_mix` takes 13 seconds with `max_workers=16`, down from about 4.5 minutes.
 
 #### EPA
 * Hourly CAMPD emissions and generation via `EPA.get_clean_air_markets_program_data` in [#917](https://github.com/gridstatus/gridstatus/pull/917)

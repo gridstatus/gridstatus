@@ -3,7 +3,7 @@ import functools
 import pprint
 import threading
 from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Any, ParamSpec, TypeVar, cast
 
 import pandas as pd
@@ -356,15 +356,19 @@ class support_date_range:
                         initializer=open_session,
                     )
                     try:
-                        futures = [
+                        chunk_numbers = {
                             executor.submit(
                                 contextvars.copy_context().run,
                                 get_chunk,
                                 chunk,
-                            )
-                            for chunk in chunks
-                        ]
-                        results = [future.result() for future in futures]
+                            ): number
+                            for number, chunk in enumerate(chunks)
+                        }
+                        # Chunks are read as they finish, so that an error stops the
+                        # range at once, and are put back in date order
+                        results = [None] * len(chunks)
+                        for future in as_completed(chunk_numbers):
+                            results[chunk_numbers[future]] = future.result()
                     finally:
                         # After an error, chunks that have not started are dropped
                         executor.shutdown(cancel_futures=True)

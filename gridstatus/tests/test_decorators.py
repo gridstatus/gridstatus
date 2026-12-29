@@ -1,4 +1,5 @@
 import threading
+import time
 
 import pandas as pd
 import pytest
@@ -149,3 +150,37 @@ def test_max_workers_skips_or_raises_a_failing_chunk():
             max_workers=2,
             error="raise",
         )
+
+
+class SlowFirstDaySource:
+    default_timezone = "US/Central"
+
+    def __init__(self, failing_day):
+        self.failing_day = failing_day
+        self.requested = []
+
+    @support_date_range("DAY_START")
+    def get_days(self, date, end=None, verbose=False):
+        self.requested.append(date)
+        if date == self.failing_day:
+            raise ValueError(f"No file for {date}")
+        time.sleep(1 if date.day == 1 else 0.2)
+        return pd.DataFrame({"Interval Start": [date]})
+
+
+def test_max_workers_stops_the_range_at_the_first_failure():
+    source = SlowFirstDaySource(
+        failing_day=pd.Timestamp("2026-03-02", tz="US/Central"),
+    )
+
+    with pytest.raises(ValueError, match="No file for 2026-03-02"):
+        source.get_days(
+            "2026-03-01",
+            end="2026-03-11",
+            max_workers=2,
+            error="raise",
+        )
+
+    # The first two days start together and the second fails at once, while the
+    # first is still running. One more day can start before the rest are dropped.
+    assert len(source.requested) <= 3

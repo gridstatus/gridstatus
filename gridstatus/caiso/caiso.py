@@ -2,6 +2,7 @@ import copy
 import io
 import logging
 import re
+import threading
 import time
 import warnings
 from typing import Literal
@@ -39,6 +40,11 @@ from gridstatus.lmp_config import lmp_config
 # pdfminer warns "CropBox missing from /Page" for every page of every curtailment
 # report, which is thousands of lines for a long date range
 logging.getLogger("pdfminer.pdfpage").setLevel(logging.ERROR)
+
+# OASIS answers 429 to requests that overlap or follow each other within seconds, and
+# a request that stays rate limited returns no data. The chunks of a date range that
+# runs with max_workers take turns, each with the sleep that spaces its requests.
+_oasis_turn = threading.RLock()
 
 # How far an LMP may be from the sum of its components, in $/MWh. OASIS rounds each
 # to 5 decimals, and the smallest GHG component it publishes is far above this.
@@ -385,15 +391,16 @@ class CAISO(ISOBase):
         # filter out null values
         config_flat = {k: v for k, v in config_flat.items() if v is not None}
 
-        df = self._get_oasis(
-            config=config_flat,
-            start=date,
-            end=end,
-            raw_data=raw_data,
-            verbose=verbose,
-            sleep=sleep,
-            raise_on_oasis_error=raise_on_oasis_error,
-        )
+        with _oasis_turn:
+            df = self._get_oasis(
+                config=config_flat,
+                start=date,
+                end=end,
+                raw_data=raw_data,
+                verbose=verbose,
+                sleep=sleep,
+                raise_on_oasis_error=raise_on_oasis_error,
+            )
 
         if df is None:
             if end:
@@ -1479,8 +1486,9 @@ class CAISO(ISOBase):
 
         # NOTE: OASIS rate-limits ~1 request per 5s; pace daily chunks to stay under it.
         # Matches the _get_oasis retry-on-429 pattern
-        time.sleep(5)
-        r = requests.get(url, verify=True)
+        with _oasis_turn:
+            time.sleep(5)
+            r = requests.get(url, verify=True)
         r.raise_for_status()
 
         rows: list[dict] = []
@@ -1964,22 +1972,23 @@ class CAISO(ISOBase):
             print(f"Fetching URL: {url}")
         logger.info(f"Fetching URL: {url}")
 
-        for attempt in range(1, PRICE_CORRECTION_ATTEMPTS + 1):
-            response = requests.get(url, verify=True)
-            if response.status_code != 200:
-                failure = f"HTTP {response.status_code}"
-            else:
-                archive = ZipFile(io.BytesIO(response.content))
-                contents = archive.read(archive.namelist()[0])
-                # A data response is a CSV; "no data" is an XML error document.
-                if b"ERR_CODE" not in contents[:600]:
-                    return _read_price_corrections_csv(contents)
-                failure = _oasis_error_message(contents)
-            logger.info(
-                f"PRC_CORR_GRP for {start} failed on attempt {attempt} of "
-                f"{PRICE_CORRECTION_ATTEMPTS}: {failure}",
-            )
-            time.sleep(sleep)
+        with _oasis_turn:
+            for attempt in range(1, PRICE_CORRECTION_ATTEMPTS + 1):
+                response = requests.get(url, verify=True)
+                if response.status_code != 200:
+                    failure = f"HTTP {response.status_code}"
+                else:
+                    archive = ZipFile(io.BytesIO(response.content))
+                    contents = archive.read(archive.namelist()[0])
+                    # A data response is a CSV; "no data" is an XML error document.
+                    if b"ERR_CODE" not in contents[:600]:
+                        return _read_price_corrections_csv(contents)
+                    failure = _oasis_error_message(contents)
+                logger.info(
+                    f"PRC_CORR_GRP for {start} failed on attempt {attempt} of "
+                    f"{PRICE_CORRECTION_ATTEMPTS}: {failure}",
+                )
+                time.sleep(sleep)
 
         return pd.DataFrame()
 
