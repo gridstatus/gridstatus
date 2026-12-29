@@ -40,6 +40,10 @@ from gridstatus.lmp_config import lmp_config
 # report, which is thousands of lines for a long date range
 logging.getLogger("pdfminer.pdfpage").setLevel(logging.ERROR)
 
+# How far an LMP may be from the sum of its components, in $/MWh. OASIS rounds each
+# to 5 decimals, and the smallest GHG component it publishes is far above this.
+LMP_COMPONENT_SUM_TOLERANCE = 0.001
+
 # The PRC_CORR_GRP summary lists every market/correction-method combination for a
 # trade date; combinations with no corrections carry this sentinel in the reason
 # column and are dropped during parsing.
@@ -1718,9 +1722,29 @@ class CAISO(ISOBase):
             },
         )
 
-        # OASIS leaves the GHG component out of the all-node file for older days, and
-        # returns it as 0 when the same day is requested for one node
+        # OASIS leaves the GHG component out of the day-ahead all-node file for older
+        # days, when it was 0 at every node: the other components add up to the LMP,
+        # and the same day requested for one node returns GHG as 0. Any other
+        # response without it is missing data, so it is not filled in.
         if "GHG" not in df.columns:
+            other_components = df["Energy"] + df["Congestion"] + df["Loss"]
+            adds_up_without_ghg = np.isclose(
+                df["LMP"],
+                other_components,
+                rtol=0,
+                atol=LMP_COMPONENT_SUM_TOLERANCE,
+            )
+            if (
+                market != Markets.DAY_AHEAD_HOURLY
+                or isinstance(locations, list)
+                or not adds_up_without_ghg.all()
+            ):
+                raise RuntimeError(
+                    f"OASIS returned no GHG component for {market.value} LMPs from "
+                    f"{date} to {end}, and energy, congestion and loss do not add "
+                    f"up to the LMP in {(~adds_up_without_ghg).sum()} of "
+                    f"{len(df)} rows",
+                )
             df["GHG"] = 0.0
 
         df["Market"] = market.value
