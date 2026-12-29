@@ -1088,6 +1088,72 @@ class TestSPP(BaseTestISO):
         # (24 hours * 12 intervals/hour * 6 reserve zones = 1728 rows expected)
         assert len(df) > 1000
 
+    @pytest.mark.parametrize("baa", ["reported", "blank", "absent"])
+    def test_daily_mcp_matches_interval_prices(self, baa: str) -> None:
+        # A daily file puts mileage on area rows and services on zone rows.
+        daily = pd.read_csv(
+            io.StringIO(
+                "GMTIntervalEnd,Reserve Zone,RegUPService,RegDNService,RegUpMile,"
+                "RegDNMile,RampUP,RampDN,Spin,Supp,UncUP,BAA\n"
+                "12/18/2026 12:05,1,3.9,2.2,0,0,0,1,2,3,4,SPP\n"
+                "12/18/2026 12:05,2,3.9,2.2,0,0,0,1,2,3,4,SPP\n"
+                "12/18/2026 12:05,SPP,0,0,5.12,0,0,0,0,0,0,SPP\n"
+                "12/18/2026 12:10,SPP,0,0,0,7,0,0,0,0,0,SPP\n"
+                "12/18/2026 12:10,1,8,0,0,0,0,0,0,0,0,SPP\n"
+                "12/18/2026 12:05,SWPW,0,0,0.1,5,0,0,0,0,0,SWPW\n"
+                "12/18/2026 12:05,21,6,7,0,0,8,0,9,0,0,SWPW\n",
+            ),
+        )
+        if baa != "reported":
+            daily = daily.iloc[:5].copy()
+            if baa == "blank":
+                daily["BAA"] = np.nan
+            else:
+                daily = daily.drop(columns="BAA")
+
+        with patch("gridstatus.spp.pd.read_csv", return_value=daily):
+            prices = self.iso.get_as_prices_real_time_5_min(
+                date="2026-12-18",
+                use_daily_files=True,
+            )
+
+        self._check_as_prices_real_time_5_min(prices)
+        east = [3.9, 2.2, 5.12, 0, 0, 1, 2, 3, 4]
+        west = [6, 7, 0.1, 5, 8, 0, 9, 0, 0]
+        later = [8, 0, 0, 7, 0, 0, 0, 0, 0]
+        expected = [
+            ["1", *east],
+            ["2", *east],
+            ["SPP", *east],
+            ["1", *later],
+            ["SPP", *later],
+        ]
+        if baa == "reported":
+            expected.insert(2, ["21", *west])
+            expected.insert(4, ["SWPW", *west])
+        assert prices.iloc[:, 2:].values.tolist() == expected
+
+    def test_daily_mcp_preserves_different_zonal_prices(self) -> None:
+        daily = pd.read_csv(
+            io.StringIO(
+                "GMTIntervalEnd,Reserve Zone,RegUPService,RegDNService,RegUpMile,"
+                "RegDNMile,RampUP,RampDN,Spin,Supp,UncUP,BAA\n"
+                "12/18/2026 12:05,1,0,2,0,0,0,0,0,0,0,SPP\n"
+                "12/18/2026 12:05,2,4,2,0,0,0,0,0,0,0,SPP\n"
+                "12/18/2026 12:05,SPP,0,0,1,3,0,0,0,0,0,SPP\n",
+            ),
+        )
+        with patch("gridstatus.spp.pd.read_csv", return_value=daily):
+            prices = self.iso.get_as_prices_real_time_5_min(
+                date="2026-12-18",
+                use_daily_files=True,
+            ).set_index("Reserve Zone")
+
+        assert prices.loc["1", "Reg Up Service"] == 0
+        assert prices.loc["2", "Reg Up Service"] == 4
+        assert pd.isna(prices.loc["SPP", "Reg Up Service"])
+        assert prices.loc["SPP", "Reg DN Service"] == 2
+
     @pytest.mark.integration
     def test_get_as_prices_real_time_5_min_daily_files_latest_not_supported(self):
         """Test that latest is not supported with daily files."""
