@@ -118,8 +118,12 @@ def _collapse_group_to_array(
     return df
 
 
-def _determine_oasis_frequency(args: dict) -> str:
+def _determine_oasis_frequency(args: dict) -> str | pd.DateOffset:
     dataset_config = copy.deepcopy(OASIS_DATASET_CONFIG[args["dataset"]])
+    # A group request returns only the operating day that holds its start
+    if dataset_config["query"]["path"] == "GroupZip":
+        return LOCAL_MIDNIGHT
+
     # get meta if it exists. and then max_query_frequency if it exists
     meta = dataset_config.get("meta", {})
     max_query_frequency = meta.get("max_query_frequency", None)
@@ -158,6 +162,8 @@ def _get_historical(
     logger.info(f"Fetching URL: {url}")
     # NOTE: Use requests instead of pd.read_csv(url); urllib fails SSL verify on CAISO's Sectigo R46 chain with macOS system CAs.
     r = requests.get(url, timeout=120)
+    if r.status_code == 404:
+        raise NoDataFoundException(f"No {file} data found for {date.date()}")
     r.raise_for_status()
     df = pd.read_csv(io.StringIO(r.text))
 
@@ -188,6 +194,8 @@ def _get_historical(
         today=date,
         timezone=CAISO.default_timezone,
     )
+    # Some files hold zeros in the hour that does not exist when DST starts
+    df = df.dropna(subset=["Time"])
 
     # insert interval start/end columns
     df.insert(1, "Interval Start", df["Time"])
@@ -202,6 +210,9 @@ def _caiso_handle_start_end(
     date: str | pd.Timestamp,
     end: str | pd.Timestamp | None = None,
 ) -> tuple[str, str]:
+    if date == "latest":
+        raise NotSupported(LATEST_NOT_SUPPORTED)
+
     start = date.tz_convert("UTC")
 
     if end:
@@ -520,6 +531,7 @@ class CAISO(ISOBase):
             "INTERVAL_END_GMT",
             "ENDTIME_GMT",
             "END_DATE_GMT",
+            "STOPTIME_GMT",
         ]
         start_col = None
         end_col = None
@@ -686,6 +698,10 @@ class CAISO(ISOBase):
 
         try:
             r = requests.get(url, timeout=120)
+            if r.status_code == 404:
+                raise NoDataFoundException(
+                    f"No seven-day resource adequacy outlook data found for {date.date()}",
+                )
             r.raise_for_status()
             return pd.read_csv(io.StringIO(r.text))
 
@@ -1095,6 +1111,8 @@ class CAISO(ISOBase):
 
         return df
 
+    # 30 days and the extra hour asked for below fit in one OASIS request
+    @support_date_range(frequency="30D")
     def get_renewables_hourly(
         self,
         date: str | pd.Timestamp,
@@ -1114,12 +1132,20 @@ class CAISO(ISOBase):
         if date == "latest":
             raise NotSupported(LATEST_NOT_SUPPORTED)
 
+        end = self._end_of_requested_day(date, end)
+        # OASIS reads the window an hour late for some days, such as 2025-11-24 and
+        # 2026-11-01, and leaves out the first hour
         df = self._get_oasis_dataset_or_raise(
             dataset="renewables",
-            date=date,
+            date=date - pd.Timedelta(hours=1),
             end=end,
             verbose=verbose,
         )
+        df = df[(df["Interval Start"] >= date) & (df["Interval Start"] < end)]
+        if df.empty:
+            raise NoDataFoundException(
+                f"No renewables data found for start date: {date} and end date: {end}",
+            )
         return self._process_renewables_hourly(df)
 
     def get_renewables_forecast_dam(
@@ -1439,6 +1465,9 @@ class CAISO(ISOBase):
         Returns:
             pandas.DataFrame: hourly EDAM wind and solar forecasts by BAA
         """
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         rows = self._fetch_edam_wind_solar_forecast_xml(
             date=date,
             end=end,
@@ -1728,6 +1757,10 @@ class CAISO(ISOBase):
             values=PRICE_COL,
             aggfunc="first",
         )
+
+        # Older day-ahead files for all nodes leave out this component, which was zero
+        if market == Markets.DAY_AHEAD_HOURLY and "MGHG" not in df.columns:
+            df["MGHG"] = 0.0
 
         df = df.reset_index().rename(
             columns={
@@ -2221,6 +2254,9 @@ class CAISO(ISOBase):
             },
         )
 
+        # OASIS ends the day an hour off midnight on the days clocks change
+        df["Interval End"] = df["Interval Start"] + pd.DateOffset(days=1)
+
         df = df[
             [
                 "Time",
@@ -2358,6 +2394,9 @@ class CAISO(ISOBase):
         Returns:
             A DataFrame of curtailment data.
         """
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         date = date.normalize()
 
         if date > pd.Timestamp("2025-05-31", tz=self.default_timezone):
@@ -2551,17 +2590,13 @@ class CAISO(ISOBase):
             (Interval Start, Publish Time, Trading Hub), with outage MW by
             fuel category in separate columns.
         """
-        df = self.get_oasis_dataset(
+        df = self._get_oasis_dataset_or_raise(
             dataset="aggregated_generation_outages",
             date=date,
             end=end,
-            raw_data=False,
             sleep=sleep,
             verbose=verbose,
         )
-
-        if df.empty:
-            return df
 
         df["Publish Time"] = pd.to_datetime(
             df["REPORT_DATE_GMT"],
@@ -2669,17 +2704,19 @@ class CAISO(ISOBase):
         Returns:
             pandas.DataFrame: A DataFrame of real-time 15-minute AS prices
         """
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         if end is None and not isinstance(date, tuple):
             date_ts = utils._handle_date(date, self.default_timezone)
             end = date_ts + pd.DateOffset(days=1)
 
-        df = self.get_oasis_dataset(
+        df = self._get_oasis_dataset_or_raise(
             dataset="as_clearing_prices_real_time_15_min",
             date=date,
             end=end,
             sleep=sleep,
             verbose=verbose,
-            raw_data=False,
         )
 
         columns = [
@@ -2693,9 +2730,6 @@ class CAISO(ISOBase):
             "Regulation Up",
             "Spinning Reserves",
         ]
-
-        if df.empty:
-            return pd.DataFrame(columns=columns)
 
         df = df.rename(
             columns={
@@ -3011,6 +3045,8 @@ class CAISO(ISOBase):
                     keep="last",
                 )
         """
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
 
         # date must on or be after june 17, 2021
         if date.date() < pd.Timestamp("2021-06-17").date():
@@ -3917,12 +3953,16 @@ class CAISO(ISOBase):
 
     def get_caiso_renewables_report(
         self,
-        date: pd.Timestamp,
+        date: str | pd.Timestamp,
     ) -> dict[str, pd.DataFrame]:
         """
         Fetches the CAISO daily renewable report for a given date and extracts data from
         all the charts into wide dataframes.
         """
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
+        date = utils._handle_date(date, self.default_timezone)
         slug = date.strftime("%b-%d-%Y").lower()
         primary_url = (
             f"https://www.caiso.com/documents/daily-renewable-report-{slug}.html"

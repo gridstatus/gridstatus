@@ -32,9 +32,14 @@ class TestPJM(BaseTestISO):
     @pytest.mark.parametrize(
         "method",
         [
+            "get_as_market_results_real_time_hourly",
+            "get_cleared_virtuals_daily",
             "get_emergency_postings",
             "get_fuel_mix",
             "get_load",
+            "get_load_forecast",
+            "get_load_forecast_historical",
+            "get_marginal_emission_rates_5_min",
             "get_real_time_as_market_results",
             "get_regulation_prices_5_min",
         ],
@@ -1412,6 +1417,26 @@ class TestPJM(BaseTestISO):
                 end=range_end,
             )
 
+    def test_get_solar_generation_5_min_drops_extra_second(self):
+        rows = [
+            {"datetime_beginning_utc": "2026-12-26T11:00:01", "solar_generation_mw": 1},
+            {"datetime_beginning_utc": "2026-12-26T11:05:00", "solar_generation_mw": 2},
+        ]
+        with mock.patch.object(
+            self.iso,
+            "_make_api_call",
+            return_value={"totalRows": 2, "items": rows},
+        ):
+            df = self.iso.get_solar_generation_5_min("2026-12-26")
+
+        assert df["Interval Start"].tolist() == [
+            pd.Timestamp("2026-12-26 06:00", tz=self.iso.default_timezone),
+            pd.Timestamp("2026-12-26 06:05", tz=self.iso.default_timezone),
+        ]
+        assert (
+            df["Interval End"] == df["Interval Start"] + pd.Timedelta(minutes=5)
+        ).all()
+
     """get_wind_generation_instantaneous"""
 
     expected_wind_gen_cols = [
@@ -1732,6 +1757,24 @@ class TestPJM(BaseTestISO):
             start=range_start,
             end=range_end,
         )
+
+    def test_parse_wind_generation_by_area_without_south_or_other(self):
+        interval_start = pd.Timestamp("2012-01-01", tz=self.iso.default_timezone)
+        areas = ["MIDATL", "RFC", "RTO", "WEST"]
+        df = self.iso._parse_wind_generation_by_area(
+            pd.DataFrame(
+                {
+                    "Time": interval_start,
+                    "Interval Start": interval_start,
+                    "Interval End": interval_start + pd.Timedelta(hours=1),
+                    "area": areas,
+                    "wind_generation_mw": [172.0, 2788.0, 2788.0, 2616.0],
+                },
+            ),
+        )
+
+        assert df[["SOUTH", "OTHER"]].isna().all(axis=None)
+        assert (df[["SOUTH", "OTHER"]].dtypes == "float64").all()
 
     def test_get_solar_generation_by_area_day_without_other(self):
         # PJM has no solar generation for OTHER on this day
@@ -2116,6 +2159,10 @@ class TestPJM(BaseTestISO):
             interval_start = df.iloc[0, :]["Interval Start"]
             interval_end = df.iloc[0, :]["Interval End"]
             assert interval_end - interval_start == pd.Timedelta(hours=1)
+
+    def test_get_as_market_results_real_time_hourly_rejects_end_after_cutoff(self):
+        with pytest.raises(ValueError, match="End must be on or before"):
+            self.iso.get_as_market_results_real_time_hourly("2022-08-31", "2022-09-02")
 
     def test_get_as_market_results_real_time_hourly_historical_range(self):
         # Test a date range before Sep 1, 2022
@@ -3516,6 +3563,24 @@ class TestPJM(BaseTestISO):
             pd.Timestamp("2026-12-20 23:00", tz=self.iso.default_timezone),
         ]
 
+    def test_get_generation_capacity_daily_only_row_at_end(self):
+        rows = pd.DataFrame(
+            {
+                "bid_datetime_beginning_utc": ["2026-12-26T12:00:00"],
+                "eco_max": [150000.0],
+                "emerg_max": [160000.0],
+                "total_committed": [110000.0],
+            },
+        )
+        with (
+            mock.patch.object(self.iso, "_get_pjm_json", return_value=rows),
+            pytest.raises(NoDataFoundException),
+        ):
+            self.iso.get_generation_capacity_daily(
+                "2026-12-26 06:30",
+                "2026-12-26 07:00",
+            )
+
     """get_cleared_virtuals_daily"""
 
     expected_cleared_virtuals_daily_cols = [
@@ -4116,6 +4181,14 @@ class TestPJMDataMinerWindowEnd:
             "2026-09-20 12:02:31",
             tz="UTC",
         )
+
+    def test_only_row_at_end_is_no_data(self):
+        with pytest.raises(NoDataFoundException, match="No data found"):
+            self._call(
+                "2026-12-26 11:30:00",
+                "2026-12-26 12:00:00",
+                rows=["2026-12-26T12:00:00"],
+            )
 
     def test_end_in_the_repeated_hour_is_rounded_in_utc(self):
         df, calls = self._call(

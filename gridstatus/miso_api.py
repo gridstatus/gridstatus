@@ -42,8 +42,12 @@ REQUEST_TIMEOUT = (CONNECT_TIMEOUT_SECONDS, READ_TIMEOUT_SECONDS)
 # wait the whole read timeout
 MAX_TIMEOUT_RETRIES = 2
 
-# In the body of the 400 MISO answers for a day it hasn't published
-UNPUBLISHED_DAY_REASON = "data not available yet"
+# In the body of the 400 MISO answers for a day it has no data for
+NO_DATA_REASONS = (
+    "data not available yet",
+    "Init date must be before today",
+    "Forecast date must be within 7 days of the init date",
+)
 
 logger = setup_gs_logger()
 
@@ -233,6 +237,9 @@ class MISOAPI:
         verbose: bool = False,
         **kwargs: Any,
     ) -> pd.DataFrame:
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         data_lists = retrieval_func(date, end, verbose=verbose, **kwargs)
 
         data_list = self._flatten(data_lists)
@@ -520,7 +527,7 @@ class MISOAPI:
                 verbose=verbose,
             )
         except requests.HTTPError as error:
-            if UNPUBLISHED_DAY_REASON in error.response.text:
+            if any(reason in error.response.text for reason in NO_DATA_REASONS):
                 raise NoDataFoundException(f"No data yet at {url}") from error
             raise
 
@@ -834,6 +841,9 @@ class MISOAPI:
         end: str | pd.Timestamp | tuple[pd.Timestamp, pd.Timestamp] | None = None,
         verbose: bool = False,
     ) -> pd.DataFrame:
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         date_str = date.strftime("%Y-%m-%d")
 
         url = f"{BASE_LOAD_GENERATION_AND_INTERCHANGE_URL}/day-ahead/{date_str}/generation/fuel-type"
@@ -908,6 +918,9 @@ class MISOAPI:
         end: str | pd.Timestamp | tuple[pd.Timestamp, pd.Timestamp] | None = None,
         verbose: bool = False,
     ) -> pd.DataFrame:
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         date_str = date.strftime("%Y-%m-%d")
 
         url = f"{BASE_LOAD_GENERATION_AND_INTERCHANGE_URL}/real-time/{date_str}/generation/fuel-type"
@@ -1574,6 +1587,9 @@ class MISOAPI:
                 Defaults to 7 (the full mid-term horizon). Use 1 to fetch only the
                 first forecast day.
         """
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         publish_time = utils._handle_date(date, self.default_timezone).normalize()
         all_dfs: list[pd.DataFrame] = []
 
@@ -2200,6 +2216,9 @@ class MISOAPI:
         verbose: bool = False,
         **kwargs: Any,
     ) -> pd.DataFrame:
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         if use_daily_requests:
             if daily_retrieval_func is None:
                 raise ValueError(
@@ -2210,8 +2229,21 @@ class MISOAPI:
             data_lists = retrieval_func(date, end, verbose=verbose, **kwargs)
 
         data_list = self._flatten(data_lists)
+        data = self._process_as_mcp_data(data_list)
 
-        return self._process_as_mcp_data(data_list)
+        start, end = date if isinstance(date, tuple) else (date, end)
+        if use_daily_requests and end is not None:
+            # A daily request returns the whole day, so keep only the requested range
+            start = utils._handle_date(start, self.default_timezone)
+            is_end_today = end == "today"
+            end = utils._handle_date(end, self.default_timezone)
+            if is_end_today:
+                end += pd.DateOffset(days=1)
+            data = data[
+                (data["Interval End"] > start) & (data["Interval Start"] < end)
+            ].reset_index(drop=True)
+
+        return data
 
     @support_date_range(frequency="HOUR_START", return_raw=True)
     def _get_as_mcp_day_ahead(

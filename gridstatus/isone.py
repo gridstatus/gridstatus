@@ -236,6 +236,9 @@ class ISONE(ISOBase):
     @support_date_range(frequency="DAY_START")
     def get_btm_solar(self, date, end=None, verbose=False):
         """Return BTM solar at a previous date in 5 minute intervals"""
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         df = self._get_system_load(
             date,
             end=date,
@@ -256,6 +259,9 @@ class ISONE(ISOBase):
 
         A single date returns that day and the next. A range excludes its end date.
         """
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         if end is None:
             requests_by_day = [(date, date + pd.DateOffset(days=1))]
         else:

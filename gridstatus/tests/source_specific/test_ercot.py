@@ -112,25 +112,70 @@ class TestErcot(BaseTestISO):
     @pytest.mark.parametrize(
         "method",
         [
+            "get_3_day_highest_price_bids_selected_sced",
+            "get_3_day_highest_price_offered_sced",
+            "get_60_day_dam_disclosure",
+            "get_60_day_sced_disclosure",
+            "get_aggregate_gen_summary_2_day",
+            "get_aggregate_load_summary_2_day",
+            "get_aggregate_output_schedule_2_day",
+            "get_as_demand_curves_daily_ruc",
+            "get_as_demand_curves_dam_and_sced",
+            "get_as_demand_curves_hourly_ruc",
+            "get_as_demand_curves_weekly_ruc",
+            "get_as_deployment_factors_daily_ruc",
+            "get_as_deployment_factors_hourly_ruc",
+            "get_as_deployment_factors_projected",
+            "get_as_deployment_factors_weekly_ruc",
             "get_as_plan",
+            "get_as_prices",
+            "get_as_reports",
+            "get_as_reports_dam",
+            "get_as_reports_sced",
+            "get_as_total_capability",
             "get_ccp_resource_names",
+            "get_cop_adjustment_period_snapshot_60_day",
+            "get_dam_asdc_aggregated",
+            "get_dam_system_lambda",
+            "get_dam_total_as_sold",
+            "get_dam_total_energy_purchased",
+            "get_dam_total_energy_sold",
             "get_dc_tie_flow_real_time_5_min",
+            "get_highest_price_as_offer_selected",
+            "get_highest_price_as_offer_selected_dam",
+            "get_highest_price_as_offer_selected_sced",
+            "get_hourly_load_post_settlements",
             "get_hourly_resource_outage_capacity",
             "get_hub_name_dc_ties",
+            "get_indicative_lmp_by_settlement_point",
+            "get_indicative_mcpc_rtd",
             "get_lmp",
             "get_lmp_by_bus",
+            "get_lmp_by_bus_dam",
             "get_lmp_by_settlement_point",
             "get_load",
+            "get_load_by_forecast_zone",
+            "get_load_by_weather_zone",
             "get_load_forecast_by_model",
             "get_load_forecast_by_weather_zone_5_min",
+            "get_mcpc_dam",
+            "get_mcpc_real_time_15_min",
+            "get_mcpc_sced",
             "get_noie_mapping",
+            "get_operations_messages",
             "get_planned_outage_capacity_7_day",
             "get_planned_outage_capacity_future",
+            "get_real_time_adders",
             "get_resource_node_to_unit",
+            "get_sced_system_lambda",
             "get_settlement_points_electrical_bus_mapping",
+            "get_shadow_prices_dam",
             "get_short_term_system_adequacy",
             "get_solar_actual_and_forecast_by_geographical_region_hourly",
             "get_solar_actual_and_forecast_hourly",
+            "get_system_wide_actual_load",
+            "get_temperature_forecast_by_weather_zone",
+            "get_unplanned_resource_outages",
             "get_wind_actual_and_forecast_by_geographical_region_hourly",
             "get_wind_actual_and_forecast_hourly",
         ],
@@ -478,6 +523,21 @@ class TestErcot(BaseTestISO):
 
         assert len(df) == 1
         assert df["Notice"].iloc[0] == "In range"
+
+    def test_get_operations_messages_historical_no_messages_in_range(self):
+        with (
+            mock.patch.object(
+                self.iso,
+                "_get_wayback_snapshots",
+                return_value=["20260414000000"],
+            ),
+            mock.patch(
+                "gridstatus.ercot.pd.read_html",
+                return_value=[self.SAMPLE_OPS_MESSAGES_DF.copy()],
+            ),
+            pytest.raises(NoDataFoundException),
+        ):
+            self.iso.get_operations_messages("2026-04-01", end="2026-04-02")
 
     def test_get_operations_messages_historical_wayback(self):
         with api_vcr.use_cassette(
@@ -4180,6 +4240,22 @@ class TestErcot(BaseTestISO):
         assert df["Interval Start"].is_unique
         assert df["Interval Start"].is_monotonic_increasing
 
+    def test_get_hourly_load_post_settlements_range_after_last_published_month(self):
+        """ERCOT's file for the current year ends a month or so in the past."""
+        published = self._fake_post_settlements_year(2026)
+        published = published[
+            published["Interval Start"] < pd.Timestamp("2026-12-01", tz="US/Central")
+        ]
+        with (
+            mock.patch.object(
+                self.iso,
+                "_download_post_settlements_load_file",
+                return_value=published,
+            ),
+            pytest.raises(NoDataFoundException),
+        ):
+            self.iso.get_hourly_load_post_settlements("2026-12-26", "2026-12-27")
+
     def test_get_hourly_load_post_settlements_single_date_returns_whole_year(self):
         with mock.patch.object(
             self.iso,
@@ -4257,6 +4333,68 @@ class TestErcot(BaseTestISO):
             pytest.raises(NoDataFoundException),
         ):
             self.iso.get_hourly_load_post_settlements("2027-01-01")
+
+    @pytest.mark.parametrize(
+        "method",
+        [
+            "get_dam_asdc_aggregated",
+            "get_lmp_by_bus_dam",
+            "get_mcpc_dam",
+            "get_shadow_prices_dam",
+        ],
+    )
+    @pytest.mark.parametrize(
+        ("date", "end", "delivery_days"),
+        [
+            ("2026-12-26 06:00", "2026-12-26 09:00", [26]),
+            ("2026-12-26 18:00", "2026-12-27 00:00", [26]),
+            ("2026-12-26 18:00", "2026-12-27 02:00", [26, 27]),
+            ("2026-12-26", "2026-12-28", [26, 27]),
+        ],
+    )
+    def test_dam_range_reads_the_report_of_each_delivery_day(
+        self,
+        method,
+        date,
+        end,
+        delivery_days,
+    ):
+        """Reports are published around 1 PM on the day before delivery, so a range
+        that covers part of a day used to miss the report for that day."""
+        listing = {
+            "ListDocsByRptTypeRes": {
+                "DocumentList": [
+                    {
+                        "Document": {
+                            "DocID": str(delivery_day),
+                            "FriendlyName": "report_csv",
+                            "ConstructedName": "report_csv.zip",
+                            "PublishDate": f"2026-12-{delivery_day - 1}T13:00:00-06:00",
+                        },
+                    }
+                    for delivery_day in range(24, 30)
+                ],
+            },
+        }
+
+        class StopBeforeDownload(Exception):
+            pass
+
+        with (
+            mock.patch.object(self.iso, "_get_json", return_value=listing),
+            mock.patch.object(
+                self.iso,
+                "read_docs",
+                side_effect=StopBeforeDownload,
+            ) as read_docs,
+            pytest.raises(StopBeforeDownload),
+        ):
+            getattr(self.iso, method)(date, end=end, error="raise")
+
+        documents = read_docs.call_args.args[0]
+        assert [document.publish_date.day + 1 for document in documents] == (
+            delivery_days
+        )
 
     """get_mcpc_dam"""
 

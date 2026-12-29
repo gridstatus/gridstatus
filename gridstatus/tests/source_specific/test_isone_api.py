@@ -1,4 +1,4 @@
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import numpy as np
 import pandas as pd
@@ -113,6 +113,7 @@ class TestISONEAPI(TestHelperMixin):
             "get_load_forecast_hourly",
             "get_load_hourly",
             "get_marginal_fuel_type",
+            "get_morning_report",
             "get_realtime_hourly_demand",
             "get_regulation_clearing_prices_real_time_5_min",
             "get_reliability_region_load_forecast",
@@ -132,6 +133,26 @@ class TestISONEAPI(TestHelperMixin):
         assert self.iso.max_retries == 2
         assert self.iso.username is not None
         assert self.iso.password is not None
+
+    def test_rate_limited_request_logs_a_warning_and_retries(self, caplog):
+        responses = [Mock(status_code=429), Mock(status_code=200)]
+        with (
+            patch("gridstatus.isone_api.isone_api.requests.get", side_effect=responses),
+            patch("gridstatus.isone_api.isone_api.time.sleep"),
+        ):
+            result = self.iso.make_api_call("https://example.com/rate-limited")
+
+        assert result is responses[1].json.return_value
+        assert "Rate-limited" in caplog.text
+
+    def test_get_location_by_id_unknown_location_raises_no_data_found(self):
+        # ISO-NE answers an unknown ID with an empty 204 response
+        with patch(
+            "gridstatus.isone_api.isone_api.requests.get",
+            return_value=Mock(status_code=204),
+        ):
+            with pytest.raises(NoDataFoundException):
+                self.iso.get_location_by_id(999999)
 
     def test_get_locations(self):
         with api_vcr.use_cassette("test_get_locations.yaml"):

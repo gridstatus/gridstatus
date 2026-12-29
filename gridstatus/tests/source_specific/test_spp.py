@@ -2,6 +2,8 @@ import contextlib
 import io
 import json
 import threading
+import urllib.error
+import zipfile
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from typing import ClassVar
@@ -71,6 +73,8 @@ class TestSPP(BaseTestISO):
         "method",
         [
             "get_binding_constraints_day_ahead_hourly",
+            "get_capacity_of_generation_on_outage",
+            "get_day_ahead_operating_reserve_prices",
             "get_interchange_real_time",
             "get_lmp_real_time_weis",
             "get_load",
@@ -85,12 +89,69 @@ class TestSPP(BaseTestISO):
             "get_solar_and_wind_forecast_by_reserve_zone",
             "get_solar_and_wind_forecast_mid_term",
             "get_solar_and_wind_forecast_short_term",
+            "get_ver_curtailments",
+            "get_ver_curtailments_by_baa",
             "get_west_interchange_real_time",
         ],
     )
     def test_latest_not_supported(self, method):
         with pytest.raises(NotSupported, match="latest"):
             getattr(self.iso, method)("latest")
+
+    def test_reserve_zone_forecast_file_without_baa_column(self):
+        """Files from before SPP's expansion into the west have no BAA column."""
+        file = pd.DataFrame(
+            {
+                "IntervalEnd": ["11/24/2025 01:00:00", "11/24/2025 01:00:00"],
+                " GMTIntervalEnd": ["11/24/2025 07:00:00", "11/24/2025 07:00:00"],
+                " ReserveZone": [1, 2],
+                " WindForecastMW": [100.0, 200.0],
+                " WindActualMW": [110.0, 210.0],
+                " SolarForecastMW": [0.0, 0.0],
+                " SolarActualMW": [0.0, 0.0],
+            },
+        )
+        with patch("gridstatus.spp.pd.read_csv", return_value=file):
+            df = self.iso.get_solar_and_wind_forecast_by_reserve_zone("2025-11-24")
+
+        assert df["BAA"].tolist() == ["SPP", "SPP"]
+        assert df["Reserve Zone"].tolist() == [1, 2]
+        assert df["Wind Forecast"].tolist() == [100.0, 200.0]
+
+    def test_latest_not_supported_with_daily_lmp_files(self):
+        with pytest.raises(NotSupported, match="daily files"):
+            self.iso.get_lmp_real_time_5_min_by_location("latest", use_daily_files=True)
+
+    @pytest.mark.parametrize(
+        "method",
+        [
+            "get_capacity_of_generation_on_outage",
+            "get_day_ahead_operating_reserve_prices",
+            "get_hourly_load",
+            "get_lmp_day_ahead_hourly",
+            "get_lmp_day_ahead_hourly_by_bus",
+            "get_market_clearing_day_ahead",
+            "get_market_clearing_real_time",
+            "get_solar_and_wind_forecast_short_term",
+            "get_ver_curtailments",
+            "get_ver_curtailments_by_baa",
+        ],
+    )
+    @pytest.mark.parametrize("status", [404, 503])
+    def test_only_a_missing_file_is_no_data(self, method, status):
+        answer = urllib.error.HTTPError(
+            "https://portal.spp.org",
+            status,
+            "",
+            None,
+            None,
+        )
+        expected_error = (
+            NoDataFoundException if status == 404 else urllib.error.HTTPError
+        )
+        with patch("gridstatus.spp.pd.read_csv", side_effect=answer):
+            with pytest.raises(expected_error):
+                getattr(self.iso, method)("2026-12-10")
 
     def now(self):
         return pd.Timestamp.now(tz=self.iso.default_timezone)
@@ -2632,6 +2693,28 @@ class TestSPP(BaseTestISO):
 
         self._check_ver_curtailments(df)
 
+    def test_get_ver_curtailments_annual_counts_each_interval_once(self):
+        """SPP's zips have daily files and monthly files with the same rows."""
+        file = (
+            "GMTIntervalEnding,WindRedispatchCurtailments,WindManualCurtailments\n"
+            "06/10/2024 17:50:00,60.8,28.39\n"
+            "06/10/2024 17:55:00,50.0,20.0\n"
+        )
+        content = io.BytesIO()
+        with zipfile.ZipFile(content, "w") as archive:
+            archive.writestr("2024/06/VER-Curtailments-20240610.csv", file)
+            archive.writestr("2024/06/VER-Curtailments-MONTHLY-202406.csv", file)
+
+        with patch(
+            "gridstatus.utils.get_zip_folder",
+            side_effect=lambda *args, **kwargs: zipfile.ZipFile(content),
+        ):
+            total = self.iso.get_ver_curtailments_annual(2024)
+            by_baa = self.iso.get_ver_curtailments_by_baa_annual(2024)
+
+        assert total["Wind Redispatch Curtailments"].tolist() == [60.8, 50.0]
+        assert by_baa["Wind Redispatch Curtailments"].tolist() == [60.8, 50.0]
+
     def test_get_ver_curtailments_keeps_missing_values(self):
         # Files from before SPP published solar curtailments have no solar columns
         file = pd.DataFrame(
@@ -3404,6 +3487,127 @@ class TestSPP(BaseTestISO):
             inclusive="left",
         )
         assert df["Time"].drop_duplicates().tolist() == expected.tolist()
+
+    @pytest.mark.parametrize(
+        "method, file_prefix",
+        [
+            ("get_interchange_real_time", "TieFlows_SPP"),
+            ("get_west_interchange_real_time", "TieFlows_SWPW"),
+        ],
+    )
+    @pytest.mark.parametrize(
+        "now, start, end, last_time, expected_months",
+        [
+            # Inside the real-time endpoint's window, which starts 24 hours ago
+            (
+                "2026-05-15 10:00",
+                "2026-05-15 08:00",
+                "2026-05-15 10:00",
+                "2026-05-15 09:00",
+                [],
+            ),
+            # Polling for the last 24 hours, a few minutes after the last poll
+            (
+                "2026-05-15 10:00",
+                "2026-05-14 09:55",
+                "2026-05-17 10:00",
+                "2026-05-16 10:00",
+                [],
+            ),
+            # Yesterday, which the window holds only part of
+            (
+                "2026-05-15 10:00",
+                "2026-05-14",
+                "2026-05-15",
+                "2026-05-14 23:00",
+                ["May2026"],
+            ),
+            # From before the window until now
+            (
+                "2026-05-15 10:00",
+                "2026-05-10",
+                "2026-05-15 10:00",
+                "2026-05-15 09:00",
+                ["May2026"],
+            ),
+            # The last day of a month is in the next month's file
+            (
+                "2026-06-01 10:00",
+                "2026-05-30",
+                "2026-06-01 10:00",
+                "2026-06-01 09:00",
+                ["May2026", "Jun2026"],
+            ),
+        ],
+    )
+    def test_interchange_real_time_recent_range(
+        self,
+        method,
+        file_prefix,
+        now,
+        start,
+        end,
+        last_time,
+        expected_months,
+    ):
+        now = pd.Timestamp(now, tz="US/Central")
+        months_read = []
+
+        def read_monthly_file(url):
+            month = url.split("_")[-1].removesuffix(".csv")
+            months_read.append(month)
+            first = pd.Timestamp(month) - pd.Timedelta(days=1)
+            next_file = first + pd.offsets.MonthEnd(1)
+            today = now.tz_localize(None).normalize()
+            return self._fake_tie_flow_csv(
+                start=first,
+                end=min(next_file, today) - pd.Timedelta(hours=1),
+                frequency="1h",
+            )
+
+        window = self._fake_tie_flow_csv(
+            "GMTTime",
+            start=now.tz_localize(None) - pd.Timedelta(days=1),
+            end=now.tz_localize(None) + pd.Timedelta(days=1),
+            frequency="1h",
+        )
+        if method == "get_west_interchange_real_time":
+            regions = {"SPP_NSI": "SWPW NSI", "SPP_NAI": "SWPW NAI"}
+        else:
+            regions = {"SPP_NSI": "SPP NSI", "SPP_NAI": "SPP NAI"}
+        window = window.rename(columns=regions)
+
+        with (
+            time_machine.travel(now, tick=False),
+            patch("gridstatus.spp.pd.read_csv", side_effect=read_monthly_file),
+            patch.object(self.iso, "_read_interchange_trend", return_value=window),
+        ):
+            df = getattr(self.iso, method)(start, end=end, error="raise")
+
+        expected = pd.date_range(
+            pd.Timestamp(start).ceil("h"),
+            last_time,
+            freq="1h",
+            tz="US/Central",
+        )
+        assert df["Time"].tolist() == expected.repeat(2).tolist()
+        assert not df.duplicated(subset=["Time", "Region"]).any()
+        assert set(df["Region"]) == set(regions.values())
+        assert months_read == expected_months
+
+    def test_interchange_real_time_range_without_rows(self):
+        """SPP's March 2026 file for SWPW starts on March 25."""
+        with patch(
+            "gridstatus.spp.pd.read_csv",
+            return_value=self._fake_tie_flow_csv(
+                "GMTTIME",
+                start="2026-03-25",
+                end="2026-03-26",
+                frequency="1h",
+            ),
+        ):
+            with pytest.raises(NoDataFoundException):
+                self.iso.get_west_interchange_real_time("2026-03-08", end="2026-03-09")
 
     def test_interchange_real_time_drops_repeated_rows(self):
         day = self._fake_tie_flow_csv(start="2026-02-16", end="2026-02-16 23:59")

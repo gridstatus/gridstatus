@@ -818,6 +818,9 @@ class NYISO(ISOBase):
         scheduled: bool,
         verbose: bool,
     ) -> pd.DataFrame:
+        if day == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         filename = "SCLineOutages" if scheduled else "RTLineOutages"
         posting = OASIS_POSTINGS[filename]
         if day.date() < pd.Timestamp(posting.first_date).date():
@@ -860,6 +863,9 @@ class NYISO(ISOBase):
         files retain that time in their ZIP entry with two-second precision.
         Set archive=True to use that same timestamp for recent reports and replays.
         """
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         day = date.normalize()
         recent = pd.Timestamp.now(tz=self.default_timezone).normalize() - pd.DateOffset(
             days=7,
@@ -1585,9 +1591,11 @@ class NYISO(ISOBase):
 
         # fix extra space in column name
 
+        queue["Type/ Fuel"] = queue["Type/ Fuel"].str.strip()
         queue["Type/ Fuel"] = queue["Type/ Fuel"].map(
             {
                 "S": "Solar",
+                "Solar": "Solar",
                 "ES": "Energy Storage",
                 "W": "Wind",
                 "AC": "AC Transmission",
@@ -1914,6 +1922,9 @@ class NYISO(ISOBase):
             pandas.DataFrame: the downloaded data
 
         """
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         if filename is None:
             filename = dataset_name
 
@@ -2389,6 +2400,9 @@ class NYISO(ISOBase):
         end: pd.Timestamp | None = None,
         verbose: bool = False,
     ) -> pd.DataFrame:
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         # zip/csv are named ace-<YYYYMM01> rather than the usual <YYYYMMDD>.
         date = gridstatus.utils._handle_date(date, self.default_timezone)
         month = date.strftime("%Y%m01")

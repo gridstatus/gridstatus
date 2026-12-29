@@ -833,7 +833,8 @@ class AESO:
             ]
         ]
 
-    @support_date_range(frequency="31D")
+    # The API takes at most 31 days, and an end during a day adds one
+    @support_date_range(frequency="30D")
     def get_generator_outages_hourly(
         self,
         date: str | pd.Timestamp | tuple[pd.Timestamp, pd.Timestamp],
@@ -869,7 +870,11 @@ class AESO:
 
         endpoint = f"aiesgencapacity-api/v1/AIESGenCapacity?startDate={start_date.strftime('%Y-%m-%d')}"
         if end_date:
-            endpoint += f"&endDate={end_date.strftime('%Y-%m-%d')}"
+            # The API leaves out the end day, so an end during a day needs the next one
+            api_end_date = end_date.normalize()
+            if api_end_date < end_date:
+                api_end_date += pd.DateOffset(days=1)
+            endpoint += f"&endDate={api_end_date.strftime('%Y-%m-%d')}"
         data = self._make_request(endpoint)
 
         fuel_type_mapping = {
@@ -925,6 +930,14 @@ class AESO:
                 rows.append(row)
 
         df = pd.DataFrame(rows)
+        if end_date:
+            df = df[
+                (df["Interval Start"] >= start_date) & (df["Interval Start"] < end_date)
+            ]
+            if df.empty:
+                raise NoDataFoundException(
+                    f"No generator outage data found between {start_date} and {end_date}",
+                )
 
         current_time = pd.Timestamp.now(tz=self.default_timezone).floor("h")
         df["Publish Time"] = df.apply(
@@ -1024,6 +1037,9 @@ class AESO:
         if date == "latest":
             raise NotSupported(LATEST_NOT_SUPPORTED)
         else:
+            if isinstance(date, tuple):
+                date, end = date
+
             # NB: For historical data, we need to navigate backwards through Previous Version links
             # as there doesn't seem to be a better way to do it.
             start_date = pd.Timestamp(date)
@@ -1034,7 +1050,7 @@ class AESO:
             if end_date.date() < earliest_available.date() or (
                 start_date.date() < earliest_available.date() and end_date is None
             ):
-                raise ValueError(
+                raise NoDataFoundException(
                     f"Requested date range is before available data. "
                     f"Transmission outage data is only available from {earliest_available.date()} onwards. "
                     f"Requested: {start_date.date()} to {end_date.date()}",
@@ -1055,6 +1071,7 @@ class AESO:
             )
             historical_files = []
             jumped_to_archives = False
+            navigation_error = None
 
             for _ in range(
                 self.MAX_NAVIGATION_ATTEMPTS,
@@ -1151,10 +1168,18 @@ class AESO:
 
                 except Exception as e:
                     logger.error(f"Error accessing {current_url}: {e}")
+                    navigation_error = e
                     break
 
             if not historical_files:
-                raise ValueError("No historical files found")
+                if navigation_error:
+                    raise ValueError(
+                        "No historical files found",
+                    ) from navigation_error
+                raise NoDataFoundException(
+                    f"No transmission outage report was published from "
+                    f"{start_date.date()} to {end_date.date()}",
+                )
 
             logger.info(f"Found {len(historical_files)} historical files to process")
             all_dfs = []
@@ -1217,7 +1242,7 @@ class AESO:
         else:
             return f"http://ets.aeso.ca/outage_reports/{csv_href}"
 
-    @support_date_range(frequency=None)
+    @support_date_range(frequency=None, default_error="raise")
     def get_wind_forecast_12_hour(
         self,
         date: str | pd.Timestamp | tuple[pd.Timestamp, pd.Timestamp],
@@ -1242,7 +1267,7 @@ class AESO:
                 "Historical data is not supported for 12-hour wind forecasts at this time.",
             )
 
-    @support_date_range(frequency=None)
+    @support_date_range(frequency=None, default_error="raise")
     def get_wind_forecast_7_day(
         self,
         date: str | pd.Timestamp | tuple[pd.Timestamp, pd.Timestamp],
@@ -1278,7 +1303,7 @@ class AESO:
                 end=end,
             )
 
-    @support_date_range(frequency=None)
+    @support_date_range(frequency=None, default_error="raise")
     def get_solar_forecast_12_hour(
         self,
         date: str | pd.Timestamp | tuple[pd.Timestamp, pd.Timestamp],
@@ -1303,7 +1328,7 @@ class AESO:
                 "Historical data is not supported for 12-hour solar forecasts at this time.",
             )
 
-    @support_date_range(frequency=None)
+    @support_date_range(frequency=None, default_error="raise")
     def get_solar_forecast_7_day(
         self,
         date: str | pd.Timestamp | tuple[pd.Timestamp, pd.Timestamp],
@@ -1474,10 +1499,13 @@ class AESO:
         df["Interval End"] = df["Interval Start"] + pd.Timedelta(hours=1)
         df["Publish Time"] = df["Interval Start"] - pd.Timedelta(hours=24)
 
-        if end:
-            df = df[(df["Interval Start"] >= date) & (df["Interval Start"] < end)]
-        else:
-            df = df[df["Interval Start"] >= date]
+        if end is None:
+            end = date.normalize() + pd.DateOffset(days=1)
+        df = df[(df["Interval Start"] >= date) & (df["Interval Start"] < end)]
+        if df.empty:
+            raise NoDataFoundException(
+                f"No historical {forecast_type} forecast data found for {date}",
+            )
 
         df = df.rename(
             columns={
@@ -1533,7 +1561,7 @@ class AESO:
             .reset_index(drop=True)
         )
 
-    @support_date_range(frequency=None)
+    @support_date_range(frequency=None, default_error="raise")
     def get_wind_hourly(
         self,
         date: str | pd.Timestamp | tuple[pd.Timestamp, pd.Timestamp],
@@ -1567,7 +1595,7 @@ class AESO:
                 end=end,
             )
 
-    @support_date_range(frequency=None)
+    @support_date_range(frequency=None, default_error="raise")
     def get_solar_hourly(
         self,
         date: str | pd.Timestamp | tuple[pd.Timestamp, pd.Timestamp],
@@ -1601,7 +1629,7 @@ class AESO:
                 end=end,
             )
 
-    @support_date_range(frequency=None)
+    @support_date_range(frequency=None, default_error="raise")
     def get_wind_10_min(
         self,
         date: str | pd.Timestamp | tuple[pd.Timestamp, pd.Timestamp],
@@ -1624,7 +1652,7 @@ class AESO:
                 "Historical data is not supported for 10-minute wind generation. Use get_wind_hourly for historical data.",
             )
 
-    @support_date_range(frequency=None)
+    @support_date_range(frequency=None, default_error="raise")
     def get_solar_10_min(
         self,
         date: str | pd.Timestamp | tuple[pd.Timestamp, pd.Timestamp],
@@ -1747,10 +1775,13 @@ class AESO:
 
         df["Interval End"] = df["Interval Start"] + pd.Timedelta(hours=1)
 
-        if end:
-            df = df[(df["Interval Start"] >= date) & (df["Interval Start"] < end)]
-        else:
-            df = df[df["Interval Start"] >= date]
+        if end is None:
+            end = date.normalize() + pd.DateOffset(days=1)
+        df = df[(df["Interval Start"] >= date) & (df["Interval Start"] < end)]
+        if df.empty:
+            raise NoDataFoundException(
+                f"No historical {generation_type} generation data found for {date}",
+            )
 
         df = df.rename(
             columns={

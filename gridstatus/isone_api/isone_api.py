@@ -181,10 +181,9 @@ class ISONEAPI:
             if response.status_code == 200:
                 break
             elif response.status_code == 429 and retries <= self.max_retries:
-                log.warn(
+                log.warning(
                     f"Warn: Rate-limited: waiting {delay} seconds before retry {retries}/{self.max_retries} "
                     f"requesting url: {url} with params: {api_params}",
-                    verbose,
                 )
                 time.sleep(delay)
                 delay *= 2
@@ -555,7 +554,13 @@ class ISONEAPI:
             pandas.DataFrame: A DataFrame containing the location information.
         """
         url = f"{self.base_url}/locations/{location_id}"
-        response = self.make_api_call(url)
+        try:
+            response = self.make_api_call(url)
+        except requests.HTTPError as error:
+            # An unknown ID gets an empty 204 response
+            if error.response.status_code != 204:
+                raise
+            response = {}
 
         if "Location" not in response:
             raise NoDataFoundException(f"No data found for location ID: {location_id}")
@@ -684,6 +689,9 @@ class ISONEAPI:
         verbose: bool = False,
     ) -> pd.DataFrame:
         """Get ISO-NE's daily morning report for the operating day."""
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         url = f"{self.base_url}/morningreport/day/{date.strftime('%Y%m%d')}/all"
         response = self.make_api_call(url, verbose=verbose)
         reports = self._prepare_records(

@@ -56,6 +56,10 @@ class TestMISO(BaseTestISO):
     @pytest.mark.parametrize(
         "method",
         [
+            "get_binding_constraint_overrides_real_time_5_min",
+            "get_binding_constraints_day_ahead_hourly",
+            "get_binding_constraints_real_time_5_min",
+            "get_binding_constraints_supplemental",
             "get_fuel_mix",
             "get_generation_outages_estimated",
             "get_generation_outages_forecast",
@@ -65,7 +69,13 @@ class TestMISO(BaseTestISO):
             "get_load",
             "get_load_forecast",
             "get_look_ahead_hourly",
+            "get_multiday_operating_margin",
+            "get_multiday_operating_margin_regional",
+            "get_reserve_product_binding_constraints_day_ahead_hourly",
+            "get_reserve_product_binding_constraints_real_time_5_min",
             "get_solar_forecast",
+            "get_subregional_power_balance_constraints_day_ahead_hourly",
+            "get_subregional_power_balance_constraints_real_time_5_min",
             "get_wind_forecast",
             "get_zonal_load_hourly",
         ],
@@ -73,6 +83,18 @@ class TestMISO(BaseTestISO):
     def test_latest_not_supported(self, method):
         with pytest.raises(NotSupported, match="latest"):
             getattr(self.iso, method)("latest")
+
+    @pytest.mark.parametrize(
+        "method",
+        [
+            "get_area_control_error",
+            "get_binding_constraints_real_time_intraday",
+            "get_interchange_5_min",
+        ],
+    )
+    def test_date_range_not_supported_when_only_latest_is(self, method):
+        with pytest.raises(NotSupported, match="latest"):
+            getattr(self.iso, method)("2026-12-26", end="2026-12-27")
 
     def _wait_for_rows(self, read_feed, get_rows):
         """MISO empties its feeds when it moves them to the new day, until the first
@@ -243,6 +265,7 @@ class TestMISO(BaseTestISO):
             "get_generation_outages_estimated",
             "get_generation_outages_forecast",
             "get_lmp_day_ahead_hourly",
+            "get_lmp_real_time_5_min_final",
             "get_lmp_real_time_hourly_final",
             "get_lmp_real_time_hourly_prelim",
             "get_multiday_operating_margin",
@@ -277,6 +300,15 @@ class TestMISO(BaseTestISO):
         urlopen, get = self._answer_with_status(500)
         with urlopen, get, pytest.raises((HTTPError, requests.HTTPError)):
             getattr(self.iso, method)("2024-03-27")
+
+    @pytest.mark.parametrize(
+        "status_code,error",
+        [(404, NoDataFoundException), (503, requests.HTTPError)],
+    )
+    def test_get_historical_zonal_load_hourly_http_errors(self, status_code, error):
+        _, get = self._answer_with_status(status_code)
+        with get, pytest.raises(error):
+            self.iso.get_historical_zonal_load_hourly(2020)
 
     """get_lmp_real_time_5_min_final"""
 
@@ -1372,8 +1404,8 @@ class TestMISO(BaseTestISO):
             ]
 
             if not df.empty:
-                assert min(df["Interval End"]).year == year
-                assert max(df["Interval End"]).year == year
+                assert min(df["Interval Start"]).year == year
+                assert max(df["Interval Start"]).year == year
             else:
                 pytest.skip(
                     "No data available for this date range, so skipping data-comparison assertions",
@@ -1565,6 +1597,74 @@ MARKET_HOUR_EST, CONSTRAINT_NAME, PRELIMINARY_SHADOW_PRICE, CURVETYPE, BP1, PC1,
         assert df["Shadow Price"].notna().all()
         assert df["Constraint Description"].isna().all()
 
+    @staticmethod
+    def _real_time_constraint_report(hours_and_shadow_prices) -> bytes:
+        """A real-time constraint report for December 26, 2026."""
+        columns = [
+            "Flowgate NERC ID",
+            "Constraint ID",
+            "Constraint Name",
+            "Branch Name ( Branch Type / From CA / To CA )",
+            "Contingency Description",
+            "Hour of  Occurrence",
+            "Preliminary Shadow Price",
+            "Constraint Description",
+            "Override",
+            "Curve Type",
+            "BP1",
+            "PC1",
+            "BP2",
+            "PC2",
+            "Reason",
+        ]
+        workbook = openpyxl.Workbook()
+        sheet = workbook.active
+        sheet.append(["Binding Constraints Report - Real-Time Market"])
+        sheet.append(["Market Date: 12/26/2026"])
+        sheet.append(["Publish Date:  12/27/2026"])
+        sheet.append(columns)
+        for hour, shadow_price in hours_and_shadow_prices:
+            sheet.append(
+                [None, 1, "JAXV_N", "JAXV_N (LN)", "SYLVNX3", hour, shadow_price]
+                + [None, 0, "PERCENT", 100, 700, 102, 2000, None],
+            )
+        content = BytesIO()
+        workbook.save(content)
+        return content.getvalue()
+
+    @pytest.mark.parametrize(
+        "method,rows",
+        [
+            # Each report lists the interval that ends the market day in its own place
+            (
+                "get_binding_constraints_real_time_5_min",
+                [("00:00", -68.72), ("00:05", -12.5), ("23:55", -58.98)],
+            ),
+            (
+                "get_binding_constraint_overrides_real_time_5_min",
+                [("00:05", -12.5), ("23:55", -58.98), ("00:00", -68.72)],
+            ),
+        ],
+    )
+    def test_real_time_constraint_hour_zero_ends_the_market_day(self, method, rows):
+        with serve_report(self._real_time_constraint_report(rows)):
+            df = getattr(self.iso, method)("2026-12-26")
+
+        assert df["Interval Start"].tolist() == [
+            pd.Timestamp("2026-12-26 00:00", tz="EST"),
+            pd.Timestamp("2026-12-26 23:50", tz="EST"),
+            pd.Timestamp("2026-12-26 23:55", tz="EST"),
+        ]
+        assert df["Interval End"].iloc[-1] == pd.Timestamp("2026-12-27", tz="EST")
+        assert df["Preliminary Shadow Price"].tolist() == [-12.5, -58.98, -68.72]
+
+    def test_binding_constraint_overrides_without_overrides_keeps_types(self):
+        with serve_report(self._real_time_constraint_report([])):
+            df = self.iso.get_binding_constraint_overrides_real_time_5_min("2026-12-26")
+
+        assert df.empty
+        assert df["Override"].dtype == "int64"
+
     def test_binding_constraints_day_ahead_yearly_historical_layout(self):
         report = """Binding Constraints Report - Day-Ahead Market
 Publish Date: 12/30/2025
@@ -1607,7 +1707,7 @@ MISO MAKES NO REPRESENTATIONS OR WARRANTIES OF ANY KIND
 Publish Date: 01/01/2024
 Market Date,Flowgate NERCID,Constraint_ID,Constraint Name,Branch Name ( Branch Type / From CA / To CA ),Contingency Description,Hour of Occurrence,Preliminary Shadow Price,Constraint Description,Override,Curve Type,BP1,PC1,BP2,PC2
 1/1/2023,,363403,NIP1301G_GOODLAND_B_NO_1_XFMR,GOODLAND B NO_1_XFMR (XF/NIPS/*),REYNOLDS-GOODLAND & HOOSIER WIND,00:10,($72.31),,0,PERCENT,100.0,700.0,102.0,1000.0
-12/31/2023,5508,80559,NEBS56S40S55,SUB3456 NEBRCSUB3434_1 1 (LN/OPPD/OPPD),SUB3740-SUB3455 345,23:40,($388.35),,0,,,,,
+12/31/2023,5508,80559,NEBS56S40S55,SUB3456 NEBRCSUB3434_1 1 (LN/OPPD/OPPD),SUB3740-SUB3455 345,00:00,($388.35),,0,,,,,
 Yearly_RealTime_Binding_Constraints_v3.7
 MISO MAKES NO REPRESENTATIONS OR WARRANTIES OF ANY KIND
 """
@@ -1616,7 +1716,8 @@ MISO MAKES NO REPRESENTATIONS OR WARRANTIES OF ANY KIND
 
         assert df["Interval Start"].tolist() == [
             pd.Timestamp("2023-01-01 00:05", tz="EST"),
-            pd.Timestamp("2023-12-31 23:35", tz="EST"),
+            # The hour 00:00 ends the market day
+            pd.Timestamp("2023-12-31 23:55", tz="EST"),
         ]
         assert (df["Interval End"] - df["Interval Start"]).unique() == pd.Timedelta(
             "5min",

@@ -54,6 +54,7 @@ class TestIESO(BaseTestISO):
             "get_forecast_surplus_baseload_generation",
             "get_fuel_mix",
             "get_generator_report_hourly",
+            "get_hoep_historical_hourly",
             "get_hoep_real_time_hourly",
             "get_in_service_transmission_limits",
             "get_intertie_actual_schedule_flow_hourly",
@@ -76,7 +77,9 @@ class TestIESO(BaseTestISO):
             "get_lmp_real_time_operating_reserves",
             "get_load_zonal_5_min",
             "get_load_zonal_hourly",
+            "get_mcp_historical_5_min",
             "get_real_time_totals",
+            "get_resource_adequacy_report",
             "get_shadow_prices_day_ahead_hourly",
             "get_shadow_prices_real_time_5_min",
             "get_solar_embedded_forecast",
@@ -546,6 +549,53 @@ class TestIESO(BaseTestISO):
             for minutes in (0, 5)
         ]
 
+    def test_get_mcp_historical_5_min_thousands_separator_and_trailing_comma(
+        self,
+        monkeypatch,
+    ):
+        # Part of IESO's own 2015 file, whose rows end with a comma
+        rows = [
+            "\\\\Yearly Real Time Market Price Report,,,,,,,,,",
+            "\\\\Created at 2018-08-29 08:00:47,,,,,,,,,",
+            "\\\\For 2015,,,,,,,,,",
+            ",,,New-York,New-York,New-York,Ontario,Ontario,Ontario,Ontario",
+            "DELIVERY_DATE,DELIVERY_HOUR,INTERVAL,10N,30R,ENGY,10N,10S,30R,ENGY",
+            "2015-01-27,8,8,147.53,129.02,241.08,147.53,147.53,129.02,237.01,",
+            (
+                '2015-01-27,8,9,"1,000.00","1,000.00","1,004.07",'
+                '"1,000.00","1,000.00","1,000.00","1,000.00",'
+            ),
+        ]
+        file = "\n".join(rows)
+        monkeypatch.setattr(
+            "gridstatus.ieso.urlopen",
+            lambda url, timeout: BytesIO(file.encode()),
+        )
+
+        df = self.iso.get_mcp_historical_5_min("2015-01-27", end="2015-01-28")
+
+        start = pd.Timestamp("2015-01-27 07:35", tz=self.default_timezone)
+        assert df["Interval Start"].unique().tolist() == [
+            start,
+            start + pd.Timedelta(minutes=5),
+        ]
+        energy = df.set_index(["Location", "Interval Start"])["Energy"]
+        assert energy["New-York"].tolist() == [241.08, 1004.07]
+        assert energy["Ontario"].tolist() == [237.01, 1000.0]
+
+    """get_hoep_real_time_hourly"""
+
+    @pytest.mark.parametrize("end", [None, "2026-12-28"])
+    def test_get_hoep_real_time_hourly_no_file_raises_no_data(self, end, monkeypatch):
+        monkeypatch.setattr(
+            self.iso,
+            "_read_csv",
+            Mock(side_effect=NoDataFoundException),
+        )
+
+        with pytest.raises(NoDataFoundException):
+            self.iso.get_hoep_real_time_hourly("2026-12-26", end=end)
+
     """get_hoep_historical_hourly"""
 
     def test_get_hoep_historical_hourly_range_returns_only_the_range(self, monkeypatch):
@@ -566,6 +616,29 @@ class TestIESO(BaseTestISO):
             self.local_start_of_day("2024-02-01"),
             self.local_start_of_day("2024-02-02"),
         ]
+
+    def test_get_hoep_historical_hourly_thousands_separator(self, monkeypatch):
+        # Part of IESO's own 2015 file
+        rows = [
+            "\\\\Yearly HOEP OR Predispatch Report,,,,,,,,",
+            "\\\\Created at 2018-08-30 08:02:56,,,,,,,,",
+            "\\\\For 2015,,,,,,,,",
+            (
+                "Date,Hour,HOEP,Hour 1 Predispatch,Hour 2 Predispatch,"
+                "Hour 3 Predispatch,OR 10 Min Sync,OR 10 Min non-sync,OR 30 Min"
+            ),
+            "2015-02-20,7,96.01,100.26,87.46,85.7,,,",
+            '2015-02-20,8,"1,402.44",135.46,150,125.52,,,',
+        ]
+        file = "\n".join(rows)
+        monkeypatch.setattr(
+            "gridstatus.ieso.urlopen",
+            lambda url, timeout: BytesIO(file.encode()),
+        )
+
+        df = self.iso.get_hoep_historical_hourly("2015-02-20", end="2015-02-21")
+
+        assert df["HOEP"].tolist() == [96.01, 1402.44]
 
     def test_get_hoep_historical_hourly_date_range(self):
         start = pd.Timestamp("2024-02-01")
@@ -962,6 +1035,75 @@ class TestIESO(BaseTestISO):
             df = self.iso.get_resource_adequacy_report(start, vintage="all")
 
         assert df["Publish Time"].tolist() == [first, second]
+
+    @pytest.mark.parametrize(
+        ("method", "kwargs"),
+        [
+            ("get_resource_adequacy_report", {"vintage": "latest"}),
+            ("get_resource_adequacy_report", {"vintage": "all"}),
+            ("get_solar_embedded_forecast", {}),
+            ("get_wind_embedded_forecast", {}),
+            ("get_solar_market_participant_forecast", {}),
+            ("get_wind_market_participant_forecast", {}),
+            ("get_shadow_prices_real_time_5_min", {}),
+            ("get_shadow_prices_day_ahead_hourly", {}),
+        ],
+    )
+    @pytest.mark.parametrize("end", [None, "2025-11-26"])
+    def test_date_not_in_listing_raises_no_data(
+        self,
+        method,
+        kwargs,
+        end,
+        monkeypatch,
+    ):
+        monkeypatch.setattr(self.iso, "_request", Mock(return_value=Mock(text="")))
+
+        with pytest.raises(NoDataFoundException):
+            getattr(self.iso, method)("2025-11-24", end=end, **kwargs)
+
+    @pytest.mark.parametrize(
+        ("method", "kwargs", "name"),
+        [
+            (
+                "get_resource_adequacy_report",
+                {"date": "2026-12-20", "vintage": "latest"},
+                "PUB_Adequacy3_20261220.xml",
+            ),
+            (
+                "get_resource_adequacy_report",
+                {"date": "2026-12-20", "vintage": "all"},
+                "PUB_Adequacy3_20261220.xml",
+            ),
+            (
+                "get_resource_adequacy_report_by_last_modified",
+                {},
+                "PUB_Adequacy3_20261220.xml",
+            ),
+            (
+                "get_shadow_prices_real_time_5_min",
+                {"date": "2026-12-20"},
+                "PUB_RealtimeConstrShadowPrices_20261220.xml",
+            ),
+            (
+                "get_shadow_prices_day_ahead_hourly",
+                {"date": "2026-12-20"},
+                "PUB_DAConstrShadowPrices_20261220.xml",
+            ),
+        ],
+    )
+    def test_nothing_after_last_modified_raises_no_data(
+        self,
+        method,
+        kwargs,
+        name,
+        monkeypatch,
+    ):
+        listing = f'<a href="{name}">{name}</a>  25-Dec-2026 08:03  1.1M'
+        monkeypatch.setattr(self.iso, "_request", Mock(return_value=Mock(text=listing)))
+
+        with pytest.raises(NoDataFoundException):
+            getattr(self.iso, method)(last_modified="2026-12-26", **kwargs)
 
     def test_get_resource_adequacy_data_structure_map(self):
         data_map = RESOURCE_ADEQUACY_REPORT_DATA_STRUCTURE_MAP

@@ -38,12 +38,14 @@ class TestISONE(BaseTestISO):
     @pytest.mark.parametrize(
         "method,arguments",
         [
+            ("get_btm_solar", {}),
             ("get_fuel_mix", {}),
             ("get_lmp", {"market": Markets.REAL_TIME_5_MIN}),
             ("get_lmp", {"market": Markets.REAL_TIME_HOURLY}),
             ("get_lmp_real_time_5_min", {}),
             ("get_lmp_real_time_hourly", {}),
             ("get_load", {}),
+            ("get_load_forecast", {}),
             ("get_reserve_zone_prices_designations_real_time_5_min_final", {}),
             ("get_solar_forecast", {}),
             ("get_wind_forecast", {}),

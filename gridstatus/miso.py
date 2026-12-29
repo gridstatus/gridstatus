@@ -368,32 +368,21 @@ class MISO(ISOBase):
         url = f"https://docs.misoenergy.org/marketreports/{year}12_dfal_HIST_xls.zip"
         logger.info(f"Downloading historical zonal load data from {url}")
 
-        try:
-            response = requests.get(url)
-            if response.status_code == 404:
-                raise NoDataFoundException(
-                    f"No historical zonal load data found for year {year}",
+        response = requests.get(url)
+        with no_data_found_if_missing(url):
+            response.raise_for_status()
+
+        zip_data = io.BytesIO(response.content)
+
+        with zipfile.ZipFile(zip_data) as z:
+            excel_filename = z.namelist()[0]
+            with z.open(excel_filename) as excel_file:
+                df = pd.read_excel(
+                    excel_file,
+                    skiprows=5,
+                    skipfooter=2,
+                    dtype={"MarketDay": str, "HourEnding": str},
                 )
-
-            zip_data = io.BytesIO(response.content)
-
-            with zipfile.ZipFile(zip_data) as z:
-                excel_filename = z.namelist()[0]
-                with z.open(excel_filename) as excel_file:
-                    df = pd.read_excel(
-                        excel_file,
-                        skiprows=5,
-                        skipfooter=2,
-                        dtype={"MarketDay": str, "HourEnding": str},
-                    )
-        except urllib.error.HTTPError:
-            raise NoDataFoundException(
-                f"No historical zonal load data found for year {year}",
-            )
-        except Exception as e:
-            raise NoDataFoundException(
-                f"Error reading historical zonal load data for year {year}: {e!s}",
-            )
 
         # NB: The first row is sometimes a header row, so we drop it
         df = df[df["MarketDay"] != "MarketDay"]
@@ -603,11 +592,11 @@ class MISO(ISOBase):
 
         download_url = f"https://docs.misoenergy.org/marketreports/{date.strftime('%Y%m%d')}_5MIN_LMP.zip"
 
-        try:
-            with urllib.request.urlopen(download_url) as response:
-                content = response.read()
-        except urllib.error.HTTPError:
-            raise NoDataFoundException(f"No LMP data found for {date}")
+        with (
+            no_data_found_if_missing(download_url),
+            urllib.request.urlopen(download_url) as response,
+        ):
+            content = response.read()
 
         with zipfile.ZipFile(io.BytesIO(content)) as zip_file:
             csv_bytes = zip_file.read(zip_file.namelist()[0]).rstrip(b"\r\n")
@@ -1307,6 +1296,9 @@ class MISO(ISOBase):
         Returns:
             pandas.DataFrame: Supplemental binding constraints data
         """
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         query_date = date - pd.Timedelta("1D")
         url = f"https://docs.misoenergy.org/marketreports/{query_date.strftime('%Y%m%d')}_da_bcsf.xls"
         logger.info(f"Downloading supplemental binding constraints data from {url}")
@@ -1372,6 +1364,9 @@ class MISO(ISOBase):
         end: str | pd.Timestamp = None,
         verbose: bool = False,
     ) -> pd.DataFrame:
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         query_date = date - pd.Timedelta("1D")
         url = f"https://docs.misoenergy.org/marketreports/{query_date.strftime('%Y%m%d')}_da_bc.xls"
         logger.info(f"Downloading day-ahead binding constraints data from {url}")
@@ -1434,6 +1429,12 @@ class MISO(ISOBase):
         return pd.to_numeric(
             prices.str.replace(r"[$)]", "", regex=True).str.replace("(", "-"),
         )
+
+    def _parse_real_time_constraint_interval_end(self, labels: pd.Series) -> pd.Series:
+        """Convert a market date and hour. The hour 00:00 ends the market day."""
+        interval_end = pd.to_datetime(labels).dt.tz_localize(self.default_timezone)
+        is_midnight = interval_end == interval_end.dt.normalize()
+        return interval_end + pd.to_timedelta(is_midnight.astype(int), unit="D")
 
     # NOTE(kladar): Mostly this method is used for efficient backfilling
     def get_binding_constraints_day_ahead_yearly_historical(
@@ -1510,6 +1511,9 @@ class MISO(ISOBase):
         end: str | pd.Timestamp = None,
         verbose: bool = False,
     ) -> pd.DataFrame:
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         query_date = date - pd.Timedelta("1D")
         url = f"https://docs.misoenergy.org/marketreports/{query_date.strftime('%Y%m%d')}_da_pbc.csv"
         logger.info(
@@ -1594,6 +1598,9 @@ class MISO(ISOBase):
         end: str | pd.Timestamp = None,
         verbose: bool = False,
     ) -> pd.DataFrame:
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         query_date = date - pd.Timedelta("1D")
         url = f"https://docs.misoenergy.org/marketreports/{query_date.strftime('%Y%m%d')}_da_rpe.xls"
         logger.info(
@@ -1650,6 +1657,9 @@ class MISO(ISOBase):
         end: str | pd.Timestamp = None,
         verbose: bool = False,
     ) -> pd.DataFrame:
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         query_date = date + pd.Timedelta("1D")
         url = f"https://docs.misoenergy.org/marketreports/{query_date.strftime('%Y%m%d')}_rt_bc.xls"
         logger.info(f"Downloading real-time binding constraints data from {url}")
@@ -1672,17 +1682,17 @@ class MISO(ISOBase):
             },
         )
 
-        data["Interval End"] = pd.to_datetime(
+        data["Interval End"] = self._parse_real_time_constraint_interval_end(
             market_date.strftime("%Y-%m-%d")
             + " "
             + data[
                 "Hour of  Occurrence"
             ],  # NOTE(kladar): sic, there are two spaces between "Hour of" and "Occurrence"
-        ).dt.tz_localize(
-            self.default_timezone,
         )
 
         data["Interval Start"] = data["Interval End"] - pd.Timedelta(minutes=5)
+        # The report lists the rows that end the market day first
+        data = data.sort_values("Interval Start", kind="stable", ignore_index=True)
         data = data.rename(
             columns={
                 "Branch Name ( Branch Type / From CA / To CA )": "Branch Name",
@@ -1739,10 +1749,8 @@ class MISO(ISOBase):
         data = data.iloc[
             :-2
         ]  # NOTE(kladar): The last two rows are report descriptions and disclaimers
-        data["Interval End"] = pd.to_datetime(
+        data["Interval End"] = self._parse_real_time_constraint_interval_end(
             data["Market Date"] + " " + data["Hour of Occurrence"],
-        ).dt.tz_localize(
-            self.default_timezone,
         )
         data["Interval Start"] = data["Interval End"] - pd.Timedelta(minutes=5)
 
@@ -1790,6 +1798,9 @@ class MISO(ISOBase):
         end: str | pd.Timestamp = None,
         verbose: bool = False,
     ) -> pd.DataFrame:
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         query_date = date + pd.Timedelta("1D")
         url = f"https://docs.misoenergy.org/marketreports/{query_date.strftime('%Y%m%d')}_rt_or.xls"
         logger.info(
@@ -1814,13 +1825,16 @@ class MISO(ISOBase):
             },
         )
 
-        data["Interval End"] = pd.to_datetime(
+        # A report with no overrides has no values to infer the type from
+        data["Override"] = pd.to_numeric(data["Override"])
+
+        data["Interval End"] = self._parse_real_time_constraint_interval_end(
             market_date.strftime("%Y-%m-%d")
             + " "
             + data[
                 "Hour of  Occurrence"
             ],  # NOTE(kladar): sic, there are two spaces between "Hour of" and "Occurrence"
-        ).dt.tz_localize(self.default_timezone)
+        )
 
         data["Interval Start"] = data["Interval End"] - pd.Timedelta(minutes=5)
 
@@ -1856,6 +1870,9 @@ class MISO(ISOBase):
         end: str | pd.Timestamp = None,
         verbose: bool = False,
     ) -> pd.DataFrame:
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         query_date = date + pd.Timedelta("1D")
         url = f"https://docs.misoenergy.org/marketreports/{query_date.strftime('%Y%m%d')}_rt_pbc.csv"
         logger.info(
@@ -1938,6 +1955,9 @@ class MISO(ISOBase):
         end: str | pd.Timestamp = None,
         verbose: bool = False,
     ) -> pd.DataFrame:
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         query_date = date + pd.Timedelta("1D")
         url = f"https://docs.misoenergy.org/marketreports/{query_date.strftime('%Y%m%d')}_rt_rpe.xls"
         logger.info(
@@ -1980,7 +2000,7 @@ class MISO(ISOBase):
             ]
         ]
 
-    @support_date_range(frequency=None)
+    @support_date_range(frequency=None, default_error="raise")
     def get_binding_constraints_real_time_intraday(
         self,
         date: str | pd.Timestamp,
@@ -2164,7 +2184,7 @@ class MISO(ISOBase):
 
         return final_df
 
-    @support_date_range(frequency=None)
+    @support_date_range(frequency=None, default_error="raise")
     def get_interchange_5_min(
         self,
         date: str | pd.Timestamp,
@@ -2261,7 +2281,7 @@ class MISO(ISOBase):
             .reset_index(drop=True)
         )
 
-    @support_date_range(frequency=None)
+    @support_date_range(frequency=None, default_error="raise")
     def get_area_control_error(
         self,
         date: str | pd.Timestamp = "latest",
@@ -2333,6 +2353,9 @@ class MISO(ISOBase):
             committed/uncommitted resources, renewable forecasts, load projections,
             and operating margin calculations.
         """
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         url = f"https://docs.misoenergy.org/marketreports/{date.strftime('%Y%m%d')}_mom.xlsx"
 
         logger.info(f"Downloading multiday operating margin data from {url}")
@@ -2383,6 +2406,9 @@ class MISO(ISOBase):
             (NORTH, CENTRAL, NORTH+CENTRAL, SOUTH) including committed/uncommitted
             resources, renewable forecasts, load projections, and regional metrics.
         """
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         url = f"https://docs.misoenergy.org/marketreports/{date.strftime('%Y%m%d')}_mom.xlsx"
 
         logger.info(f"Downloading multiday operating margin data from {url}")

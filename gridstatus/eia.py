@@ -1125,10 +1125,14 @@ class EIA:
         # fill with np.nan if they don't exist.
         columns_to_fill = [
             "Balancing Authority Code",
+            "County",
             "DC Net Capacity",
+            "Latitude",
+            "Longitude",
             "Nameplate Capacity",
             "Nameplate Energy Capacity",
             "Net Winter Capacity",
+            "Sector",
             "Unit Code",
         ]
 

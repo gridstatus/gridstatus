@@ -719,8 +719,7 @@ def test_get_generators_relative_date():
 
 
 def test_get_generators_absolute_date_with_missing_columns():
-    # Older month where we have to fill in some columns with np.nan. This is also the
-    # first month with data that works in our parsing.
+    # Older month where we have to fill in some columns with np.nan
     date = pd.Timestamp("2015-12-22")
 
     with api_vcr.use_cassette(
@@ -796,6 +795,31 @@ def test_get_generators_keeps_generators_whose_id_is_na(monkeypatch):
         assert generators_with_status["Nameplate Capacity"].tolist() == [1.5, 150]
         balancing_authorities = generators_with_status["Balancing Authority Code"]
         assert balancing_authorities.isna().tolist() == [True, False]
+
+
+def test_handle_generator_data_fills_columns_missing_from_first_files():
+    # The files for July to November 2015 don't have these four columns
+    missing_columns = ["County", "Sector", "Latitude", "Longitude"]
+    raw = pd.DataFrame(
+        {
+            "Plant ID": [2],
+            "Plant Name": ["Bankhead Dam"],
+            "Generator ID": ["1"],
+        },
+    )
+    columns = ["Period", "Updated At", *raw.columns, *missing_columns]
+
+    df = EIA(api_key="test")._handle_generator_data(
+        raw,
+        period=datetime.date(2015, 7, 1),
+        updated_at=pd.Timestamp("2015-10-13 13:07:34", tz="UTC"),
+        columns=columns,
+        generator_status="operating",
+    )
+
+    assert df.columns.tolist() == columns
+    assert df["Plant ID"].tolist() == [2]
+    assert df[missing_columns].isna().all(axis=None)
 
 
 def test_handle_generator_data_drops_rows_with_blank_plant_id():

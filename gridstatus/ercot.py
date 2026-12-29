@@ -961,6 +961,9 @@ class Ercot(ISOBase):
             pandas.DataFrame
 
         """
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         # Use the html page for both today and yesterday to ensure all the
         # data is retrieved. The html page is updated every hour at 20 mins
         # past the hour but the report is only published once per dat at 0550 UTC.
@@ -1016,6 +1019,9 @@ class Ercot(ISOBase):
         Returns:
             pandas.DataFrame
         """
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         # Use the html page for both today and yesterday to ensure all the
         # data is retrieved.
         if utils.is_today(date, tz=self.default_timezone) or utils.is_yesterday(
@@ -1129,6 +1135,9 @@ class Ercot(ISOBase):
         Returns:
             pandas.DataFrame
         """
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         date = utils._handle_date(date, self.default_timezone)
 
         logger.info(f"Fetching historical load data for year {date.year}")
@@ -1140,6 +1149,10 @@ class Ercot(ISOBase):
         end = utils._handle_date(end, self.default_timezone)
 
         df = df[(df["Interval Start"] >= date) & (df["Interval Start"] < end)]
+        if df.empty:
+            raise NoDataFoundException(
+                f"No post settlements load between {date} and {end}",
+            )
 
         return df.reset_index(drop=True)
 
@@ -2496,6 +2509,19 @@ class Ercot(ISOBase):
 
         return df
 
+    @staticmethod
+    def _dam_publish_range(
+        date: pd.Timestamp,
+        end: pd.Timestamp,
+    ) -> tuple[pd.Timestamp, pd.Timestamp]:
+        """When the DAM reports for the delivery days from date to end were published.
+
+        Each report is published around midday on the day before delivery and holds a
+        whole day, so a range that covers part of a day needs that day's report.
+        """
+        last_delivery_day = (end - pd.Timedelta(nanoseconds=1)).normalize()
+        return date.normalize() - pd.DateOffset(days=1), last_delivery_day
+
     @support_date_range(frequency=None)
     def get_lmp_by_bus_dam(
         self,
@@ -2520,12 +2546,14 @@ class Ercot(ISOBase):
         Returns:
             pandas.DataFrame: A DataFrame with day-ahead LMPs by electrical bus
         """
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         # DAM data is published the day before delivery
         publish_date = date.normalize() - pd.DateOffset(days=1)
 
         if end is not None:
-            published_before = end - pd.DateOffset(days=1)
-            published_after = publish_date
+            published_after, published_before = self._dam_publish_range(date, end)
             publish_date = None
         else:
             published_before = None
@@ -2799,6 +2827,8 @@ class Ercot(ISOBase):
                 "Regulation Up", "Regulation Down", "Responsive Reserves", \
                 "ERCOT Contingency Reserve Service"
         """
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
 
         # subtract one day since it's the day ahead market happens on the day
         # before for the delivery day
@@ -2847,12 +2877,14 @@ class Ercot(ISOBase):
             pandas.DataFrame: A DataFrame with columns: Interval Start,
                 Interval End, AS Type, MCPC
         """
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         # DAM data is published the day before delivery
         publish_date = date.normalize() - pd.DateOffset(days=1)
 
         if end is not None:
-            published_before = end - pd.DateOffset(days=1)
-            published_after = publish_date
+            published_after, published_before = self._dam_publish_range(date, end)
             publish_date = None
         else:
             published_before = None
@@ -2920,12 +2952,14 @@ class Ercot(ISOBase):
         Returns:
             pandas.DataFrame: A DataFrame with day-ahead market shadow prices
         """
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         # DAM data is published the day before delivery
         publish_date = date.normalize() - pd.DateOffset(days=1)
 
         if end is not None:
-            published_before = end - pd.DateOffset(days=1)
-            published_after = publish_date
+            published_after, published_before = self._dam_publish_range(date, end)
             publish_date = None
         else:
             published_before = None
@@ -3177,6 +3211,8 @@ class Ercot(ISOBase):
                 "sced_smne", and (when available) "sced_esr", "sced_eoc_updates",
                 "sced_resource_as_offers", mapping to pandas.DataFrame objects
         """
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
 
         report_date = date + pd.DateOffset(days=60)
 
@@ -3736,6 +3772,8 @@ class Ercot(ISOBase):
                 list-of-lists per curve cell. CurveOutputFormat.PG_ARRAY_AS_STRING returns
                 PG array strings, using ~3x less peak memory.
         """
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
 
         report_date = date + pd.DateOffset(days=60)
 
@@ -4115,6 +4153,9 @@ class Ercot(ISOBase):
         Returns:
             pandas.DataFrame with columns Time, Notice, Type, Status.
         """
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         if date is None:
             return self._fetch_operations_messages_from_url(
                 self.OPERATIONS_MESSAGES_URL,
@@ -4165,6 +4206,10 @@ class Ercot(ISOBase):
             subset=["Time", "Notice"],
         )
         combined = combined[(combined["Time"] >= date) & (combined["Time"] < end)]
+        if combined.empty:
+            raise NoDataFoundException(
+                f"No operations messages found for {date} to {end}",
+            )
 
         return (
             combined[["Time", "Notice", "Type", "Status"]]
@@ -4916,6 +4961,9 @@ class Ercot(ISOBase):
             pandas.DataFrame: A DataFrame with unplanned resource outages
 
         """
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         docs = self._get_documents(
             report_type_id=UNPLANNED_RESOURCE_OUTAGES_REPORT_RTID,
             published_after=date,
@@ -5002,6 +5050,9 @@ class Ercot(ISOBase):
 
         Published with a 2 day delay around 3am central
         """
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         # This method is not supported starting with the file published on 2025-12-08
         # (with data for 2025-12-06)
         if date >= pd.Timestamp(
@@ -5190,6 +5241,9 @@ class Ercot(ISOBase):
         Returns:
             pandas.DataFrame: A DataFrame with DAM ancillary services reports
         """
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         doc = self._get_as_report_document(
             date=date,
             report_type_id=TWO_DAY_ANCILLARY_SERVICES_REPORTS_RTID,
@@ -5346,6 +5400,9 @@ class Ercot(ISOBase):
         Returns:
             pandas.DataFrame: A DataFrame with SCED ancillary services offers
         """
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         doc = self._get_as_report_document(
             date=date,
             report_type_id=TWO_DAY_SCED_ANCILLARY_SERVICES_REPORTS_RTID,
@@ -5473,6 +5530,9 @@ class Ercot(ISOBase):
         Returns:
             pandas.DataFrame: Aggregate generation summary by Area
         """
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         return self._get_2_day_rt_gen_load_reports(
             date=date,
             product="gen",
@@ -5498,6 +5558,9 @@ class Ercot(ISOBase):
         Returns:
             pandas.DataFrame: Aggregate load summary by Area
         """
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         return self._get_2_day_rt_gen_load_reports(
             date=date,
             product="load",
@@ -5523,6 +5586,9 @@ class Ercot(ISOBase):
         Returns:
             pandas.DataFrame: Aggregate output schedule by Area
         """
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         return self._get_2_day_rt_gen_load_reports(
             date=date,
             product="output_schedule",
@@ -5686,6 +5752,9 @@ class Ercot(ISOBase):
         Returns:
             pandas.DataFrame: A DataFrame with day-ahead market system lambda data
         """
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         # Subtract one day since this is the day ahead market
         date = date - pd.DateOffset(days=1)
 
@@ -5742,6 +5811,8 @@ class Ercot(ISOBase):
             pandas.DataFrame: A DataFrame
 
         """
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
 
         # no end, so assume requesting one day
         # use the timestamp from the friendly name
@@ -5888,6 +5959,9 @@ class Ercot(ISOBase):
         Returns:
             pandas.DataFrame: A DataFrameq
         """
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         # This report ends on 2025-12-05
         if date >= pd.Timestamp(
             "2025-12-06",
@@ -5964,6 +6038,9 @@ class Ercot(ISOBase):
                 - Total Offered Quantity
                 - Offered Quantities
         """
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         report_date = date.normalize() + pd.DateOffset(days=3)
 
         doc = self._get_document(
@@ -6031,6 +6108,9 @@ class Ercot(ISOBase):
                 - Total Offered Quantity
                 - Offered Quantities
         """
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         report_date = date.normalize() + pd.DateOffset(days=3)
 
         doc = self._get_document(
@@ -6091,6 +6171,9 @@ class Ercot(ISOBase):
             SCED Timestamp, QSE, DME, Load Resource,
             Highest Price Dispatched by SCED, Proxy Extension.
         """
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         report_date = date.normalize() + pd.DateOffset(days=3)
 
         doc = self._get_document(
@@ -6160,6 +6243,9 @@ class Ercot(ISOBase):
             SCED Timestamp, QSE, DME, Generation Resource, LMP,
             Proxy Extension, Power Balance Penalty Flag.
         """
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         report_date = date.normalize() + pd.DateOffset(days=3)
 
         doc = self._get_document(
@@ -7115,6 +7201,9 @@ class Ercot(ISOBase):
         Returns:
             pandas.DataFrame: A DataFrame with system actuals data
         """
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         report_type_id = SYSTEM_WIDE_ACTUALS_RTID
 
         if end is None:
@@ -7251,6 +7340,9 @@ class Ercot(ISOBase):
         Returns:
             pandas.DataFrame: A DataFrame with temperature forecast data
         """
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         # Set end to get a full day of published data
         if not end:
             end = date + pd.DateOffset(days=1)
@@ -7987,6 +8079,9 @@ class Ercot(ISOBase):
         end: str | pd.Timestamp | tuple[pd.Timestamp, pd.Timestamp] | None = None,
         verbose: bool = False,
     ) -> pd.DataFrame:
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         if not end:
             end = date + pd.DateOffset(days=1)
 
@@ -8084,6 +8179,9 @@ class Ercot(ISOBase):
         Returns:
             pandas.DataFrame: A DataFrame with DAM total energy purchased data
         """
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         # DAM data so subtract one from the date
         doc = self._get_document(
             report_type_id=DAM_TOTAL_ENERGY_PURCHASED_RTID,
@@ -8134,6 +8232,9 @@ class Ercot(ISOBase):
         Returns:
             pandas.DataFrame: A DataFrame with DAM total energy sold data
         """
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         # DAM data so subtract one from the date
         doc = self._get_document(
             report_type_id=DAM_TOTAL_ENERGY_SOLD_RTID,
@@ -8153,6 +8254,9 @@ class Ercot(ISOBase):
         end: str | pd.Timestamp | tuple[pd.Timestamp, pd.Timestamp] | None = None,
         verbose: bool = False,
     ) -> pd.DataFrame:
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         if date > pd.Timestamp.now(
             tz=self.default_timezone,
         ) - pd.DateOffset(days=60):
@@ -8244,6 +8348,9 @@ class Ercot(ISOBase):
         verbose: bool = False,
     ) -> pd.DataFrame:
         """Get Market Clearing Prices for Capacity by SCED interval"""
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         if end is None:
             # Assume getting data for one day
             end = date + pd.DateOffset(days=1)
@@ -8293,6 +8400,9 @@ class Ercot(ISOBase):
         verbose: bool = False,
     ) -> pd.DataFrame:
         """Get Market Clearing Prices for Capacity by 15-minute interval"""
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         # Assume getting data for one day
         if not end:
             end = date + pd.DateOffset(days=1)
@@ -8340,6 +8450,9 @@ class Ercot(ISOBase):
         verbose: bool = False,
     ) -> pd.DataFrame:
         """Get Ancillary Service Demand Curves"""
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         if end is None:
             end = date + pd.DateOffset(days=1)
 
@@ -8414,14 +8527,19 @@ class Ercot(ISOBase):
 
         https://www.ercot.com/mp/data-products/data-product-details?id=np4-19-cd
         """
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         if end is None:
-            end = date + pd.DateOffset(days=1)
+            end = date.normalize() + pd.DateOffset(days=1)
+
+        published_after, published_before = self._dam_publish_range(date, end)
 
         docs = self._get_documents(
             report_type_id=DAM_AGGREGATED_AS_OFFER_CURVE_RTID,
             extension="csv",
-            published_after=date - pd.Timedelta(days=1),
-            published_before=end - pd.Timedelta(days=1),
+            published_after=published_after,
+            published_before=published_before,
             verbose=verbose,
         )
 
@@ -8455,6 +8573,9 @@ class Ercot(ISOBase):
         verbose: bool = False,
     ) -> pd.DataFrame:
         """Get Projected Ancillary Service Deployment Factors"""
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         if end is None:
             end = date + pd.DateOffset(days=1)
 
@@ -8519,6 +8640,9 @@ class Ercot(ISOBase):
             DataFrame with columns: Interval Start, Interval End, RUC Timestamp,
             AS Type, and AS Deployment Factors.
         """
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         if not end:
             end = date + pd.DateOffset(days=1)
 
@@ -8545,6 +8669,9 @@ class Ercot(ISOBase):
         verbose: bool = False,
     ) -> pd.DataFrame:
         """Get Daily RUC Ancillary Service Deployment Factors"""
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         if not end:
             end = date + pd.DateOffset(days=1)
 
@@ -8568,6 +8695,9 @@ class Ercot(ISOBase):
         verbose: bool = False,
     ) -> pd.DataFrame:
         """Get Hourly RUC Ancillary Service Deployment Factors"""
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         if not end:
             end = date + pd.DateOffset(days=1)
 
@@ -8666,6 +8796,9 @@ class Ercot(ISOBase):
         verbose: bool = False,
     ) -> pd.DataFrame:
         """Get Hourly RUC Ancillary Service Demand Curves"""
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         if not end:
             end = date + pd.DateOffset(days=1)
 
@@ -8689,6 +8822,9 @@ class Ercot(ISOBase):
         verbose: bool = False,
     ) -> pd.DataFrame:
         """Get Daily RUC Ancillary Service Demand Curves"""
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         if not end:
             end = date + pd.DateOffset(days=1)
 
@@ -8712,6 +8848,9 @@ class Ercot(ISOBase):
         verbose: bool = False,
     ) -> pd.DataFrame:
         """Get Weekly RUC Ancillary Service Demand Curves"""
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         if not end:
             end = date + pd.DateOffset(days=1)
 
@@ -8776,6 +8915,9 @@ class Ercot(ISOBase):
         verbose: bool = False,
     ) -> pd.DataFrame:
         """Get DAM Total Ancillary Services Sold"""
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         date -= pd.DateOffset(days=1)
 
         docs = self._get_documents(
@@ -8823,6 +8965,9 @@ class Ercot(ISOBase):
         verbose: bool = False,
     ) -> pd.DataFrame:
         """Get RTD Indicative Real-Time Market Clearing Prices for Capacity"""
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         if not end:
             end = date + pd.DateOffset(days=1)
 
@@ -8879,6 +9024,9 @@ class Ercot(ISOBase):
         verbose: bool = False,
     ) -> pd.DataFrame:
         """Get Total Capability of Resources Available to Provide Ancillary Service"""
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         if not end:
             end = date + pd.DateOffset(days=1)
 
@@ -8964,6 +9112,9 @@ class Ercot(ISOBase):
         Returns:
             pandas.DataFrame: A DataFrame with ORDC price adders data
         """
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         if not end:
             # Assume getting data for one day
             end = date + pd.DateOffset(days=1)

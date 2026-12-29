@@ -1324,3 +1324,183 @@ def test_wind_historical_range_excludes_end(method, monkeypatch) -> None:
         "2024-01-10 00:00",
         "2024-01-10 01:00",
     ]
+
+
+@pytest.mark.parametrize(
+    "method",
+    ["get_wind_hourly", "get_wind_forecast_7_day"],
+)
+def test_wind_historical_single_date_is_one_day(method, monkeypatch) -> None:
+    """The file holds two years, and a single date used to return all that follow."""
+    hours = pd.date_range("2024-01-14", "2024-01-17", freq="h", inclusive="left")
+    history = pd.DataFrame(
+        {
+            "FORECAST_DATE_MPT": hours.strftime("%Y-%m-%d %H:%M"),
+            "WIND_MIN": 100,
+            "WIND_OPT": 200,
+            "WIND_MAX": 300,
+            "WIND_ACTUAL": 210,
+            "WIND_MCR": 4500,
+        },
+    )
+    iso = AESO(api_key="test")
+    monkeypatch.setattr(iso, "_read_csv", lambda url: history.copy())
+
+    df = getattr(iso, method)("2024-01-15")
+
+    assert df["Interval Start"].tolist() == (
+        pd.date_range(
+            "2024-01-15",
+            periods=24,
+            freq="h",
+            tz=AESO.default_timezone,
+        ).tolist()
+    )
+    with pytest.raises(NoDataFoundException):
+        getattr(iso, method)("2024-01-17")
+
+
+@pytest.mark.parametrize("fuel", ["wind", "solar"])
+@pytest.mark.parametrize(
+    "product",
+    ["forecast_12_hour", "forecast_7_day", "hourly", "10_min"],
+)
+def test_wind_solar_unsupported_range_raises_not_supported(fuel, product) -> None:
+    with pytest.raises(NotSupported):
+        getattr(AESO(api_key="test"), f"get_{fuel}_{product}")(
+            "2025-06-01",
+            end="2025-06-03",
+        )
+
+
+def _outage_api(requested_ranges: list) -> object:
+    """Answers as the outage API does: the end day is left out, and more than 31 days
+    is an error."""
+
+    def answer(endpoint):
+        query = dict(part.split("=") for part in endpoint.split("?")[1].split("&"))
+        start, end = pd.Timestamp(query["startDate"]), pd.Timestamp(query["endDate"])
+        requested_ranges.append((query["startDate"], query["endDate"]))
+        if end <= start or end - start > pd.Timedelta(days=31):
+            raise ValueError("400 Client Error: Bad Request")
+        hours = pd.date_range(
+            start,
+            end,
+            freq="h",
+            inclusive="left",
+            tz=AESO.default_timezone,
+        )
+        outage = {"OP OUT": 10, "MBO OUT": 5}
+        fuels = [
+            ("GAS", "SIMPLE_CYCLE"),
+            ("GAS", "COMBINED_CYCLE"),
+            ("GAS", "COGENERATION"),
+            ("GAS", "GAS_FIRED_STEAM"),
+            ("COAL", "COAL"),
+            ("HYDRO", "HYDRO"),
+            ("WIND", "WIND"),
+            ("SOLAR", "SOLAR"),
+            ("ENERGY STORAGE", "ENERGY STORAGE"),
+            ("OTHER", "OTHER"),
+        ]
+        return {
+            "return": [
+                {
+                    "fuel_type": fuel_type,
+                    "sub_fuel_type": sub_fuel_type,
+                    "Hours": [
+                        {
+                            "begin_datetime_utc": hour.tz_convert("UTC").strftime(
+                                "%Y-%m-%d %H:%M",
+                            ),
+                            "outage_grouping": outage,
+                        }
+                        for hour in hours
+                    ],
+                }
+                for fuel_type, sub_fuel_type in fuels
+            ],
+        }
+
+    return answer
+
+
+@pytest.mark.parametrize(
+    "start, end, hours",
+    [
+        ("2026-06-10 06:00", "2026-06-10 09:00", 3),
+        ("2026-06-10 06:00", "2026-06-11 09:00", 27),
+        ("2026-06-10", "2026-06-12", 48),
+        # Longer than one request can be, ending during a day
+        ("2026-05-01 06:00", "2026-08-01 09:00", 92 * 24 + 3),
+    ],
+)
+def test_generator_outages_honor_times_of_day(start, end, hours, monkeypatch) -> None:
+    requested_ranges = []
+    iso = AESO(api_key="test")
+    monkeypatch.setattr(iso, "_make_request", _outage_api(requested_ranges))
+
+    df = iso.get_generator_outages_hourly(start, end=end)
+
+    expected = pd.date_range(start, periods=hours, freq="h", tz=AESO.default_timezone)
+    assert df["Interval Start"].tolist() == expected.tolist()
+
+
+def test_transmission_outages_accept_a_tuple(monkeypatch) -> None:
+    iso = AESO(api_key="test")
+    monkeypatch.setattr(
+        iso,
+        "_get",
+        lambda url: SimpleNamespace(
+            text='<a href="csvData/_2026-01-01_12-00-00.csv">CSV</a>',
+        ),
+    )
+    monkeypatch.setattr(
+        iso,
+        "_read_csv",
+        lambda url, **kwargs: pd.DataFrame(
+            {
+                "From": ["01-Jan-26 00:00"],
+                "To": ["02-Jan-26 00:00"],
+                "Owner": ["owner"],
+                "Type": ["type"],
+                "Element": ["element"],
+                "Scheduled Activity": ["activity"],
+                "Date/Time Comments": ["comment"],
+                "Interconnection": ["interconnection"],
+            },
+        ),
+    )
+
+    from_tuple = iso.get_transmission_outages(("2025-12-31", "2026-01-02"))
+    from_end = iso.get_transmission_outages("2025-12-31", end="2026-01-02")
+
+    assert len(from_tuple) == 1
+    pd.testing.assert_frame_equal(from_tuple, from_end)
+
+
+@pytest.mark.parametrize(
+    "date, end",
+    [
+        # Before the first report
+        ("2023-12-14", None),
+        # A weekend, when no report is published
+        ("2026-01-03", "2026-01-04"),
+    ],
+)
+def test_transmission_outages_without_a_report_raise_no_data_found(
+    date,
+    end,
+    monkeypatch,
+) -> None:
+    iso = AESO(api_key="test")
+    monkeypatch.setattr(
+        iso,
+        "_get",
+        lambda url: SimpleNamespace(
+            text='<a href="csvData/_2026-01-02_12-00-00.csv">CSV</a>',
+        ),
+    )
+
+    with pytest.raises(NoDataFoundException):
+        iso.get_transmission_outages(date, end=end)

@@ -44,6 +44,13 @@ class TestMISOAPI(TestHelperMixin):
             "get_actual_load_daily",
             "get_actual_load_hourly",
             "get_actual_load_hourly_pivoted",
+            "get_as_mcp_day_ahead_ex_ante",
+            "get_as_mcp_day_ahead_ex_post",
+            "get_as_mcp_real_time_5_min_ex_ante",
+            "get_as_mcp_real_time_5_min_ex_post_final",
+            "get_as_mcp_real_time_5_min_ex_post_prelim",
+            "get_as_mcp_real_time_hourly_ex_post_final",
+            "get_as_mcp_real_time_hourly_ex_post_prelim",
             "get_day_ahead_cleared_demand_daily",
             "get_day_ahead_cleared_demand_hourly",
             "get_day_ahead_cleared_generation_physical_hourly",
@@ -51,7 +58,17 @@ class TestMISOAPI(TestHelperMixin):
             "get_day_ahead_net_scheduled_interchange_hourly",
             "get_day_ahead_offered_generation_ecomax_hourly",
             "get_day_ahead_offered_generation_ecomin_hourly",
+            "get_generation_fuel_mix_by_region_day_ahead",
+            "get_generation_fuel_mix_by_region_real_time",
             "get_interchange_hourly",
+            "get_lmp_day_ahead_hourly_ex_ante",
+            "get_lmp_day_ahead_hourly_ex_post",
+            "get_lmp_real_time_5_min_ex_ante",
+            "get_lmp_real_time_5_min_ex_post_final",
+            "get_lmp_real_time_5_min_ex_post_prelim",
+            "get_lmp_real_time_hourly_ex_post_final",
+            "get_lmp_real_time_hourly_ex_post_prelim",
+            "get_load_forecast_mid_term_by_region",
             "get_look_ahead_hourly",
             "get_medium_term_load_forecast_daily",
             "get_medium_term_load_forecast_hourly_aggregated",
@@ -260,6 +277,34 @@ class TestMISOAPI(TestHelperMixin):
         with (
             patch("gridstatus.miso_api.requests.get", return_value=response),
             pytest.raises(NoDataFoundException, match="No data yet"),
+        ):
+            getattr(self.iso, method)(
+                self.local_start_of_today() + pd.DateOffset(days=20),
+            )
+
+    @pytest.mark.parametrize(
+        "method,reason",
+        [
+            (
+                "get_load_forecast_mid_term_by_region",
+                "Init date must be before today",
+            ),
+            (
+                "get_medium_term_load_forecast_daily",
+                "Forecast date must be within 7 days of the init date",
+            ),
+        ],
+    )
+    def test_forecast_outside_horizon_raises_no_data_found(self, method, reason):
+        response = Mock(
+            ok=False,
+            status_code=400,
+            text=f'{{"status":400,"reason":"{reason}"}}',
+        )
+        response.raise_for_status.side_effect = requests.HTTPError(response=response)
+        with (
+            patch("gridstatus.miso_api.requests.get", return_value=response),
+            pytest.raises(NoDataFoundException),
         ):
             getattr(self.iso, method)(
                 self.local_start_of_today() + pd.DateOffset(days=20),
@@ -483,6 +528,37 @@ class TestMISOAPI(TestHelperMixin):
         assert df["Interval Start"].max() == end - pd.Timedelta(hours=1)
 
     """MCP Tests with use_daily_requests=True"""
+
+    @pytest.mark.parametrize("as_tuple", [True, False])
+    def test_get_as_mcp_use_daily_requests_keeps_only_the_requested_range(
+        self,
+        as_tuple,
+    ):
+        start = pd.Timestamp("2026-12-26 06:00", tz=self.iso.default_timezone)
+        end = pd.Timestamp("2026-12-26 09:00", tz=self.iso.default_timezone)
+        hours = pd.date_range("2026-12-26", periods=24, freq="h")
+        whole_day = [
+            {
+                "timeInterval": {
+                    "start": hour.isoformat(),
+                    "end": (hour + pd.Timedelta(hours=1)).isoformat(),
+                },
+                "zone": "Zone 1",
+                "product": "Spin",
+                "mcp": 1.5,
+            }
+            for hour in hours
+        ]
+        dates = {"date": (start, end)} if as_tuple else {"date": start, "end": end}
+
+        with patch.object(self.iso, "_get_url", return_value=whole_day):
+            df = self.iso.get_as_mcp_day_ahead_ex_ante(**dates, use_daily_requests=True)
+
+        assert df["Interval Start"].tolist() == [
+            start,
+            start + pd.Timedelta(hours=1),
+            start + pd.Timedelta(hours=2),
+        ]
 
     @pytest.mark.integration
     def test_get_as_mcp_use_daily_requests_day_ahead_ex_ante(self):

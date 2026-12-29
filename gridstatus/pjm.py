@@ -246,7 +246,7 @@ class PJM(ISOBase):
 
         return load
 
-    @support_date_range(frequency=None)
+    @support_date_range(frequency=None, default_error="raise")
     def get_load_forecast(
         self,
         date: str | pd.Timestamp,
@@ -258,6 +258,9 @@ class PJM(ISOBase):
 
         Today's forecast updates every every half hour on the quarter E.g. 1:15 and 1:45
         """
+
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
 
         if not utils.is_today(date, tz=self.default_timezone):
             raise NotSupported(
@@ -295,6 +298,9 @@ class PJM(ISOBase):
         Historical load forecast in hourly intervals. Historical forecasts include all
         vintages of the forecast but has fewer regions than the current forecast.
         """
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         # Historical data uses a different endpoint with slightly different fields.
         params = {
             "fields": (
@@ -1419,6 +1425,10 @@ class PJM(ISOBase):
             if end is not None and filter_timestamp_name == "datetime_beginning":
                 interval_start_utc = df["Interval Start"].dt.tz_convert("UTC")
                 df = df[interval_start_utc < end.tz_convert("UTC")]
+                if df.empty:
+                    raise NoDataFoundException(
+                        f"No data found for {endpoint} before {end}",
+                    )
 
             if "datetime_ending_utc" in df.columns:
                 df["Interval End"] = (
@@ -1950,6 +1960,15 @@ class PJM(ISOBase):
             },
         )
 
+        # Some timestamps have an extra second, like 2026-12-26 11:00:01.
+        for column in ["Interval Start", "Interval End"]:
+            df[column] = (
+                df[column]
+                .dt.tz_convert("UTC")
+                .dt.floor("min")
+                .dt.tz_convert(self.default_timezone)
+            )
+
         df = df[
             [
                 "Interval Start",
@@ -2326,7 +2345,7 @@ class PJM(ISOBase):
         cols = ["SOUTH", "OTHER"]
         for col in cols:
             if col not in df.columns:
-                df[col] = pd.NA
+                df[col] = float("nan")
 
         df = df[
             [
@@ -2602,7 +2621,7 @@ class PJM(ISOBase):
 
         return df.sort_values("Interval Start").reset_index(drop=True)
 
-    @support_date_range(frequency=None)
+    @support_date_range(frequency=None, default_error="raise")
     def get_as_market_results_real_time_hourly(
         self,
         date: str | pd.Timestamp,
@@ -2625,6 +2644,9 @@ class PJM(ISOBase):
             DataFrame with hourly AS market results.
         """
 
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         # Validate date range
         start_date = pd.Timestamp(self.AS_MARKET_RESULTS_START_DATE).tz_localize(
             self.default_timezone,
@@ -2638,6 +2660,11 @@ class PJM(ISOBase):
         if date >= cutoff_date:
             raise ValueError(
                 f"Date must be before {cutoff_date}. "
+                "Use get_real_time_as_market_results() for later dates.",
+            )
+        if end is not None and end > cutoff_date:
+            raise ValueError(
+                f"End must be on or before {cutoff_date}. "
                 "Use get_real_time_as_market_results() for later dates.",
             )
 
@@ -3919,6 +3946,8 @@ class PJM(ISOBase):
         # Data Miner includes the hour that starts at end
         if end is not None:
             df = df[df["Interval Start"] < end]
+            if df.empty:
+                raise NoDataFoundException(f"No data found between {date} and {end}")
 
         df = df.rename(
             columns={
@@ -3953,6 +3982,9 @@ class PJM(ISOBase):
         Retrieves the daily cleared virtual transactions data from:
         https://dataminer2.pjm.com/feed/day_inc_dec_utc/definition
         """
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         if end is None:
             end = date + pd.DateOffset(days=1)
             end = end - pd.DateOffset(seconds=1)
@@ -4054,6 +4086,8 @@ class PJM(ISOBase):
         # Data Miner includes the hour that starts at end
         if end is not None:
             df = df[df["Interval Start"] < end]
+            if df.empty:
+                raise NoDataFoundException(f"No data found between {date} and {end}")
 
         df = df.rename(
             columns={
@@ -4357,6 +4391,9 @@ class PJM(ISOBase):
         Returns:
             pandas.DataFrame: A DataFrame with 5-minute marginal emission rates data.
         """
+
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
 
         date_ts = utils._handle_date(date)
         archive_date = _get_pjm_archive_date(Markets.REAL_TIME_5_MIN)

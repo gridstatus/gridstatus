@@ -712,9 +712,19 @@ class IESO(ISOBase):
         end: datetime.date | datetime.datetime | None = None,
         verbose: bool = False,
     ):
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         url = f"https://reports-public.ieso.ca/public/RealtimeMktPriceYear/PUB_RealtimeMktPriceYear_{date.year}.csv"
 
-        raw_data = self._read_csv(url, skiprows=3, header=[0, 1])
+        raw_data = self._read_csv(url, skiprows=3, header=[0, 1], thousands=",")
+
+        if not isinstance(raw_data.index, pd.RangeIndex):
+            # Rows in the 2015 file end with a comma, so pandas reads the date as the
+            # index and every other column one place to the left
+            columns = raw_data.columns
+            raw_data = raw_data.reset_index().iloc[:, : len(columns)]
+            raw_data.columns = columns
 
         # Columns are multi-level
         data = raw_data.melt(
@@ -810,7 +820,7 @@ class IESO(ISOBase):
                 names=["Hour Ending", "HOEP"],
             )
         except NoDataFoundException:
-            raise NotSupported(
+            raise NoDataFoundException(
                 f"HOEP data is not available for the requested date {date}. Try using the historical method.",
             )
 
@@ -831,11 +841,14 @@ class IESO(ISOBase):
         end: datetime.date | datetime.datetime | None = None,
         verbose: bool = False,
     ):
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         retired_data_warning()
 
         url = f"https://reports-public.ieso.ca/public/PriceHOEPPredispOR/PUB_PriceHOEPPredispOR_{date.year}.csv"
 
-        data = self._read_csv(url, skiprows=1, header=2)
+        data = self._read_csv(url, skiprows=1, header=2, thousands=",")
 
         data["Interval End"] = (
             pd.to_datetime(data["Date"]) + pd.to_timedelta(data["Hour"], unit="h")
@@ -961,6 +974,9 @@ class IESO(ISOBase):
         Returns:
             pd.DataFrame: The Resource Adequacy Report df for the given date
         """
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         if last_modified:
             last_modified = utils._handle_date(last_modified, tz=self.default_timezone)
 
@@ -1080,7 +1096,7 @@ class IESO(ISOBase):
         )
 
         if not files_and_times:
-            raise FileNotFoundError(
+            raise NoDataFoundException(
                 f"No resource adequacy files found for date {date_str}",
             )
 
@@ -1103,7 +1119,7 @@ class IESO(ISOBase):
             filtered_files = files_and_times
 
         if not filtered_files:
-            raise FileNotFoundError(
+            raise NoDataFoundException(
                 f"No files found for date {date_str} after last modified time {last_modified}",
             )
 
@@ -1164,7 +1180,7 @@ class IESO(ISOBase):
         file_rows = re.findall(pattern.format(file_prefix), r.text)
 
         if not file_rows:
-            raise FileNotFoundError(
+            raise NoDataFoundException(
                 f"No resource adequacy files found for date {date_str}",
             )
 
@@ -1187,7 +1203,7 @@ class IESO(ISOBase):
             filtered_files = file_rows
 
         if not filtered_files:
-            raise FileNotFoundError(
+            raise NoDataFoundException(
                 f"No files found for date {date_str} after last modified time {last_modified}",
             )
 
@@ -1279,7 +1295,7 @@ class IESO(ISOBase):
         file_rows = re.findall(pattern, r.text)
 
         if not file_rows:
-            raise FileNotFoundError("No resource adequacy files found")
+            raise NoDataFoundException("No resource adequacy files found")
 
         # Filter by last_modified time across all files
         if last_modified.tz is None:
@@ -1300,7 +1316,7 @@ class IESO(ISOBase):
         )
 
         if not filtered_files:
-            raise FileNotFoundError(
+            raise NoDataFoundException(
                 f"No files found after last modified time {last_modified}",
             )
 
@@ -4100,7 +4116,7 @@ class IESO(ISOBase):
         files_with_times = re.findall(pattern, r.text)
 
         if not files_with_times:
-            raise FileNotFoundError(
+            raise NoDataFoundException(
                 f"No variable generation forecast files found for date {date_str}",
             )
 
@@ -4469,7 +4485,9 @@ class IESO(ISOBase):
         pattern = '<a href="({}.*?.xml)">.*?</a>\\s+(\\d{{2}}-\\w{{3}}-\\d{{4}} \\d{{2}}:\\d{{2}})'
         file_rows = re.findall(pattern.format(file_prefix), r.text)
         if not file_rows:
-            raise FileNotFoundError(f"No shadow price files found for date {date_str}")
+            raise NoDataFoundException(
+                f"No shadow price files found for date {date_str}",
+            )
         if last_modified:
             filtered_files = [
                 (file, time)
@@ -4479,7 +4497,7 @@ class IESO(ISOBase):
         else:
             filtered_files = file_rows
         if not filtered_files:
-            raise FileNotFoundError(
+            raise NoDataFoundException(
                 f"No files found for date {date_str} after last modified time {last_modified}",
             )
         json_data_with_times = []

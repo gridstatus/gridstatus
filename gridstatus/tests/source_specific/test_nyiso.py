@@ -62,8 +62,17 @@ class TestNYISO(BaseTestISO):
     @pytest.mark.parametrize(
         "method, arguments",
         [
+            ("get_area_control_error", {}),
+            ("get_as_prices_day_ahead_hourly", {}),
+            ("get_as_prices_real_time_5_min", {}),
             ("get_btm_installed_capacity", {}),
+            ("get_btm_solar", {}),
+            ("get_btm_solar_forecast", {}),
+            ("get_fuel_mix", {}),
             ("get_interface_limits_and_flows_5_min", {}),
+            ("get_lake_erie_circulation_day_ahead", {}),
+            ("get_lake_erie_circulation_real_time", {}),
+            ("get_limiting_constraints_day_ahead", {}),
             ("get_limiting_constraints_real_time", {}),
             ("get_lmp", {"market": Markets.DAY_AHEAD_HOURLY}),
             ("get_lmp", {"market": Markets.REAL_TIME_15_MIN}),
@@ -71,6 +80,14 @@ class TestNYISO(BaseTestISO):
             ("get_lmp_day_ahead_hourly", {}),
             ("get_lmp_real_time_15_min", {}),
             ("get_lmp_real_time_hourly", {}),
+            ("get_load", {}),
+            ("get_load_forecast", {}),
+            ("get_status", {}),
+            ("get_transmission_outages_day_ahead_scheduled", {}),
+            ("get_transmission_outages_real_time_actual", {}),
+            ("get_transmission_outages_real_time_scheduled", {}),
+            ("get_zonal_load_forecast", {}),
+            ("get_zonal_load_hourly", {}),
         ],
     )
     def test_latest_not_supported(self, method, arguments):
@@ -976,7 +993,9 @@ class TestNYISO(BaseTestISO):
             ("CW", "Energy Storage + Wind"),
             ("O", "Oil"),
             ("OSW", "Offshore Wind"),
+            ("S ", "Solar"),
             ("SW", "Solid Waste"),
+            ("Solar", "Solar"),
         ],
     )
     def test_get_interconnection_queue_fuel_codes(
