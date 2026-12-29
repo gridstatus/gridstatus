@@ -1405,6 +1405,51 @@ class TestISONEAPI(TestHelperMixin):
             expected_interval=pd.Timedelta(minutes=5),
         )
 
+    @pytest.mark.parametrize(
+        "method,response",
+        [
+            ("get_capacity_forecast_7_day", {"SevenDayForecasts": {}}),
+            ("get_dayahead_hourly_demand", {"HourlyDaDemands": {}}),
+            ("get_fuel_mix", {"GenFuelMixes": {}}),
+            ("get_load_forecast_hourly", {"HourlyLoadForecasts": {}}),
+            ("get_load_hourly", {"HourlySystemLoads": {}}),
+            ("get_marginal_fuel_type", {"GenFuelMixes": {}}),
+            ("get_realtime_hourly_demand", {"HourlyRtDemands": {}}),
+            (
+                "get_reliability_region_load_forecast",
+                {"ReliabilityRegionLoadForecasts": {}},
+            ),
+        ],
+    )
+    def test_unpublished_day_raises_no_data_found(self, method, response):
+        with patch.object(self.iso, "make_api_call", return_value=response):
+            with pytest.raises(NoDataFoundException):
+                getattr(self.iso, method)("2027-01-05")
+
+    @pytest.mark.parametrize("method", ["get_fuel_mix", "get_marginal_fuel_type"])
+    def test_fuel_mix_repeated_hour_in_order(self, method):
+        times = [
+            "2025-11-02T01:03:22.000-04:00",
+            "2025-11-02T01:58:55.000-04:00",
+            "2025-11-02T01:05:08.000-05:00",
+            "2025-11-02T02:01:00.000-05:00",
+        ]
+        records = [
+            {
+                "BeginDate": time,
+                "GenMw": 1,
+                "FuelCategory": "Hydro",
+                "FuelCategoryRollup": "Hydro",
+                "MarginalFlag": "Y",
+            }
+            for time in times
+        ]
+        response = {"GenFuelMixes": {"GenFuelMix": records}}
+        with patch.object(self.iso, "make_api_call", return_value=response):
+            df = getattr(self.iso, method)("2025-11-02")
+
+        assert df["Time"].tolist() == [pd.Timestamp(time) for time in times]
+
     def _check_fcm_reconfiguration(self, df: pd.DataFrame, annual: bool) -> None:
         assert isinstance(df, pd.DataFrame)
         assert len(df) > 0
@@ -1446,6 +1491,63 @@ class TestISONEAPI(TestHelperMixin):
 
             self._check_fcm_reconfiguration(result, annual=False)
             assert result["Interval Start"].min().date() == date.date()
+
+    @pytest.mark.parametrize(
+        "date,end,commitment_years",
+        [
+            ("2024-06-01", "2026-06-01", [2024, 2025]),
+            ("2025-01-01", "2026-01-01", [2024, 2025]),
+        ],
+    )
+    def test_get_fcm_reconfiguration_annual_requests_each_period_once(
+        self,
+        date,
+        end,
+        commitment_years,
+    ):
+        def serve_auction(endpoint, verbose=False):
+            period, _, auction_type = endpoint.split("/cp/")[1].split("/")
+            year = int(period.split("-")[0])
+            auction = {
+                "Type": auction_type,
+                "CommitmentPeriod": {
+                    "BeginDate": f"{year}-06-01T00:00:00.000-04:00",
+                    "EndDate": f"{year + 1}-06-01T00:00:00.000-04:00",
+                },
+                "ClearedCapacityZones": {
+                    "ClearedCapacityZone": [
+                        {
+                            "CapacityZoneID": 8500,
+                            "CapacityZoneName": "Rest-of-Pool",
+                            "CapacityZoneType": "ROP",
+                            "SupplySubmitted": 1,
+                            "DemandSubmitted": 1,
+                            "SupplyCleared": 1,
+                            "DemandCleared": 1,
+                            "NetCapacityCleared": 0,
+                            "ClearingPrice": 1,
+                            "ClearedExternalInterfaces": {
+                                "ClearedExternalInterface": [],
+                            },
+                        },
+                    ],
+                },
+            }
+            return {"FCMRAResults": {"FCMRAResult": [{"Auction": auction}]}}
+
+        with patch.object(self.iso, "make_api_call", side_effect=serve_auction):
+            df = self.iso.get_fcm_reconfiguration_annual(date, end=end)
+
+        assert list(zip(df["Interval Start"].dt.year, df["ARA"])) == [
+            (year, auction_number)
+            for year in commitment_years
+            for auction_number in (1, 2, 3)
+        ]
+
+    def test_get_fcm_reconfiguration_annual_without_auctions(self):
+        with patch.object(self.iso, "make_api_call", return_value={}):
+            with pytest.raises(NoDataFoundException):
+                self.iso.get_fcm_reconfiguration_annual("2031-10-01")
 
     @pytest.mark.parametrize(
         "date",

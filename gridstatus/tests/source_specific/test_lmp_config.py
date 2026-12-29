@@ -2,6 +2,7 @@ import pandas as pd
 import pytest
 
 from gridstatus.base import ISOBase, Markets, NotSupported
+from gridstatus.decorators import support_date_range
 from gridstatus.lmp_config import lmp_config
 
 # TODO(kladar): Dive into this more to understand what's going on and whether VCR applies
@@ -78,3 +79,22 @@ def test_lmp_config_support_check_does_not_match():
         ISOTodayHistoricalDayAheadHourly().get_lmp("latest", Markets.DAY_AHEAD_HOURLY)
     with pytest.raises(NotSupported):
         ISOZeroSupport().get_lmp("today", Markets.DAY_AHEAD_HOURLY)
+
+
+class ISODateRange(ISOBase):
+    default_timezone = "US/Central"
+
+    @lmp_config(supports={Markets.DAY_AHEAD_HOURLY: ["historical"]})
+    @support_date_range("DAY_START")
+    def get_lmp(self, date, end=None, market=None):
+        raise ConnectionError(f"No connection for {date}")
+
+
+def test_lmp_config_passes_the_error_option_to_support_date_range():
+    with pytest.raises(ConnectionError):
+        ISODateRange().get_lmp(
+            "2026-01-01",
+            end="2026-01-03",
+            market="DAY_AHEAD_HOURLY",
+            error="raise",
+        )

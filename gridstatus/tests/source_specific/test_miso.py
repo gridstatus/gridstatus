@@ -1,7 +1,9 @@
 import time
 from io import BytesIO
+from pathlib import Path
 from unittest.mock import call, patch
 from urllib.error import HTTPError
+from urllib.response import addinfourl
 
 import numpy as np
 import openpyxl
@@ -20,6 +22,21 @@ miso_vcr = setup_vcr(
     source="miso",
     record_mode=RECORD_MODE,
 )
+
+REPORT_FIXTURES = Path(__file__).parent.parent / "fixtures" / "miso"
+
+
+def serve_report(content: bytes):
+    """Answer the report download that pandas makes with ``content``."""
+    return patch(
+        "urllib.request.urlopen",
+        side_effect=lambda request, *args, **kwargs: addinfourl(
+            BytesIO(content),
+            {},
+            request.full_url,
+            200,
+        ),
+    )
 
 
 class TestMISO(BaseTestISO):
@@ -214,6 +231,53 @@ class TestMISO(BaseTestISO):
             ]
             assert not df.empty
 
+    """Missing report files"""
+
+    report_methods = pytest.mark.parametrize(
+        "method",
+        [
+            "get_binding_constraint_overrides_real_time_5_min",
+            "get_binding_constraints_day_ahead_hourly",
+            "get_binding_constraints_real_time_5_min",
+            "get_binding_constraints_supplemental",
+            "get_generation_outages_estimated",
+            "get_generation_outages_forecast",
+            "get_lmp_day_ahead_hourly",
+            "get_lmp_real_time_hourly_final",
+            "get_lmp_real_time_hourly_prelim",
+            "get_multiday_operating_margin",
+            "get_multiday_operating_margin_regional",
+            "get_reserve_product_binding_constraints_day_ahead_hourly",
+            "get_reserve_product_binding_constraints_real_time_5_min",
+            "get_subregional_power_balance_constraints_day_ahead_hourly",
+            "get_subregional_power_balance_constraints_real_time_5_min",
+        ],
+    )
+
+    def _answer_with_status(self, status_code):
+        return (
+            patch(
+                "urllib.request.urlopen",
+                side_effect=HTTPError("url", status_code, "HTTP error", None, None),
+            ),
+            patch(
+                "gridstatus.miso.requests.get",
+                return_value=self._mock_mom_response(status_code),
+            ),
+        )
+
+    @report_methods
+    def test_missing_report_raises_no_data_found(self, method):
+        urlopen, get = self._answer_with_status(404)
+        with urlopen, get, pytest.raises(NoDataFoundException):
+            getattr(self.iso, method)("2024-03-27")
+
+    @report_methods
+    def test_report_other_http_errors_raise(self, method):
+        urlopen, get = self._answer_with_status(500)
+        with urlopen, get, pytest.raises((HTTPError, requests.HTTPError)):
+            getattr(self.iso, method)("2024-03-27")
+
     """get_lmp_real_time_5_min_final"""
 
     def _check_lmp_real_time_5_min_final(self, df):
@@ -256,12 +320,36 @@ class TestMISO(BaseTestISO):
                 days=self.local_start_of_day(start).weekday(),
             )
 
-            assert df["Interval Start"].min() == most_recent_monday
+            # The files label intervals by their end, from Monday 00:00 to Sunday 23:55
+            assert df["Interval End"].min() == most_recent_monday
             assert df["Interval End"].max() == most_recent_monday + pd.Timedelta(
                 days=14,
-            )
+            ) - pd.Timedelta(minutes=5)
 
             self._check_lmp_real_time_5_min_final(df)
+
+    def test_get_lmp_real_time_5_min_final_labels_interval_end(self):
+        """The Data Exchange API gives this final price the interval 10:00 to 10:05."""
+        weekly_file = pd.DataFrame(
+            {
+                "MKTHOUR_EST": ["12/08/2026 10:05"],
+                "PNODENAME": ["AECI"],
+                "LMP": [16.78],
+                "CON_LMP": [0.0],
+                "LOSS_LMP": [-0.46],
+            },
+        )
+        node_to_type = pd.DataFrame({"Node": ["AECI"], "Location Type": ["Interface"]})
+        with patch.object(
+            self.iso,
+            "_get_node_to_type_mapping",
+            return_value=node_to_type,
+        ):
+            df = self.iso._handle_lmp_real_time_5_min_final(weekly_file)
+
+        self._check_lmp_real_time_5_min_final(df)
+        assert df["Interval Start"].item() == pd.Timestamp("2026-12-08 10:00", tz="EST")
+        assert df["Interval End"].item() == pd.Timestamp("2026-12-08 10:05", tz="EST")
 
     def test_get_lmp_real_time_5_min_final_raises_error_if_no_data(self):
         date = self.local_today() - pd.DateOffset(days=5)
@@ -507,6 +595,21 @@ class TestMISO(BaseTestISO):
                 assert df.empty
                 assert df.columns.tolist() == self.lmp_cols
 
+    def test_get_lmp_hourly_date_with_time_of_day(self):
+        hours = ",".join(f"HE {hour}" for hour in range(1, 25))
+        prices = ",".join(["20.5"] * 24)
+        report = "Day Ahead Market ExPost LMPs\n12/15/2026\n\n,,,EST\n"
+        report += f"Node,Type,Value,{hours}\n"
+        report += "".join(
+            f"AECI,Interface,{value},{prices}\n" for value in ["LMP", "MCC", "MLC"]
+        )
+        with serve_report(report.encode()):
+            df = self.iso.get_lmp_day_ahead_hourly(pd.Timestamp("2026-12-15 14:35"))
+
+        assert df["Interval Start"].tolist() == list(
+            pd.date_range("2026-12-15", periods=24, freq="h", tz="EST"),
+        )
+
     def test_get_lmp_locations(self):
         cassette_name = "test_get_lmp_locations.yaml"
         with miso_vcr.use_cassette(cassette_name):
@@ -652,6 +755,8 @@ class TestMISO(BaseTestISO):
             assert (
                 df["Publish Time"].dt.date.unique() == pd.to_datetime(past_date).date()
             )
+            for column in df.columns[3:]:
+                assert df[column].dtype == "int64"
 
     # 2026-04-25 → 2026-04-27 spans the layout change: op day 2026-04-25 reads
     # the legacy-format file and op day 2026-04-26 reads the new-format file in
@@ -917,6 +1022,16 @@ class TestMISO(BaseTestISO):
             assert df["Publish Time"].min() == start
             assert df["Publish Time"].nunique() == 2
 
+    def test_get_generation_outages_forecast_date_with_time_of_day(self):
+        day = self.local_start_of_today() - pd.DateOffset(days=30)
+        with miso_vcr.use_cassette(
+            f"test_get_generation_outages_forecast_time_of_day_{day:%Y-%m-%d}.yaml",
+        ):
+            df = self.iso.get_generation_outages_forecast(
+                day + pd.Timedelta(hours=14, minutes=35),
+            )
+        assert (df["Publish Time"] == day).all()
+
     """get_generation_outages_estimated"""
 
     def test_get_generation_outages_estimated_historical_date_range(self):
@@ -1048,7 +1163,7 @@ class TestMISO(BaseTestISO):
         data.insert(0, "Date", pd.Timestamp("2026-10-16", tz="EST").as_unit("ns"))
         pd.testing.assert_frame_equal(result, data)
 
-    @pytest.mark.parametrize("codes", [(404, 404), (403,), (500,)])
+    @pytest.mark.parametrize("codes", [(404, 403), (403,), (500,)])
     def test_get_binding_constraints_supplemental_http_errors(self, codes):
         url = "https://docs.misoenergy.org/marketreports/20261015_da_bcsf.xls"
         errors = [HTTPError(url, code, "HTTP error", None, None) for code in codes]
@@ -1380,6 +1495,134 @@ class TestMISO(BaseTestISO):
                 pytest.skip(
                     "No data available for this date range, so skipping data-comparison assertions",
                 )
+
+    def test_subregional_power_balance_constraints_day_ahead_labels_interval_start(
+        self,
+    ):
+        """The report's hours run from 00:00 to 23:00 of its market day."""
+        report = """Day-Ahead Binding Sub-Regional Power Balance Constraints
+Published Date 12/21/2026
+Market Date 12/22/2026
+
+MARKET_HOUR_EST, CONSTRAINT_NAME, PRELIMINARY_SHADOW_PRICE, CURVETYPE, BP1, PC1, BP2, PC2, BP3, PC3, BP4, PC4, OVERRIDE, REASON
+12/22/2026 00:00:00,RDT_SO_MW (South_North),-1.22,PERCENT,100,40,102,500,200,500,999999,,0,,
+
+"MISO MAKES NO REPRESENTATIONS OR WARRANTIES OF ANY KIND."
+"""
+        with serve_report(report.encode()):
+            df = self.iso.get_subregional_power_balance_constraints_day_ahead_hourly(
+                "2026-12-22",
+            )
+
+        assert df["Interval Start"].tolist() == [pd.Timestamp("2026-12-22", tz="EST")]
+        assert df["Interval End"].tolist() == [
+            pd.Timestamp("2026-12-22 01:00", tz="EST"),
+        ]
+
+    @pytest.mark.parametrize(
+        "method,date,report,first_interval_start,rows",
+        [
+            (
+                "get_reserve_product_binding_constraints_day_ahead_hourly",
+                "2024-06-02",
+                "20240601_da_rpe.xls",
+                "2024-06-02 00:00",
+                2,
+            ),
+            (
+                "get_reserve_product_binding_constraints_real_time_5_min",
+                "2024-01-16",
+                "20240117_rt_rpe.xls",
+                "2024-01-16 00:15",
+                166,
+            ),
+        ],
+    )
+    def test_get_reserve_product_binding_constraints_without_description_column(
+        self,
+        method,
+        date,
+        report,
+        first_interval_start,
+        rows,
+    ):
+        """MISO's older reports have no Constraint Description column."""
+        with serve_report((REPORT_FIXTURES / report).read_bytes()):
+            df = getattr(self.iso, method)(date)
+
+        assert df.columns.tolist() == [
+            "Interval Start",
+            "Interval End",
+            "Constraint Name",
+            "Shadow Price",
+            "Constraint Description",
+        ]
+        assert len(df) == rows
+        assert df["Interval Start"].min() == pd.Timestamp(
+            first_interval_start,
+            tz="EST",
+        )
+        assert df["Shadow Price"].notna().all()
+        assert df["Constraint Description"].isna().all()
+
+    def test_binding_constraints_day_ahead_yearly_historical_layout(self):
+        report = """Binding Constraints Report - Day-Ahead Market
+Publish Date: 12/30/2025
+Market Date,Constraint_ID,Constraint Name,Branch Name ( Branch Type / From CA / To CA ),Contingency Description,Hour of Occurrence,Shadow Price,Constraint Description,Override,Curve Type,BP1,PC1,BP2,PC2
+1/1/2025,246672,COOPER-ST JOE FLO ST JOE-FAIRPORT-COOPER,COOPER ST_JOCOOPE34_1 A (LN/NPPD/MPS),ST JOE - FAIRPORT - COOPER 345, 01,($41.94),,0,PERCENT,100.0,1000.0,102.0,2000.0
+12/31/2025,278858,XRDS-GRANCTY FLO MONTICELLO-QUARRY,XRDS XRDSGRANC11_1 1 (LN/NSP/NSP),MONTICELLO-QUARRY 345, 24,$218.77,,0,PERCENT,100.0,700.0,102.0,1000.0
+Yearly_DayAhead_Binding_Constraints_v3.2
+MISO MAKES NO REPRESENTATIONS OR WARRANTIES OF ANY KIND
+"""
+        with serve_report(report.encode()):
+            df = self.iso.get_binding_constraints_day_ahead_yearly_historical(2025)
+
+        assert df.columns.tolist() == [
+            "Interval Start",
+            "Interval End",
+            "Flowgate NERC ID",
+            "Constraint ID",
+            "Constraint Name",
+            "Branch Name",
+            "Contingency Description",
+            "Shadow Price",
+            "Constraint Description",
+            "Override",
+            "Curve Type",
+            "BP1",
+            "PC1",
+            "BP2",
+            "PC2",
+            "Reason",
+        ]
+        assert df["Interval Start"].tolist() == [
+            pd.Timestamp("2025-01-01 00:00", tz="EST"),
+            pd.Timestamp("2025-12-31 23:00", tz="EST"),
+        ]
+        assert df["Shadow Price"].tolist() == [-41.94, 218.77]
+        assert df["Constraint ID"].tolist() == [246672, 278858]
+
+    def test_binding_constraints_real_time_yearly_historical_values(self):
+        report = """Binding Constraints Report - Real-Time Market
+Publish Date: 01/01/2024
+Market Date,Flowgate NERCID,Constraint_ID,Constraint Name,Branch Name ( Branch Type / From CA / To CA ),Contingency Description,Hour of Occurrence,Preliminary Shadow Price,Constraint Description,Override,Curve Type,BP1,PC1,BP2,PC2
+1/1/2023,,363403,NIP1301G_GOODLAND_B_NO_1_XFMR,GOODLAND B NO_1_XFMR (XF/NIPS/*),REYNOLDS-GOODLAND & HOOSIER WIND,00:10,($72.31),,0,PERCENT,100.0,700.0,102.0,1000.0
+12/31/2023,5508,80559,NEBS56S40S55,SUB3456 NEBRCSUB3434_1 1 (LN/OPPD/OPPD),SUB3740-SUB3455 345,23:40,($388.35),,0,,,,,
+Yearly_RealTime_Binding_Constraints_v3.7
+MISO MAKES NO REPRESENTATIONS OR WARRANTIES OF ANY KIND
+"""
+        with serve_report(report.encode()):
+            df = self.iso.get_binding_constraints_real_time_yearly_historical(2023)
+
+        assert df["Interval Start"].tolist() == [
+            pd.Timestamp("2023-01-01 00:05", tz="EST"),
+            pd.Timestamp("2023-12-31 23:35", tz="EST"),
+        ]
+        assert (df["Interval End"] - df["Interval Start"]).unique() == pd.Timedelta(
+            "5min",
+        )
+        assert df["Preliminary Shadow Price"].tolist() == [-72.31, -388.35]
+        assert df["Constraint ID"].tolist() == [363403, 80559]
 
     """get_look_ahead_hourly"""
 

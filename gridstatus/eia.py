@@ -203,6 +203,29 @@ def _read_grid_monitor_hourly_sheet(
     )
 
 
+# The strings pandas reads as missing by default, without "NA"
+MISSING_VALUES_EXCEPT_NA = [
+    "",
+    "#N/A",
+    "#N/A N/A",
+    "#NA",
+    "-1.#IND",
+    "-1.#QNAN",
+    "-NaN",
+    "-nan",
+    "1.#IND",
+    "1.#QNAN",
+    "<NA>",
+    "N/A",
+    "NULL",
+    "NaN",
+    "None",
+    "n/a",
+    "nan",
+    "null",
+]
+
+
 class EIA:
     BASE_URL = "https://api.eia.gov/v2/"
     default_timezone = HENRY_HUB_TIMEZONE
@@ -317,6 +340,11 @@ class EIA:
         if end:
             end = gridstatus.utils._handle_date(end, "UTC")
             end_str = end.strftime("%Y-%m-%dT%H")
+
+        if frequency == "local-hourly":
+            # EIA answers 500 when a local-hourly time has no offset
+            start_str += "+00:00"
+            end_str = end_str and f"{end_str}+00:00"
 
         url = f"{self.BASE_URL}{dataset}/data/"
 
@@ -584,7 +612,7 @@ class EIA:
             return text is not None and "Wholesale Spot Petroleum Prices" in text
 
         if verbose:
-            logger.info(f"Downloading {url}", verbose)
+            logger.info(f"Downloading {url}")
 
         with requests.get(url) as response:
             content = response.content
@@ -1008,7 +1036,13 @@ class EIA:
         # column to determine the rows to skip. For the footer, we drop NAs while
         # processing the data
         skiprows = 1
-        shared_args = {"skiprows": skiprows, "skipfooter": 1}
+        shared_args = {
+            "skiprows": skiprows,
+            "skipfooter": 1,
+            # "NA" is the Generator ID of some generators
+            "keep_default_na": False,
+            "na_values": MISSING_VALUES_EXCEPT_NA,
+        }
         operating_data = file.parse("Operating", **shared_args)
 
         if operating_data.columns[0] == "Unnamed: 0":
@@ -1060,6 +1094,11 @@ class EIA:
         df.insert(1, "Updated At", updated_at)
 
         df.columns = df.columns.str.strip()
+
+        # "NA" means missing in every column but Generator ID
+        for col in df.columns.drop("Generator ID"):
+            if df[col].dtype == "object":
+                df[col] = df[col].mask(df[col] == "NA")
 
         cols_to_drop = [col for col in ["Google Map", "Bing Map"] if col in df.columns]
 
@@ -1381,7 +1420,7 @@ DATASET_CONFIG = {
         "handler": _handle_fuel_type_data,
     },
     HENRY_HUB_NATURAL_GAS_SPOT_PRICES_PATH: {
-        "index": ["period"],
+        "index": ["period", "series"],
         "handler": _handle_henry_hub_natural_gas_spot_prices,
     },
 }

@@ -5,11 +5,12 @@ import logging
 import shutil
 import socket
 import threading
+import time
 from http.client import RemoteDisconnected
 from io import BytesIO
 from pathlib import Path
 from unittest.mock import Mock
-from urllib.error import HTTPError, URLError
+from urllib.error import URLError
 from xml.etree import ElementTree
 
 import numpy as np
@@ -108,6 +109,73 @@ class TestIESO(BaseTestISO):
         assert df.loc[0][TIME_COLUMN].date() == date.date()
         assert df.loc[0][TIME_COLUMN].tz is not None
         self._check_fuel_mix(df)
+
+    def _serve_historical_fuel_mix(self, monkeypatch) -> None:
+        """Hours from IESO's own yearly files, in place of the whole files."""
+
+        def request(url, verbose=False):
+            return Mock(content=(IESO_FIXTURES / url.split("/")[-1]).read_bytes())
+
+        monkeypatch.setattr(self.iso, "_request", request)
+
+    def test_get_fuel_mix_historical_single_date_returns_one_day(self, monkeypatch):
+        self._serve_historical_fuel_mix(monkeypatch)
+
+        df = self.iso.get_fuel_mix("2025-04-02")
+
+        self._check_fuel_mix(df)
+        day = self.local_start_of_day("2025-04-02")
+        assert df[TIME_COLUMN].tolist() == [
+            day + pd.Timedelta(hours=12),
+            day + pd.Timedelta(hours=13),
+        ]
+
+    def test_get_fuel_mix_historical_other_and_missing_output(self, monkeypatch):
+        self._serve_historical_fuel_mix(monkeypatch)
+
+        # IESO lists the other fuel type without an output for the first hour
+        df = self.iso.get_fuel_mix("2025-04-02")
+        assert df["Other"].isna().tolist() == [True, False]
+        assert df["Other"].iloc[1] == 0
+        assert is_numeric_dtype(df["Other"])
+
+        # The 2015 file has no other fuel type, and no solar output for one hour
+        df = self.iso.get_fuel_mix("2015-03-25")
+        self._check_fuel_mix(df)
+        assert df["Other"].isna().all()
+        assert df["Solar"].isna().tolist() == [True, False]
+        assert df["Solar"].iloc[1] == 0
+
+    @pytest.mark.parametrize("method", ["get_fuel_mix", "get_generator_report_hourly"])
+    def test_end_today_includes_today(self, method, monkeypatch):
+        today = self.local_start_of_today()
+        starts = pd.date_range(today - pd.Timedelta(days=1), periods=48, freq="h")
+        report = pd.DataFrame(
+            {
+                "Interval Start": starts,
+                "Interval End": starts + pd.Timedelta(hours=1),
+                "Generator Name": "GENERATOR",
+                "Fuel Type": "GAS",
+                "Output MW": 1.0,
+                "Capability MW": 1.0,
+                "Available Capacity MW": np.nan,
+                "Forecast MW": np.nan,
+            },
+        )
+        for fuel in ["Biofuel", "Hydro", "Nuclear", "Solar", "Wind"]:
+            report = pd.concat(
+                [
+                    report,
+                    report[report["Fuel Type"] == "GAS"].assign(
+                        **{"Fuel Type": fuel.upper()},
+                    ),
+                ],
+            )
+        monkeypatch.setattr(self.iso, "_retrieve_fuel_mix", Mock(return_value=report))
+
+        df = getattr(self.iso, method)(today - pd.Timedelta(days=1), end="today")
+
+        assert df[TIME_COLUMN].drop_duplicates().tolist() == list(starts)
 
     @pytest.mark.integration
     def test_get_fuel_mix_historical_with_date_range(self):
@@ -449,7 +517,55 @@ class TestIESO(BaseTestISO):
             tz=self.default_timezone,
         )
 
+    def test_get_mcp_historical_5_min_range_returns_only_the_range(self, monkeypatch):
+        rows = [
+            f"2025-02-0{day},1,{interval},1,2,3,4"
+            for day in (1, 2, 3)
+            for interval in (1, 2)
+        ]
+        file = "\n".join(
+            [
+                "Title",
+                "Created",
+                "For 2025",
+                ",,,Ontario,Ontario,Ontario,Ontario",
+                "DELIVERY_DATE,DELIVERY_HOUR,INTERVAL,10N,10S,30R,ENGY",
+                *rows,
+            ],
+        )
+        monkeypatch.setattr(
+            "gridstatus.ieso.urlopen",
+            lambda url, timeout: BytesIO(file.encode()),
+        )
+
+        df = self.iso.get_mcp_historical_5_min("2025-02-01", end="2025-02-03")
+
+        assert df["Interval Start"].tolist() == [
+            self.local_start_of_day(day) + pd.Timedelta(minutes=minutes)
+            for day in ("2025-02-01", "2025-02-02")
+            for minutes in (0, 5)
+        ]
+
     """get_hoep_historical_hourly"""
+
+    def test_get_hoep_historical_hourly_range_returns_only_the_range(self, monkeypatch):
+        header = (
+            "Date,Hour,HOEP,Hour 1 Predispatch,Hour 2 Predispatch,Hour 3 Predispatch,"
+            "OR 10 Min Sync,OR 10 Min non-sync,OR 30 Min"
+        )
+        rows = [f"2024-02-0{day},1,1,2,3,4,5,6,7" for day in (1, 2, 3)]
+        file = "\n".join(["Title", "Created", "For 2024", header, *rows])
+        monkeypatch.setattr(
+            "gridstatus.ieso.urlopen",
+            lambda url, timeout: BytesIO(file.encode()),
+        )
+
+        df = self.iso.get_hoep_historical_hourly("2024-02-01", end="2024-02-03")
+
+        assert df["Interval Start"].tolist() == [
+            self.local_start_of_day("2024-02-01"),
+            self.local_start_of_day("2024-02-02"),
+        ]
 
     def test_get_hoep_historical_hourly_date_range(self):
         start = pd.Timestamp("2024-02-01")
@@ -785,6 +901,68 @@ class TestIESO(BaseTestISO):
         assert [record.levelno for record in caplog.records] == [logging.WARNING]
         assert missing in caplog.text
 
+    def test_latest_adequacy_last_modified_is_the_time_of_its_own_file(
+        self,
+        monkeypatch,
+    ):
+        listing = "\n".join(
+            f'<a href="{file}">{file}</a>  {listed_time}  190K'
+            for file, listed_time in [
+                ("PUB_Adequacy3.xml", "28-Dec-2026 16:12"),
+                ("PUB_Adequacy3_20261226.xml", "26-Dec-2026 23:55"),
+                ("PUB_Adequacy3_20261227.xml", "27-Dec-2026 23:55"),
+                ("PUB_Adequacy3_20261227_v1.xml", "22-Nov-2026 16:12"),
+            ]
+        )
+
+        def request(url):
+            if url.endswith("PUB_Adequacy3_20261227.xml"):
+                return Mock(text="<Document>latest</Document>")
+            return Mock(text=listing)
+
+        monkeypatch.setattr(self.iso, "_request", request)
+
+        json_data, last_modified = self.iso._get_latest_resource_adequacy_json(
+            "2026-12-27",
+        )
+
+        assert json_data == {"Document": "latest"}
+        assert last_modified == pd.Timestamp("2026-12-27 23:55", tz="EST")
+
+    @pytest.mark.parametrize("by_last_modified", [False, True])
+    def test_adequacy_drops_copy_of_highest_version(
+        self,
+        by_last_modified,
+        monkeypatch,
+    ):
+        start = self.local_start_of_day("2026-12-27")
+        first, second = start - pd.Timedelta(hours=9), start - pd.Timedelta(hours=2)
+        # The unversioned file, version 1 and version 2
+        reports = [("second", second), ("first", first), ("second", second)]
+
+        def parse(name):
+            return pd.DataFrame(
+                {
+                    "Interval Start": [start],
+                    "Interval End": [start + pd.Timedelta(hours=1)],
+                    "Publish Time": [{"first": first, "second": second}[name]],
+                },
+            )
+
+        monkeypatch.setattr(self.iso, "_parse_resource_adequacy_report", parse)
+        for method in (
+            "_get_all_resource_adequacy_jsons",
+            "_get_all_resource_adequacy_jsons_by_last_modified",
+        ):
+            monkeypatch.setattr(self.iso, method, Mock(return_value=reports))
+
+        if by_last_modified:
+            df = self.iso.get_resource_adequacy_report_by_last_modified(first)
+        else:
+            df = self.iso.get_resource_adequacy_report(start, vintage="all")
+
+        assert df["Publish Time"].tolist() == [first, second]
+
     def test_get_resource_adequacy_data_structure_map(self):
         data_map = RESOURCE_ADEQUACY_REPORT_DATA_STRUCTURE_MAP
 
@@ -944,6 +1122,29 @@ class TestIESO(BaseTestISO):
         assert len(df.columns) == 8
 
     """get_yearly_intertie_actual_schedule_flow_hourly"""
+
+    @pytest.mark.parametrize("vintage", ["latest", "all"])
+    @pytest.mark.parametrize(
+        ("date", "last_modified"),
+        [("2010-12-20", None), ("2026-12-20", "2027-01-01")],
+    )
+    def test_get_yearly_intertie_actual_schedule_flow_hourly_no_files(
+        self,
+        date,
+        last_modified,
+        vintage,
+        monkeypatch,
+    ):
+        name = "PUB_IntertieScheduleFlowYear_2026.csv"
+        listing = f'<a href="{name}">{name}</a>  29-Dec-2026 08:03  1.1M'
+        monkeypatch.setattr(self.iso, "_request", Mock(return_value=Mock(text=listing)))
+
+        with pytest.raises(NoDataFoundException):
+            self.iso.get_yearly_intertie_actual_schedule_flow_hourly(
+                date,
+                vintage=vintage,
+                last_modified=last_modified,
+            )
 
     @pytest.mark.parametrize("date", ["2024-01-01"])
     def test_get_yearly_intertie_actual_schedule_flow_hourly_single_date(self, date):
@@ -1527,6 +1728,35 @@ class TestIESO(BaseTestISO):
         assert data["Publish Time"].min() > start
         assert data["Publish Time"].max() < end
 
+    @pytest.mark.parametrize(
+        "method",
+        [
+            "get_lmp_predispatch_hourly",
+            "get_lmp_predispatch_hourly_intertie",
+            "get_lmp_predispatch_hourly_ontario_zonal",
+            "get_lmp_predispatch_hourly_virtual_zonal",
+        ],
+    )
+    def test_get_lmp_predispatch_end_is_exclusive(self, method, monkeypatch):
+        end = pd.Timestamp("2026-12-28 08:12", tz=self.default_timezone)
+        monkeypatch.setattr(
+            self.iso,
+            "_get_directory_files_and_timestamps",
+            Mock(return_value=[("file", end)]),
+        )
+        monkeypatch.setattr(
+            self.iso,
+            "_process_urls_with_threadpool",
+            Mock(return_value=pd.DataFrame({"Location": ["read the file"]})),
+        )
+
+        with pytest.raises(NoDataFoundException):
+            getattr(self.iso, method)(
+                end - pd.Timedelta(hours=1),
+                end=end,
+                error="raise",
+            )
+
     """get_lmp_real_time_5_min_ontario_zonal"""
 
     def _check_lmp_ontario_zonal_data(
@@ -1601,6 +1831,19 @@ class TestIESO(BaseTestISO):
         start = pd.Timestamp("2025-09-01 09:00", tz=self.default_timezone)
         with pytest.raises(NoDataFoundException, match="File not found"):
             self.iso.get_lmp_real_time_5_min_ontario_zonal(start)
+
+    @pytest.mark.parametrize(
+        "method",
+        [
+            "get_lmp_real_time_5_min",
+            "get_lmp_day_ahead_hourly",
+            "get_lmp_real_time_operating_reserves",
+            "get_lmp_day_ahead_operating_reserves",
+        ],
+    )
+    def test_missing_csv_file_raises_no_data_found(self, method, public_reports):
+        with pytest.raises(NoDataFoundException, match="File not found"):
+            getattr(self.iso, method)("2024-12-27")
 
     def test_get_lmp_real_time_5_min_ontario_zonal_old_layout(self, public_reports):
         """IESO's own file from before it changed the layout in March 2026, published
@@ -1791,6 +2034,55 @@ class TestIESO(BaseTestISO):
             data = self.iso.get_outage_transmission_limits(start)
 
         self._check_transmission_limits(data)
+
+    def test_get_outage_transmission_limits_reads_files_published_on_the_date(
+        self,
+        monkeypatch,
+    ):
+        request = Mock()
+        monkeypatch.setattr(self.iso, "_request", request)
+        monkeypatch.setattr(
+            self.iso,
+            "_process_transmission_limits",
+            Mock(return_value=pd.DataFrame({"Facility": ["X2Y"]})),
+        )
+
+        self.iso.get_outage_transmission_limits("2026-12-29")
+
+        # IESO published both of these files on December 29
+        assert [call.args[0].split("/")[-1] for call in request.call_args_list] == [
+            "PUB_TxLimitsOutage0to2Days_20261229.xml",
+            "PUB_TxLimitsOutage3to34Days_20270101.xml",
+        ]
+
+    def test_get_outage_transmission_limits_before_the_3_to_34_day_file_is_posted(
+        self,
+        monkeypatch,
+    ):
+        def request(url, verbose=False):
+            if "3to34Days" in url:
+                raise NoDataFoundException(f"File not found at {url}")
+            return Mock(text="")
+
+        monkeypatch.setattr(self.iso, "_request", request)
+        limits = pd.DataFrame({"Facility": ["X2Y"]})
+        monkeypatch.setattr(
+            self.iso,
+            "_process_transmission_limits",
+            Mock(return_value=limits),
+        )
+
+        data = self.iso.get_outage_transmission_limits("2026-12-29")
+
+        pd.testing.assert_frame_equal(data, limits)
+
+        monkeypatch.setattr(
+            self.iso,
+            "_request",
+            Mock(side_effect=NoDataFoundException("File not found")),
+        )
+        with pytest.raises(NoDataFoundException):
+            self.iso.get_outage_transmission_limits("2026-12-29")
 
     """get_load_daily_zonal_5_min"""
 
@@ -2048,6 +2340,67 @@ class TestIESO(BaseTestISO):
         self._check_variable_generation_forecast(df)
 
         assert df["Publish Time"].nunique() > 1
+
+    @pytest.mark.parametrize(
+        "method",
+        [
+            "get_solar_embedded_forecast",
+            "get_wind_embedded_forecast",
+            "get_solar_market_participant_forecast",
+            "get_wind_market_participant_forecast",
+        ],
+    )
+    def test_variable_generation_all_versions_ordered_without_copies(
+        self,
+        method,
+        monkeypatch,
+    ):
+        prefix = "PUB_VGForecastSummary_20261228"
+        # The unversioned file is a copy of the highest version
+        hours = {f"{prefix}.xml": 2, f"{prefix}_v1.xml": 1, f"{prefix}_v2.xml": 2}
+        listing = "\n".join(
+            f'<a href="{file}">{file}</a>  28-Dec-2026 0{hour}:56  102K'
+            for file, hour in hours.items()
+        )
+
+        def fetch(base_url, file):
+            # The first version is the last to arrive
+            if file.endswith("_v1.xml"):
+                time.sleep(0.5)
+            forecast = {
+                "ForecastDate": "2026-12-28",
+                "ForecastInterval": {"ForecastHour": "5", "MWOutput": "1.5"},
+            }
+            fuels = [
+                {
+                    "FuelType": fuel,
+                    "ResourceData": [
+                        {"ZoneName": "EAST", "EnergyForecast": [forecast]},
+                    ],
+                }
+                for fuel in ("Solar", "Wind")
+            ]
+            return {
+                "Document": {
+                    "DocBody": {
+                        "ForecastTimeStamp": f"2026-12-28T0{hours[file]}:33:12",
+                        "OrganizationData": [
+                            {"OrganizationType": organization, "FuelData": fuels}
+                            for organization in ("EMBEDDED", "MARKET PARTICIPANT")
+                        ],
+                    },
+                },
+            }
+
+        monkeypatch.setattr(self.iso, "_request", Mock(return_value=Mock(text=listing)))
+        monkeypatch.setattr(self.iso, "_fetch_and_parse_file", fetch)
+
+        df = getattr(self.iso, method)("2026-12-28", vintage="all")
+
+        assert df["Publish Time"].tolist() == [
+            pd.Timestamp("2026-12-28 01:33:12", tz=self.default_timezone),
+            pd.Timestamp("2026-12-28 02:33:12", tz=self.default_timezone),
+        ]
 
     def test_get_wind_embedded_forecast_historical_date_range(self):
         start = pd.Timestamp.now(tz=self.default_timezone).normalize() - pd.DateOffset(
@@ -2394,12 +2747,11 @@ class TestIESORequestTimeouts:
             base_url = f"http://127.0.0.1:{server.server_address[1]}"
 
             data = self.iso._read_csv(f"{base_url}/report.csv", skiprows=1)
-            with pytest.raises(HTTPError) as error:
+            with pytest.raises(NoDataFoundException, match="File not found"):
                 self.iso._read_csv(f"{base_url}/missing.csv", skiprows=1)
             server.shutdown()
 
         assert data.to_dict("records") == [{"Hour": 1, "Price": 2.5}]
-        assert error.value.code == 404
 
 
 @pytest.fixture

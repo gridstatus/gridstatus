@@ -226,6 +226,45 @@ class TestMISOAPI(TestHelperMixin):
         assert df["Interval Start"].min() == start
         assert df["Interval Start"].max() == end - pd.Timedelta(minutes=5)
 
+    @pytest.mark.parametrize(
+        "method",
+        [
+            "get_actual_load_daily",
+            "get_actual_load_hourly",
+            "get_actual_load_hourly_pivoted",
+            "get_day_ahead_cleared_demand_daily",
+            "get_day_ahead_cleared_demand_hourly",
+            "get_day_ahead_cleared_generation_physical_hourly",
+            "get_day_ahead_cleared_generation_virtual_hourly",
+            "get_day_ahead_net_scheduled_interchange_hourly",
+            "get_day_ahead_offered_generation_ecomax_hourly",
+            "get_day_ahead_offered_generation_ecomin_hourly",
+            "get_generation_fuel_mix_by_region_day_ahead",
+            "get_generation_fuel_mix_by_region_real_time",
+            "get_outage_forecast",
+            "get_real_time_cleared_demand_daily",
+            "get_real_time_cleared_demand_hourly",
+            "get_real_time_committed_generation_ecomax_hourly",
+            "get_real_time_generation_fuel_type_hourly",
+            "get_real_time_offered_generation_ecomax_hourly",
+        ],
+    )
+    def test_unpublished_day_raises_no_data_found(self, method):
+        response = Mock(
+            ok=False,
+            status_code=400,
+            text='{"status":400,"reason":"Invalid date: data not available yet for '
+            'this market date"}',
+        )
+        response.raise_for_status.side_effect = requests.HTTPError(response=response)
+        with (
+            patch("gridstatus.miso_api.requests.get", return_value=response),
+            pytest.raises(NoDataFoundException, match="No data yet"),
+        ):
+            getattr(self.iso, method)(
+                self.local_start_of_today() + pd.DateOffset(days=20),
+            )
+
     """get_interchange_hourly"""
 
     def _check_interchange_hourly(self, data: pd.DataFrame):
@@ -1427,6 +1466,35 @@ class TestMISOAPI(TestHelperMixin):
         for col in df.columns:
             if col not in ["Node", "Location Type"]:
                 assert df[col].dtype == "str"
+
+    def test_get_pricing_nodes_date_string(self):
+        nodes = [{"node": "AECI", "nodeType": "Interface"}]
+        with patch.object(
+            self.iso,
+            "_get_pricing_node_list",
+            return_value=nodes,
+        ) as get_list:
+            df = self.iso.get_pricing_nodes("2026-11-30")
+
+        get_list.assert_called_once_with("2026-11-30", False)
+        assert df.columns.tolist() == ["Node", "Location Type"]
+
+    @pytest.mark.parametrize(
+        "start,end,expected",
+        [
+            # The last day of a quarter ends at midnight of the next one's first day
+            ("2026-11-30", "2026-12-01", ["2026-09-01"]),
+            ("2026-11-30", "2026-12-02", ["2026-09-01", "2026-12-01"]),
+            ("2026-12-01", "2026-12-02", ["2026-12-01"]),
+            ("2026-01-15", "2026-01-16", ["2025-12-01"]),
+        ],
+    )
+    def test_miso_quarterly_days(self, start, end, expected):
+        days = self.iso._miso_quarterly_days(
+            pd.Timestamp(start, tz="EST"),
+            pd.Timestamp(end, tz="EST"),
+        )
+        assert days == [pd.Timestamp(day, tz="EST") for day in expected]
 
     def test_get_pricing_nodes_by_date_range(self):
         today = pd.Timestamp(self.local_today())

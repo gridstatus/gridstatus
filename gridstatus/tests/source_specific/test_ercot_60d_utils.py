@@ -24,6 +24,7 @@ from gridstatus.ercot_60d_utils import (
     extract_curve_as_pg_string,
     process_as_offer_curves,
     process_dam_or_gen_load_as_offers,
+    process_sced_esr,
 )
 from gridstatus.gs_logging import setup_gs_logger
 
@@ -384,6 +385,33 @@ def test_resource_as_offers_without_qse_and_dme(monkeypatch):
             output_format=CurveOutputFormat.PG_ARRAY_AS_STRING,
         ),
     )
+
+
+@pytest.mark.parametrize(
+    ("spinning_column", "fast_frequency_column"),
+    [
+        ("AS Capability RRSPF", "AS Capability RRSFF"),
+        # The names in files starting with Operating Day March 29, 2026
+        ("AS Capability RRSPFR", "AS Capability RRSFFR"),
+    ],
+)
+def test_sced_esr_responsive_reserve_capabilities(
+    spinning_column,
+    fast_frequency_column,
+):
+    frame = pd.DataFrame(
+        {
+            "SCED Timestamp": [pd.Timestamp("2026-10-28 00:00:31", tz="US/Central")],
+            "Resource Name": ["ADL_ESR1"],
+            spinning_column: [60.0],
+            fast_frequency_column: [12.5],
+        },
+    )
+
+    processed = process_sced_esr(frame)
+
+    assert processed["AS Capability RRSPF"].tolist() == [60.0]
+    assert processed["AS Capability RRSFF"].tolist() == [12.5]
 
 
 def disclosure_zip(report_type_id: int, operating_day: str) -> zipfile.ZipFile:

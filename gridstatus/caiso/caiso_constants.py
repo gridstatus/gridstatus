@@ -590,7 +590,7 @@ def get_dataframe_config_for_renewables_report(
     )
     # Monthly timestamps for the past 13 months including the current month
     monthly_rolling_timestamps = generate_timestamps(
-        base_date - pd.DateOffset(months=13),
+        base_date.replace(day=1) - pd.DateOffset(months=12),
         13,
         "MS",
     )

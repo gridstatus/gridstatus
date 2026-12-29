@@ -1154,3 +1154,173 @@ def test_transmission_outages_walks_past_one_hundred_versions(monkeypatch) -> No
     df = iso.get_transmission_outages(date=target)
 
     assert df["Publish Time"].dt.date.tolist() == [target.date()]
+
+
+@pytest.mark.parametrize("method", ["get_load", "get_load_forecast"])
+def test_load_without_data_raises_no_data_found(method, monkeypatch) -> None:
+    iso = AESO(api_key="test")
+    monkeypatch.setattr(
+        iso,
+        "_make_request",
+        lambda endpoint: {"return": {"Actual Forecast Report": []}},
+    )
+
+    with pytest.raises(NoDataFoundException):
+        getattr(iso, method)("2027-03-20")
+
+
+@pytest.mark.parametrize("day, hours", [("2025-03-09", 23), ("2025-11-02", 25)])
+def test_load_forecast_publish_time_is_7am_on_clock_change_days(
+    day,
+    hours,
+    monkeypatch,
+) -> None:
+    intervals = pd.date_range(day, periods=hours, freq="h", tz=AESO.default_timezone)
+    report = [
+        {
+            "begin_datetime_utc": interval.tz_convert("UTC").strftime("%Y-%m-%d %H:%M"),
+            "alberta_internal_load": "9000",
+            "forecast_alberta_internal_load": "9100",
+        }
+        for interval in intervals
+    ]
+    iso = AESO(api_key="test")
+    monkeypatch.setattr(
+        iso,
+        "_make_request",
+        lambda endpoint: {"return": {"Actual Forecast Report": report}},
+    )
+
+    df = iso.get_load_forecast(day)
+
+    assert set(df["Publish Time"].dt.strftime("%H:%M")) == {"07:00"}
+    published_same_day = df["Publish Time"].dt.date == pd.Timestamp(day).date()
+    assert (published_same_day == (df["Interval Start"].dt.hour >= 7)).all()
+
+
+def _system_marginal_price_client(
+    prices: list[tuple[str, str, str]],
+    monkeypatch,
+) -> AESO:
+    """Client whose API returns (begin in UTC, end in UTC, price) rows."""
+    report = [
+        {
+            "begin_datetime_utc": begin,
+            "end_datetime_utc": end,
+            "system_marginal_price": price,
+            "volume": "10",
+        }
+        for begin, end, price in prices
+    ]
+    iso = AESO(api_key="test")
+    monkeypatch.setattr(
+        iso,
+        "_make_request",
+        lambda endpoint: {"return": {"System Marginal Price Report": report}},
+    )
+    return iso
+
+
+def test_system_marginal_price_stops_at_current_minute(monkeypatch) -> None:
+    iso = _system_marginal_price_client(
+        [
+            ("2026-12-15 06:00", "2026-12-15 08:00", "20.5"),
+            ("2026-12-15 08:00", "2026-12-16 05:59", "18.42"),
+        ],
+        monkeypatch,
+    )
+
+    with time_machine.travel("2026-12-15T14:38:30Z", tick=False):
+        df = iso.get_system_marginal_price("2026-12-15", end="2026-12-16")
+
+    assert df["Interval Start"].min() == pd.Timestamp("2026-12-15 06:00", tz="UTC")
+    assert df["Interval End"].max() == pd.Timestamp("2026-12-15 14:38", tz="UTC")
+
+
+def test_system_marginal_price_starts_at_requested_time(monkeypatch) -> None:
+    iso = _system_marginal_price_client(
+        [
+            ("2024-01-10 07:00", "2024-01-10 12:30", "20.5"),
+            ("2024-01-10 12:30", "2024-01-11 06:59", "18.42"),
+        ],
+        monkeypatch,
+    )
+
+    df = iso.get_system_marginal_price("2024-01-10 05:00", end="2024-01-10 07:00")
+
+    assert len(df) == 120
+    assert df["Interval Start"].min() == pd.Timestamp("2024-01-10 12:00", tz="UTC")
+    assert df["System Marginal Price"].tolist() == [20.5] * 30 + [18.42] * 90
+
+
+def test_pool_price_rolling_average_is_numeric(monkeypatch) -> None:
+    iso = AESO(api_key="test")
+    monkeypatch.setattr(
+        iso,
+        "_make_request",
+        lambda endpoint: {
+            "return": {
+                "Pool Price Report": [
+                    {
+                        "begin_datetime_utc": "2024-01-10 07:00",
+                        "pool_price": "31.09",
+                        "forecast_pool_price": "30.00",
+                        "rolling_30day_avg": "56.12",
+                    },
+                ],
+            },
+        },
+    )
+
+    df = iso.get_pool_price("2024-01-10")
+
+    assert df["Rolling 30 Day Average Pool Price"].dtype == "float64"
+    assert df["Rolling 30 Day Average Pool Price"].tolist() == [56.12]
+
+
+def _historical_wind_file(url: str, **kwargs) -> pd.DataFrame:
+    return pd.DataFrame(
+        {
+            "FORECAST_DATE_MPT": ["1/9/2024 23:00", "1/10/2024", "1/10/2024 1:00"]
+            + ["1/11/2024"],
+            "WIND_MIN": ["900.5", "1,000.25", "800", "700"],
+            "WIND_OPT": ["1,900.5", "2,000", "1,800", "1,700"],
+            "WIND_MAX": ["2,900.5", "3,000", "2,800", "2,700"],
+            "WIND_MCR": ["4,000", "4,000", "4,000", "4,000"],
+            "WIND_ACTUAL": ["999.93", "4,180.12", " -   ", "950"],
+        },
+    )
+
+
+def test_wind_hourly_historical_reads_thousands_separators(monkeypatch) -> None:
+    iso = AESO(api_key="test")
+    monkeypatch.setattr(iso, "_read_csv", _historical_wind_file)
+
+    df = iso.get_wind_hourly("2024-01-10", end="2024-01-11")
+
+    assert df["Actual Generation"].iloc[0] == 4180.12
+    assert pd.isna(df["Actual Generation"].iloc[1])
+    assert (df["Total Wind Capacity"] == 4000).all()
+
+
+def test_wind_forecast_historical_reads_thousands_separators(monkeypatch) -> None:
+    iso = AESO(api_key="test")
+    monkeypatch.setattr(iso, "_read_csv", _historical_wind_file)
+
+    df = iso.get_wind_forecast_7_day("2024-01-10", end="2024-01-11")
+
+    assert df["Minimum Generation Forecast"].iloc[0] == 1000.25
+    assert df["Most Likely Generation Percentage"].iloc[0] == 50
+
+
+@pytest.mark.parametrize("method", ["get_wind_hourly", "get_wind_forecast_7_day"])
+def test_wind_historical_range_excludes_end(method, monkeypatch) -> None:
+    iso = AESO(api_key="test")
+    monkeypatch.setattr(iso, "_read_csv", _historical_wind_file)
+
+    df = getattr(iso, method)("2024-01-10", end="2024-01-11")
+
+    assert df["Interval Start"].dt.strftime("%Y-%m-%d %H:%M").tolist() == [
+        "2024-01-10 00:00",
+        "2024-01-10 01:00",
+    ]

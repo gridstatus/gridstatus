@@ -672,7 +672,7 @@ def build_storage_energy_bids_fmm(
             html,
             BID_RTPD_RANGE_ORDER,
             15,
-            "Charge",
+            "Discharge",
             "Standalone",
         ),
         _bid_stack_to_df(
@@ -680,7 +680,7 @@ def build_storage_energy_bids_fmm(
             html,
             BID_RTPD_NEG_ORDER,
             15,
-            "Discharge",
+            "Charge",
             "Standalone",
         ),
         _bid_stack_to_df(
@@ -688,7 +688,7 @@ def build_storage_energy_bids_fmm(
             html,
             hybrid_pos,
             15,
-            "Charge",
+            "Discharge",
             "Hybrid",
         ),
         _bid_stack_to_df(
@@ -696,7 +696,7 @@ def build_storage_energy_bids_fmm(
             html,
             hybrid_neg,
             15,
-            "Discharge",
+            "Charge",
             "Hybrid",
         ),
     ]
@@ -717,7 +717,7 @@ def build_storage_energy_bids_ifm(
             html,
             BID_IFM_RANGE_ORDER,
             60,
-            "Charge",
+            "Discharge",
             "Standalone",
         ),
         _bid_stack_to_df(
@@ -725,7 +725,7 @@ def build_storage_energy_bids_ifm(
             html,
             BID_IFM_NEG_ORDER,
             60,
-            "Discharge",
+            "Charge",
             "Standalone",
         ),
         _bid_stack_to_df(
@@ -733,7 +733,7 @@ def build_storage_energy_bids_ifm(
             html,
             hybrid_pos,
             60,
-            "Charge",
+            "Discharge",
             "Hybrid",
         ),
         _bid_stack_to_df(
@@ -741,7 +741,7 @@ def build_storage_energy_bids_ifm(
             html,
             hybrid_neg,
             60,
-            "Discharge",
+            "Charge",
             "Hybrid",
         ),
     ]

@@ -1,7 +1,13 @@
 import pandas as pd
+import pytest
 import time_machine
 
-from gridstatus.decorators import FiveMinOffset, support_date_range
+from gridstatus.base import Markets, NoDataFoundException
+from gridstatus.decorators import (
+    FiveMinOffset,
+    pjm_update_dates,
+    support_date_range,
+)
 
 # todo test other offsets
 
@@ -43,3 +49,117 @@ def test_today_spans_the_fall_back_day():
     assert df["Interval End"].iloc[-1] == pd.Timestamp(
         "2026-11-02 00:00:00-06:00",
     ).tz_convert("US/Central")
+
+
+def test_today_with_an_end_stops_at_the_end():
+    with time_machine.travel("2026-06-10T18:00:00Z", tick=False):
+        df = HourlySource().get_hours("today", end="2026-06-10 03:00")
+
+    assert df["Interval Start"].iloc[0] == pd.Timestamp("2026-06-10", tz="US/Central")
+    assert df["Interval End"].iloc[-1] == pd.Timestamp(
+        "2026-06-10 03:00",
+        tz="US/Central",
+    )
+    assert len(df) == 3
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [{"date": "latest", "error": "raise"}, {"start": "latest"}],
+)
+def test_latest_accepts_the_date_range_arguments(arguments):
+    df = LatestSource().get_data(**arguments)
+
+    assert df["Date"].tolist() == ["latest"]
+
+
+class LatestSource:
+    default_timezone = "US/Central"
+
+    @support_date_range("DAY_START")
+    def get_data(self, date, end=None, verbose=False):
+        return pd.DataFrame({"Date": [date]})
+
+
+class SourceWithMissingDays:
+    default_timezone = "US/Central"
+
+    def __init__(self, errors_by_day):
+        self.errors_by_day = errors_by_day
+
+    @support_date_range("DAY_START")
+    def get_days(self, date, end=None, verbose=False):
+        error = self.errors_by_day.get(date.day)
+        if error is not None:
+            raise error
+        return pd.DataFrame({"Interval Start": [date]})
+
+
+def test_range_without_any_data_raises_no_data_found():
+    no_data = NoDataFoundException("No file")
+
+    with pytest.raises(NoDataFoundException, match="No data found between 2026-01-01"):
+        SourceWithMissingDays({1: no_data, 2: no_data}).get_days(
+            "2026-01-01",
+            end="2026-01-03",
+        )
+
+    df = SourceWithMissingDays({1: no_data}).get_days("2026-01-01", end="2026-01-03")
+    assert df["Interval Start"].tolist() == [
+        pd.Timestamp("2026-01-02", tz="US/Central"),
+    ]
+
+
+def test_range_that_fails_is_not_reported_as_no_data():
+    source = SourceWithMissingDays(
+        {1: NoDataFoundException("No file"), 2: ConnectionError("Connection reset")},
+    )
+
+    with pytest.raises(ValueError, match="No objects to concatenate"):
+        source.get_days("2026-01-01", end="2026-01-03")
+
+
+def test_pjm_archive_split_keeps_the_day_the_clocks_change():
+    # The archive starts 186 days back, on March 9, 2026, the day after a 23 hour day
+    with time_machine.travel("2026-09-11T18:00:00Z", tick=False):
+        dates = pjm_update_dates(
+            [
+                pd.Timestamp("2026-03-05", tz="US/Eastern"),
+                pd.Timestamp("2026-03-12", tz="US/Eastern"),
+            ],
+            {"market": Markets.REAL_TIME_5_MIN, "self": PJMDates()},
+        )
+
+    assert dates == [
+        pd.Timestamp("2026-03-05", tz="US/Eastern"),
+        pd.Timestamp("2026-03-08 23:59", tz="US/Eastern"),
+        None,
+        pd.Timestamp("2026-03-09", tz="US/Eastern"),
+        pd.Timestamp("2026-03-12", tz="US/Eastern"),
+    ]
+
+
+def test_pjm_range_that_ends_at_the_archive_date_stays_in_the_archive():
+    # The archive starts 186 days back, on March 9, 2026
+    start = pd.Timestamp("2026-03-05", tz="US/Eastern")
+    archive_date = pd.Timestamp("2026-03-09", tz="US/Eastern")
+    last_archived_minute = pd.Timestamp("2026-03-08 23:59", tz="US/Eastern")
+    later = pd.Timestamp("2026-03-12", tz="US/Eastern")
+    arguments = {"market": Markets.REAL_TIME_5_MIN, "self": PJMDates()}
+
+    with time_machine.travel("2026-09-11T18:00:00Z", tick=False):
+        assert pjm_update_dates([start, archive_date], arguments) == [
+            start,
+            last_archived_minute,
+        ]
+        assert pjm_update_dates([start, archive_date, later], arguments) == [
+            start,
+            last_archived_minute,
+            None,
+            archive_date,
+            later,
+        ]
+
+
+class PJMDates:
+    default_timezone = "US/Eastern"

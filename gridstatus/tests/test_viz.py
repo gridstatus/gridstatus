@@ -20,11 +20,28 @@ def test_dam_heat_map(explicit_hour):
         # Deliberately differ from Time to verify that Hour takes precedence.
         df["Hour"] = [11, 12] * 3
 
+    columns = df.columns.tolist()
     fig = gridstatus.viz.dam_heat_map(df)
+    assert df.columns.tolist() == columns
     assert isinstance(fig, plotly.graph_objs._figure.Figure)
-    assert list(fig.data[0].x) == ([11, 12] if explicit_hour else [0, 1])
+    assert list(fig.data[0].x) == ([11, 12] if explicit_hour else [1, 2])
     assert list(fig.data[0].y) == locations
     assert fig.data[0].z.tolist() == [[10, 21], [-5, 1], [30, 41]]
+    assert "01/15/2026" in fig.layout.title.text
+
+
+def test_dam_heat_map_of_filtered_rows():
+    df = pd.DataFrame(
+        {
+            "Time": pd.Timestamp("2026-01-15", tz="US/Pacific"),
+            "Location": ["TH_NP15_GEN-APND", "TH_SP15_GEN-APND"],
+            "LMP": [10.25, 20.75],
+        },
+    )
+
+    fig = gridstatus.viz.dam_heat_map(df[df["Location"] == "TH_SP15_GEN-APND"])
+
+    assert fig.data[0].z.tolist() == [[21]]
     assert "01/15/2026" in fig.layout.title.text
 
 

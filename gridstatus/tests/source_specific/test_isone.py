@@ -260,6 +260,59 @@ class TestISONE(BaseTestISO):
     def test_get_load_forecast(self, date):
         self.iso.get_load_forecast(date=date, verbose=VERBOSE)
 
+    @staticmethod
+    def _serve_load_forecast(first_day, end, series, verbose):
+        """The source returns the first and last day of a request."""
+        days = {pd.Timestamp(day).normalize() for day in (first_day, end)}
+        return pd.concat(
+            [
+                pd.DataFrame(
+                    {
+                        "Time": pd.date_range(
+                            day,
+                            day + pd.DateOffset(days=1),
+                            freq="h",
+                            inclusive="left",
+                        ),
+                        "Forecast Time": day,
+                        "Load Forecast": 1.0,
+                    },
+                )
+                for day in sorted(days)
+            ],
+        )
+
+    @pytest.mark.parametrize(
+        "date,hours",
+        [("2026-07-15", 48), ("2025-11-02", 49), ("2026-03-08", 47)],
+    )
+    def test_get_load_forecast_single_date_has_two_days(self, date, hours):
+        with patch.object(
+            self.iso,
+            "_get_system_load",
+            side_effect=self._serve_load_forecast,
+        ):
+            df = self.iso.get_load_forecast(date)
+
+        expected = pd.date_range(self.local_start_of_day(date), periods=hours, freq="h")
+        assert df["Interval Start"].tolist() == expected.tolist()
+
+    def test_get_load_forecast_range_has_each_hour_once(self):
+        with patch.object(
+            self.iso,
+            "_get_system_load",
+            side_effect=self._serve_load_forecast,
+        ):
+            df = self.iso.get_load_forecast("2026-07-14", end="2026-07-17")
+
+        expected = pd.date_range(
+            self.local_start_of_day("2026-07-14"),
+            self.local_start_of_day("2026-07-17"),
+            freq="h",
+            inclusive="left",
+        )
+        assert df["Interval Start"].tolist() == expected.tolist()
+
     """get_wind_forecast"""
 
     def test_get_wind_forecast_today(self):
@@ -605,6 +658,22 @@ class TestISONEEnergyOffers:
                 df.loc[df["Interval Start"].dt.hour == 1, "Interval Start"].nunique()
                 == 2
             )
+
+    def test_energy_offers_day_ahead_unpublished_raises_no_data_found(self):
+        with patch("gridstatus.isone.requests.Session") as session:
+            response = session.return_value.__enter__.return_value.get.return_value
+            response.status_code = 200
+            response.headers = {"Content-Type": "text/csv"}
+            response.content = b""
+            with pytest.raises(NoDataFoundException):
+                self.iso.get_energy_offers_day_ahead("2026-11-01")
+
+    def test_reserve_zone_prices_real_time_5_min_final_unpublished(self):
+        with patch("gridstatus.isone._make_request", return_value=pd.DataFrame()):
+            with pytest.raises(NoDataFoundException):
+                self.iso.get_reserve_zone_prices_designations_real_time_5_min_final(
+                    "2026-11-01",
+                )
 
     def test_energy_offers_day_ahead_reject_latest(self):
         with pytest.raises(ValueError, match="specific operating date"):

@@ -15,9 +15,10 @@ def dam_heat_map(df):
     """
 
     if "Hour" not in df.columns:
-        df["Hour"] = df["Time"].dt.hour
+        # Time is the start of the hour
+        df = df.assign(Hour=df["Time"].dt.hour + 1)
 
-    date_str = df["Time"].dt.date[0].strftime("%m/%d/%Y")
+    date_str = df["Time"].dt.date.iloc[0].strftime("%m/%d/%Y")
     title = "Day-Ahead Location Marginal Prices on " + date_str + " ($/MWh)"
 
     heat_map_data = df.pivot(

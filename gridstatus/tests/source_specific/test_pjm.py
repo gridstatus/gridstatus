@@ -1733,6 +1733,27 @@ class TestPJM(BaseTestISO):
             end=range_end,
         )
 
+    def test_get_solar_generation_by_area_day_without_other(self):
+        # PJM has no solar generation for OTHER on this day
+        areas = ["MIDATL", "RFC", "RTO", "SOUTH", "WEST"]
+        interval_start = pd.Timestamp("2019-05-25 12:00", tz=self.iso.default_timezone)
+        rows = pd.DataFrame(
+            {
+                "Time": interval_start,
+                "Interval Start": interval_start,
+                "Interval End": interval_start + pd.Timedelta(hours=1),
+                "area": areas,
+                "solar_generation_mw": [200.0, 250.0, 700.0, 450.0, 50.0],
+            },
+        )
+        with mock.patch.object(self.iso, "_get_pjm_json", return_value=rows):
+            df = self.iso.get_solar_generation_by_area("2019-05-25")
+
+        assert df.columns.tolist() == self.expected_solar_wind_gen_by_area_cols
+        assert df["OTHER"].isna().all()
+        assert df["OTHER"].dtype == np.float64
+        assert df["RTO"].tolist() == [700.0]
+
     @pytest.mark.parametrize("date", ["today"])
     def test_get_wind_generation_by_area_today(self, date):
         with (
@@ -2678,6 +2699,30 @@ class TestPJM(BaseTestISO):
             for col in numeric_cols:
                 assert df[col].dtype in [np.float64, np.int64]
 
+    def test_get_regulation_market_monthly_has_30_minute_intervals_from_october_2025(
+        self,
+    ):
+        with pjm_vcr.use_cassette(
+            "test_get_regulation_market_monthly_2025-09-30_2025-10-01.yaml",
+        ):
+            df = self.iso.get_regulation_market_monthly(
+                pd.Timestamp("2025-09-30 22:00", tz=self.iso.default_timezone),
+                pd.Timestamp("2025-10-01 01:00", tz=self.iso.default_timezone),
+            )
+
+        assert df["Interval Start"].dt.strftime("%m-%d %H:%M").tolist() == [
+            "09-30 22:00",
+            "09-30 23:00",
+            "10-01 00:00",
+            "10-01 00:30",
+        ]
+        assert (df["Interval End"] - df["Interval Start"]).tolist() == [
+            pd.Timedelta(minutes=60),
+            pd.Timedelta(minutes=60),
+            pd.Timedelta(minutes=30),
+            pd.Timedelta(minutes=30),
+        ]
+
     expected_lmp_real_time_unverified_hourly_cols = [
         "Interval Start",
         "Interval End",
@@ -2729,6 +2774,38 @@ class TestPJM(BaseTestISO):
             assert df["Interval Start"].min() == past_date
             assert df["Interval End"].max() == past_end_date
 
+    @pytest.mark.parametrize(
+        "locations, expected",
+        [
+            ("hubs", ["WESTERN HUB"]),
+            ("zones", ["PSEG"]),
+            (["PSEG", "WESTERN HUB"], ["PSEG", "WESTERN HUB"]),
+            ("ALL", ["PSEG", "SUSQUEHA230 KV  L2", "WESTERN HUB"]),
+            (None, ["PSEG", "SUSQUEHA230 KV  L2", "WESTERN HUB"]),
+        ],
+    )
+    def test_get_lmp_real_time_unverified_hourly_locations(self, locations, expected):
+        interval_start = pd.Timestamp("2026-12-20", tz=self.iso.default_timezone)
+        rows = pd.DataFrame(
+            {
+                "Interval Start": interval_start,
+                "Interval End": interval_start + pd.Timedelta(hours=1),
+                "pnode_name": ["PSEG", "SUSQUEHA230 KV  L2", "WESTERN HUB"],
+                "type": ["ZONE", "BUS", "HUB"],
+                "total_lmp_rt": [30.0, 31.0, 32.0],
+                "congestion_price_rt": [1.0, 2.0, 3.0],
+                "marginal_loss_price_rt": [0.5, 0.5, 0.5],
+            },
+        )
+        with mock.patch.object(self.iso, "_get_pjm_json", return_value=rows):
+            df = self.iso.get_lmp_real_time_unverified_hourly(
+                "2026-12-20",
+                locations=locations,
+            )
+
+        self._check_lmp_real_time_unverified_hourly(df)
+        assert sorted(df["Location"]) == expected
+
     """get_load_forecast_5_min"""
 
     def test_get_load_forecast_5_min_historical_range(self):
@@ -2742,7 +2819,34 @@ class TestPJM(BaseTestISO):
             assert not df.empty
             assert df.columns.tolist() == self.load_forecast_columns
             assert df["Interval Start"].min() == past_date
-            assert df["Interval End"].max() == past_end_date + pd.Timedelta(minutes=175)
+            assert (
+                df["Interval End"] - df["Interval Start"] == pd.Timedelta(minutes=5)
+            ).all()
+            assert df["Interval End"].max() == past_end_date + pd.Timedelta(hours=2)
+
+    def test_get_load_forecast_5_min_intervals_are_five_minutes(self):
+        rows = pd.DataFrame(
+            {
+                "evaluated_at_utc": ["2026-12-20T05:00:00"] * 2,
+                "forecast_datetime_beginning_utc": [
+                    "2026-12-20T05:00:00",
+                    "2026-12-20T05:05:00",
+                ],
+                "forecast_datetime_ending_utc": [
+                    "2026-12-20T05:05:00",
+                    "2026-12-20T05:10:00",
+                ],
+                "forecast_area": ["RTO_COMBINED"] * 2,
+                "forecast_load_mw": [90000.0, 90100.0],
+            },
+        )
+        with mock.patch.object(self.iso, "_get_pjm_json", return_value=rows):
+            df = self.iso.get_load_forecast_5_min("2026-12-20")
+
+        assert df["Interval End"].dt.tz_convert("UTC").tolist() == [
+            pd.Timestamp("2026-12-20 05:05", tz="UTC"),
+            pd.Timestamp("2026-12-20 05:10", tz="UTC"),
+        ]
 
     """get_regulation_prices_5_min"""
 
@@ -3181,6 +3285,33 @@ class TestPJM(BaseTestISO):
                 df["Termination Date"].isna() | (df["Termination Date"] > specific_date)
             ).all()
 
+    @pytest.mark.parametrize(
+        "method",
+        [
+            "get_pricing_nodes",
+            "get_reserve_subzone_resources",
+            "get_reserve_subzone_buses",
+            "get_weight_average_aggregation_definition",
+        ],
+    )
+    def test_as_of_now_is_the_current_eastern_time(self, method):
+        class ReachedFilter(Exception):
+            pass
+
+        with (
+            mock.patch.object(self.iso, "_get_pjm_json", return_value=pd.DataFrame()),
+            mock.patch.object(
+                self.iso,
+                "_filter_active_records",
+                side_effect=ReachedFilter,
+            ) as mock_filter,
+            pytest.raises(ReachedFilter),
+        ):
+            getattr(self.iso, method)(as_of="now")
+
+        as_of = mock_filter.call_args.args[1]
+        assert abs(as_of - pd.Timestamp.now(tz="UTC")) < pd.Timedelta(minutes=1)
+
     """get_reserve_subzone_resources"""
 
     def _check_reserve_subzone_resources(self, df):
@@ -3364,9 +3495,26 @@ class TestPJM(BaseTestISO):
             df = self.iso.get_generation_capacity_daily(past_date, past_end_date)
             self._check_generation_capacity_daily(df)
             assert df["Interval Start"].min() >= self.local_start_of_day(past_date)
-            assert df["Interval End"].max() <= self.local_start_of_day(
-                past_end_date,
-            ) + pd.DateOffset(days=1)
+            assert df["Interval End"].max() <= self.local_start_of_day(past_end_date)
+
+    def test_get_generation_capacity_daily_end_is_exclusive(self):
+        rows = pd.DataFrame(
+            {
+                "bid_datetime_beginning_utc": [
+                    "2026-12-21T04:00:00",
+                    "2026-12-21T05:00:00",
+                ],
+                "eco_max": [150000.0, 151000.0],
+                "emerg_max": [160000.0, 161000.0],
+                "total_committed": [110000.0, 111000.0],
+            },
+        )
+        with mock.patch.object(self.iso, "_get_pjm_json", return_value=rows):
+            df = self.iso.get_generation_capacity_daily("2026-12-20", "2026-12-21")
+
+        assert df["Interval Start"].tolist() == [
+            pd.Timestamp("2026-12-20 23:00", tz=self.iso.default_timezone),
+        ]
 
     """get_cleared_virtuals_daily"""
 
@@ -3408,9 +3556,27 @@ class TestPJM(BaseTestISO):
             df = self.iso.get_cleared_virtuals_daily(past_date, past_end_date)
             self._check_cleared_virtuals_daily(df)
             assert df["Interval Start"].min() >= self.local_start_of_day(past_date)
-            assert df["Interval End"].max() <= self.local_start_of_day(
-                past_end_date,
-            ) + pd.DateOffset(days=1)
+            assert df["Interval End"].max() <= self.local_start_of_day(past_end_date)
+
+    def test_get_cleared_virtuals_daily_end_is_exclusive(self):
+        response = {
+            "totalRows": 2,
+            "items": [
+                {
+                    "day_ahead_market_date": f"2026-12-{day}T00:00:00",
+                    "dec_mw": 146822.5,
+                    "inc_mw": 130018.1,
+                    "utc_mw": 186545.4,
+                }
+                for day in (20, 21)
+            ],
+        }
+        with mock.patch.object(self.iso, "_get_json", return_value=response):
+            df = self.iso.get_cleared_virtuals_daily("2026-12-20", "2026-12-21")
+
+        assert df["Interval Start"].tolist() == [
+            pd.Timestamp("2026-12-20", tz=self.iso.default_timezone),
+        ]
 
     """get_inc_and_dec_bids_day_ahead_hourly"""
 
@@ -3449,9 +3615,30 @@ class TestPJM(BaseTestISO):
             )
             self._check_inc_and_dec_bids_day_ahead_hourly(df)
             assert df["Interval Start"].min() >= self.local_start_of_day(past_date)
-            assert df["Interval End"].max() <= self.local_start_of_day(
-                past_end_date,
-            ) + pd.DateOffset(days=1)
+            assert df["Interval End"].max() <= self.local_start_of_day(past_end_date)
+
+    def test_get_inc_and_dec_bids_day_ahead_hourly_end_is_exclusive(self):
+        rows = pd.DataFrame(
+            {
+                "bid_datetime_beginning_utc": [
+                    "2026-06-20T04:00:00",
+                    "2026-06-20T05:00:00",
+                ],
+                "modified_datetime_utc": ["2026-11-01T04:00:00"] * 2,
+                "price_point": [10.0, 10.0],
+                "inc_mw": [1.0, 2.0],
+                "dec_mw": [3.0, 4.0],
+            },
+        )
+        with mock.patch.object(self.iso, "_get_pjm_json", return_value=rows):
+            df = self.iso.get_inc_and_dec_bids_day_ahead_hourly(
+                "2026-06-20 00:00",
+                "2026-06-20 01:00",
+            )
+
+        assert df["Interval Start"].tolist() == [
+            pd.Timestamp("2026-06-20", tz=self.iso.default_timezone),
+        ]
 
     """get_sync_reserve_events"""
 
@@ -3652,6 +3839,28 @@ class TestPJM(BaseTestISO):
         assert df.columns.tolist() == self.expected_emergency_postings_cols
         assert {105540, 105541} <= set(df["Message ID"])
 
+    @pytest.mark.parametrize(
+        "date, stop",
+        [
+            ("2026-03-08", "03-09-2026"),
+            ("2026-11-01", "11-02-2026"),
+        ],
+    )
+    def test_get_emergency_postings_rest_stops_the_day_after_a_dst_day(
+        self,
+        date,
+        stop,
+    ):
+        mock_response = mock.Mock()
+        mock_response.content = self.SAMPLE_XML
+        with mock.patch(
+            "gridstatus.pjm.requests.get",
+            return_value=mock_response,
+        ) as mock_get:
+            self.iso.get_emergency_postings(date=date)
+
+        assert mock_get.call_args.kwargs["params"]["stop"] == stop
+
     """get_voltage_limits"""
 
     def _check_voltage_limits(self, df):
@@ -3798,6 +4007,51 @@ class TestPJM(BaseTestISO):
         assert sorted(interval_starts) == list(expected)
 
 
+def test_marginal_emission_rates_split_at_the_archive_date_and_year_end():
+    pjm = PJM(api_key="test")
+    archive_date = pd.Timestamp("2026-06-26", tz=pjm.default_timezone)
+    year_start = pd.Timestamp("2026-01-01", tz=pjm.default_timezone)
+    ranges = []
+
+    def fake(endpoint, start, params, end, **kwargs):
+        ranges.append((start, end, "fields" in params))
+        return pd.DataFrame(
+            {
+                "Interval Start": [start],
+                "Interval End": [start + pd.Timedelta(minutes=5)],
+                "pnode_name": ["PSEG"],
+                "pnode_id": [51301],
+                "marginal_co2_rate": [1.0],
+                "marginal_so2_rate": [1.0],
+                "marginal_nox_rate": [1.0],
+            },
+        )
+
+    with (
+        mock.patch.object(pjm, "_get_pjm_json", side_effect=fake),
+        mock.patch(
+            "gridstatus.decorators._get_pjm_archive_date",
+            return_value=archive_date,
+        ),
+        mock.patch("gridstatus.pjm._get_pjm_archive_date", return_value=archive_date),
+    ):
+        pjm.get_marginal_emission_rates_5_min(
+            year_start - pd.DateOffset(days=1),
+            archive_date + pd.DateOffset(days=1),
+        )
+
+    # Only standard data accepts the fields parameter
+    assert [has_fields for _, _, has_fields in ranges] == [False, False, True]
+    assert [start for start, _, _ in ranges] == [
+        year_start - pd.DateOffset(days=1),
+        year_start,
+        archive_date,
+    ]
+    assert ranges[0][1] < year_start
+    assert ranges[1][1] < archive_date
+    assert ranges[2][1] == archive_date + pd.DateOffset(days=1)
+
+
 class TestPJMDataMinerWindowEnd:
     """_get_pjm_json returns the rows before ``end``, even when ``end`` is within a
     minute, and a window ending about now is never answered from the query cache."""
@@ -3828,7 +4082,7 @@ class TestPJMDataMinerWindowEnd:
                 self.endpoint,
                 pd.Timestamp(start, tz="UTC"),
                 self.params,
-                end=pd.Timestamp(end, tz="UTC"),
+                end=pd.Timestamp(end, tz="UTC") if end else None,
                 **kwargs,
             )
         return df, calls
@@ -3877,6 +4131,21 @@ class TestPJMDataMinerWindowEnd:
             pd.Timestamp("2026-11-01 05:30:16", tz="UTC"),
         ]
 
+    def test_single_date_keeps_the_last_minute_of_the_day(self):
+        df, calls = self._call(
+            "2026-12-20 05:00:00",
+            None,
+            rows=["2026-12-21T04:58:46", "2026-12-21T04:59:46"],
+        )
+
+        assert calls[0]["datetime_beginning_utc"] == (
+            "12/20/2026 05:00to12/21/2026 04:59:59"
+        )
+        assert df["Interval Start"].max() == pd.Timestamp(
+            "2026-12-21 04:59:46",
+            tz="UTC",
+        )
+
     def test_range_ending_on_december_31_filters_on_eastern_time(self):
         _, calls = self._call(
             "2018-12-31 05:00:00",
@@ -3889,17 +4158,19 @@ class TestPJMDataMinerWindowEnd:
         )
         assert "datetime_beginning_utc" not in calls[0]
 
-    def test_other_filter_fields_keep_the_minute_filter_and_row_drop(self):
+    def test_publish_time_filter_keeps_the_interval_that_starts_at_end(self):
         df, calls = self._call(
             "2026-09-20 12:00:00",
-            "2026-09-20 12:02:40",
-            rows=["2026-09-20T12:02:00", "2026-09-20T18:00:00"],
+            "2026-09-20 13:00:00",
+            rows=["2026-09-20T12:00:00", "2026-09-20T13:00:00", "2026-09-20T14:00:00"],
             filter_timestamp_name="evaluated_at",
         )
 
-        assert calls[0]["evaluated_at_utc"] == "09/20/2026 12:00to09/20/2026 12:02"
+        assert calls[0]["evaluated_at_utc"] == "09/20/2026 12:00to09/20/2026 13:00"
         assert df["Interval Start"].dt.tz_convert("UTC").tolist() == [
-            pd.Timestamp("2026-09-20 18:00:00", tz="UTC"),
+            pd.Timestamp("2026-09-20 12:00:00", tz="UTC"),
+            pd.Timestamp("2026-09-20 13:00:00", tz="UTC"),
+            pd.Timestamp("2026-09-20 14:00:00", tz="UTC"),
         ]
 
     def test_live_window_varies_the_query_with_one_request_per_pull(self):
@@ -3994,7 +4265,7 @@ class TestPJMDataMinerPagination:
 
         assert calls[0]["rowCount"] == gridstatus.pjm.DATA_MINER_MAX_ROW_COUNT
         assert calls[0]["datetime_beginning_utc"] == (
-            "09/20/2026 04:00to09/21/2026 03:59"
+            "09/20/2026 04:00to09/21/2026 03:59:59"
         )
         assert "datetime_beginning_ept" not in calls[0]
 

@@ -250,16 +250,39 @@ class ISONE(ISOBase):
 
         return df[["Time", "Interval Start", "Interval End", "BTM Solar"]]
 
-    @support_date_range(frequency="DAY_START")
+    @support_date_range(frequency=None)
     def get_load_forecast(self, date, end=None, verbose=False):
-        """Return forecast at a previous date"""
+        """Return forecast at a previous date
 
-        df = self._get_system_load(
-            date,
-            end=date + pd.Timedelta(days=1),
-            series="forecast",
-            verbose=verbose,
-        )
+        A single date returns that day and the next. A range excludes its end date.
+        """
+        if end is None:
+            requests_by_day = [(date, date + pd.DateOffset(days=1))]
+        else:
+            # The source only returns the first and last day of a longer request
+            requests_by_day = [
+                (day, day)
+                for day in pd.date_range(date.normalize(), end, inclusive="left")
+            ]
+
+        forecasts = []
+        for first_day, last_day in requests_by_day:
+            try:
+                forecasts.append(
+                    self._get_system_load(
+                        first_day,
+                        end=last_day,
+                        series="forecast",
+                        verbose=verbose,
+                    ),
+                )
+            except NoDataFoundException as error:
+                log(str(error), verbose=verbose)
+
+        if not forecasts:
+            raise NoDataFoundException(f"No load forecast found for {date.date()}")
+
+        df = pd.concat(forecasts, ignore_index=True)
 
         df["Interval Start"] = df["Time"]
         df["Interval End"] = df["Time"] + pd.Timedelta(hours=1)
@@ -988,6 +1011,11 @@ class ISONE(ISOBase):
 
         df = _make_request(url, skiprows=[0, 1, 2, 3, 5], verbose=verbose)
 
+        if df.empty:
+            raise NoDataFoundException(
+                f"No final reserve zone prices found for {date.date()}",
+            )
+
         # Clean up column names - remove leading spaces and quotes
         df.columns = df.columns.str.strip().str.replace('"', "")
 
@@ -1084,13 +1112,16 @@ def _make_request(url, skiprows, verbose):
                 try again later",
         )
 
-    df = pd.read_csv(
-        io.StringIO(response.content.decode("utf8")),
-        skiprows=skiprows,
-        skipfooter=1,
-        engine="python",
-    ).drop_duplicates()
-    return df
+    try:
+        return pd.read_csv(
+            io.StringIO(response.content.decode("utf8")),
+            skiprows=skiprows,
+            skipfooter=1,
+            engine="python",
+        ).drop_duplicates()
+    except pd.errors.EmptyDataError as error:
+        # ISO-NE serves an empty file for a report it has not published
+        raise NoDataFoundException(f"No data found at {url}") from error
 
 
 def _make_wsclient_request(url, data, verbose=False):

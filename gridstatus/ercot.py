@@ -1163,6 +1163,11 @@ class Ercot(ISOBase):
                 year_link = href
                 break
 
+        if year_link is None:
+            raise NoDataFoundException(
+                f"No post settlements load file found for {year}",
+            )
+
         if year_link.endswith(".zip"):
             zip_file = utils.get_zip_folder(year_link)
             filename = zip_file.namelist()[0]
@@ -1247,7 +1252,12 @@ class Ercot(ISOBase):
 
             df["Interval End"] = df["Interval End"].apply(convert_24_hour)
             df["Interval End"] = df["Interval End"].str.replace(" DST", "")
-            df["Interval End"] = pd.to_datetime(df["Interval End"], errors="coerce")
+            # The 2022 file mixes text dates with an Excel datetime
+            df["Interval End"] = pd.to_datetime(
+                df["Interval End"],
+                format="mixed",
+                errors="coerce",
+            )
             df["Interval End"] = df["Interval End"].dt.round("h")
             df["Interval End"] = df["Interval End"].dt.tz_localize(
                 self.default_timezone,
@@ -1271,17 +1281,18 @@ class Ercot(ISOBase):
                     df["Interval Start"].dt.hour == 1
                 )
                 duplicate_indices = df[date_mask].index
-                second_idx = duplicate_indices[1]
+                # The file is in time order, so the first row is the daylight hour
+                first_idx = duplicate_indices[0]
                 logger.debug(
-                    f"Changing timezone for DST duplicate at {df.loc[second_idx, 'Interval Start']}",
+                    f"Changing timezone for DST duplicate at {df.loc[first_idx, 'Interval Start']}",
                 )
                 # Change from -06:00 to -05:00 by subtracting 1 hour
-                df.loc[second_idx, "Interval Start"] = df.loc[
-                    second_idx,
+                df.loc[first_idx, "Interval Start"] = df.loc[
+                    first_idx,
                     "Interval Start",
                 ] - pd.Timedelta(hours=1)
-                df.loc[second_idx, "Interval End"] = df.loc[
-                    second_idx,
+                df.loc[first_idx, "Interval End"] = df.loc[
+                    first_idx,
                     "Interval End",
                 ] - pd.Timedelta(hours=1)
 
@@ -2672,6 +2683,7 @@ class Ercot(ISOBase):
                 "Settlement Point": "Location",
                 "SettlementPointName": "Location",
                 "Settlement Point Name": "Location",
+                "Settlement Point Type": "SettlementPointType",
             },
         )
 
@@ -6420,9 +6432,22 @@ class Ercot(ISOBase):
 
         Arguments:
             rtm_type (str): 'RTM_SPP', 'RTM_SPLMP', 'RTM_EBLMP',
-                'RTM_ShadowPrice', 'RTM_SOGLMP', 'RTM_SOGPRICE'
+                'RTM_ShadowPrice', 'RTM_SOGPRICE'
 
         """
+        # These files don't have the settlement point price columns
+        methods_by_type = {
+            "RTM_SPLMP": self.get_lmp_by_settlement_point_price_corrections,
+            "RTM_EBLMP": self.get_lmp_by_bus_price_corrections,
+            "RTM_ShadowPrice": self.get_shadow_price_real_time_price_corrections,
+            "RTM_SOGPRICE": self.get_sog_price_real_time_price_corrections,
+        }
+        if rtm_type in methods_by_type:
+            return methods_by_type[rtm_type](
+                published_after=published_after,
+                verbose=verbose,
+            )
+
         docs = self._get_documents(
             published_after=published_after,
             report_type_id=RTM_PRICE_CORRECTIONS_RTID,
@@ -6690,15 +6715,23 @@ class Ercot(ISOBase):
     ) -> pd.DataFrame:
         df = self.read_docs(docs, verbose=verbose)
 
-        df = self._handle_settlement_point_name_and_type(df)
+        price = "SPP"
+        if "ElectricBusName" in df.columns:
+            price = "LMP"
+            df = df.rename(columns={"ElectricBusName": "Location"})
+            df["Location Type"] = ELECTRICAL_BUS_LOCATION_TYPE
+            df["Location"] = df["Location"].astype("string")
+            df["Location Type"] = df["Location Type"].astype("category")
+        else:
+            df = self._handle_settlement_point_name_and_type(df)
 
         df = df.rename(
             columns={
                 "SettlementPointName": "Settlement Point Name",
                 "SettlementPoint": "Settlement Point Name",
                 "SettlementPointType": "Settlement Point Type",
-                "SPPOriginal": "SPP Original",
-                "SPPCorrected": "SPP Corrected",
+                f"{price}Original": f"{price} Original",
+                f"{price}Corrected": f"{price} Corrected",
                 "PriceCorrectionTime": "Price Correction Time",
             },
         )
@@ -6714,8 +6747,8 @@ class Ercot(ISOBase):
                 "Interval End",
                 "Location",
                 "Location Type",
-                "SPP Original",
-                "SPP Corrected",
+                f"{price} Original",
+                f"{price} Corrected",
             ]
         ]
 

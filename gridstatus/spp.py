@@ -214,6 +214,18 @@ def _binding_constraints_real_time_5_min_frequency(args_dict: dict) -> str:
     return "5_MIN"
 
 
+def _interchange_real_time_frequency(args_dict: dict) -> pd.DateOffset | None:
+    """support_date_range frequency for SPP tie flows.
+
+    Splits at the start of each month's last day, where one monthly file ends and the
+    next begins. The recent window comes from one file, so it is not split.
+    """
+    iso = args_dict["self"]
+    if utils.is_within_last_days(args_dict["date"], 2, iso.default_timezone):
+        return None
+    return pd.offsets.MonthEnd(normalize=True)
+
+
 class SPP(ISOBase):
     """Southwest Power Pool (SPP)"""
 
@@ -1217,7 +1229,7 @@ class SPP(ISOBase):
             df.groupby(["Interval Start", "Interval End"], as_index=False)[
                 self._ver_curtailment_numerical_cols
             ]
-            .sum()
+            .sum(min_count=1)
             .sort_values("Interval Start")
             .reset_index(drop=True)
         )
@@ -1458,7 +1470,9 @@ class SPP(ISOBase):
             pandas.DataFrame: Interconnection queue
         """
         raw_data = self.get_raw_interconnection_queue(verbose)
-        queue = pd.read_csv(raw_data, skiprows=1)
+        # Without the converter, the status "None" is read as a missing value
+        queue = pd.read_csv(raw_data, skiprows=1, converters={"Status": str})
+        queue["Status"] = queue["Status"].replace("", None)
 
         queue["Status (Original)"] = queue["Status"]
         completed_val = InterconnectionQueueStatus.COMPLETED.value
@@ -1471,7 +1485,12 @@ class SPP(ISOBase):
                 "IA FULLY EXECUTED/ON SUSPENSION": completed_val,
                 "IA PENDING": active_val,
                 "DISIS STAGE": active_val,
+                "DISIS PHASE TWO": active_val,
+                "FACILITY STUDY STAGE": active_val,
+                "SPECIAL STUDY": active_val,
+                "ICS": active_val,
                 "None": active_val,
+                "TERMINATED": withdrawn_val,
                 "WITHDRAWN": withdrawn_val,
             },
         )
@@ -2665,6 +2684,7 @@ class SPP(ISOBase):
     # files for today/yesterday and daily files for older history. Daily files
     # always return the whole local day; this method slices the result to the
     # caller's [date, end) window.
+    @support_date_range(frequency=None)
     def get_binding_constraints_real_time_5_min(
         self,
         date: str | pd.Timestamp | tuple[pd.Timestamp, pd.Timestamp],
@@ -2862,7 +2882,7 @@ class SPP(ISOBase):
         response.raise_for_status()
         return pd.read_csv(BytesIO(response.content))
 
-    @support_date_range("MONTH_START")
+    @support_date_range(_interchange_real_time_frequency)
     def get_interchange_real_time(
         self,
         date: str | pd.Timestamp | tuple[pd.Timestamp, pd.Timestamp],
@@ -2875,7 +2895,8 @@ class SPP(ISOBase):
         from the real-time endpoint.
 
         For historical dates, downloads monthly CSV files from the historical
-        tie flow archive.
+        tie flow archive. A single date returns the whole file that holds it, and
+        a date range returns only that range.
 
         Data from:
         - Real-time: https://portal.spp.org/pages/integrated-marketplace-interchange-trend
@@ -2903,17 +2924,24 @@ class SPP(ISOBase):
             return self._process_interchange_real_time(df)
 
         # Historical data: download monthly CSV
-        month_str = start.strftime("%b%Y")  # e.g., "Apr2015"
+        file_month = self._tie_flow_file_month(start)
+        month_str = file_month.strftime("%b%Y")  # e.g., "Apr2015"
         # Starting March 2026, files use "TieFlows_SPP_" prefix
-        if start >= pd.Timestamp("2026-03-01", tz=self.default_timezone):
-            filename = f"TieFlows_SPP_{month_str}.csv"
+        if file_month >= pd.Timestamp("2026-03-01", tz=self.default_timezone):
+            filenames = [f"TieFlows_SPP_{month_str}.csv"]
         else:
-            filename = f"TieFlows_{month_str}.csv"
-        url = f"{FILE_BROWSER_DOWNLOAD_URL}/historical-tie-flow?path=/{filename}"
+            filenames = [f"TieFlows_{month_str}.csv"]
+        # The prefix changed on March 25, 2026, so that month is in two files
+        if month_str == "Mar2026":
+            filenames.insert(0, f"TieFlows_{month_str}.csv")
+        urls = [
+            f"{FILE_BROWSER_DOWNLOAD_URL}/historical-tie-flow?path=/{filename}"
+            for filename in filenames
+        ]
 
-        logger.info(f"Downloading {url}")
+        logger.info(f"Downloading {urls}")
         try:
-            df = pd.read_csv(url)
+            df = pd.concat([pd.read_csv(url) for url in urls], ignore_index=True)
         except urllib.error.HTTPError as e:
             if e.code == 404:
                 raise NoDataFoundException(
@@ -2933,9 +2961,10 @@ class SPP(ISOBase):
             },
         )
 
-        return self._process_interchange_real_time(df)
+        df = self._process_interchange_real_time(df)
+        return self._filter_tie_flow_range(df, start, end)
 
-    @support_date_range("MONTH_START")
+    @support_date_range(_interchange_real_time_frequency)
     def get_west_interchange_real_time(
         self,
         date: str | pd.Timestamp | tuple[pd.Timestamp, pd.Timestamp],
@@ -2948,7 +2977,8 @@ class SPP(ISOBase):
         from the real-time endpoint.
 
         For historical dates, downloads monthly CSV files from the historical
-        tie flow archive.
+        tie flow archive. A single date returns the whole file that holds it, and
+        a date range returns only that range.
 
         Data from:
         - Real-time: https://portal.spp.org/pages/integrated-marketplace-interchange-trend
@@ -2976,7 +3006,8 @@ class SPP(ISOBase):
             return self._process_interchange_real_time(df)
 
         # Historical data: download monthly CSV
-        month_str = start.strftime("%b%Y")  # e.g., "Apr2026"
+        file_month = self._tie_flow_file_month(start)
+        month_str = file_month.strftime("%b%Y")  # e.g., "Apr2026"
         url = (
             f"{FILE_BROWSER_DOWNLOAD_URL}/historical-tie-flow"
             f"?path=/TieFlows_SWPW_{month_str}.csv"
@@ -3004,7 +3035,26 @@ class SPP(ISOBase):
             },
         )
 
-        return self._process_interchange_real_time(df)
+        df = self._process_interchange_real_time(df)
+        return self._filter_tie_flow_range(df, start, end)
+
+    def _tie_flow_file_month(self, start: pd.Timestamp) -> pd.Timestamp:
+        """First day of the month whose tie flow file holds the start date.
+
+        SPP last writes a month's file early on the month's last day, so that day is
+        in the next month's file.
+        """
+        return (start.normalize() + pd.DateOffset(days=1)).replace(day=1)
+
+    def _filter_tie_flow_range(
+        self,
+        df: pd.DataFrame,
+        start: pd.Timestamp,
+        end: pd.Timestamp | None,
+    ) -> pd.DataFrame:
+        if end is None:
+            return df
+        return df[(df["Time"] >= start) & (df["Time"] < end)].reset_index(drop=True)
 
     def _process_interchange_real_time(self, df: pd.DataFrame) -> pd.DataFrame:
         df["Time"] = pd.to_datetime(
@@ -3017,6 +3067,9 @@ class SPP(ISOBase):
 
         # Drop rows with null timestamps (bad data in some historical files)
         df = df.dropna(subset=["Time"])
+
+        # Some historical files hold the same day twice
+        df = df.drop_duplicates()
 
         # Drop rows where all data columns are null (future forecast rows)
         data_cols = [c for c in df.columns if c != "Time"]

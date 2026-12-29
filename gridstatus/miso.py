@@ -4,6 +4,8 @@ import re
 import urllib.request
 import warnings
 import zipfile
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Any, BinaryIO
 
 import pandas as pd
@@ -25,6 +27,22 @@ DAY_AHEAD_LMP_MARKET_REPORT_FILE_NAMES = {
     Markets.DAY_AHEAD_HOURLY_EX_ANTE: "da_exante_lmp",
     Markets.DAY_AHEAD_HOURLY_EX_POST: "da_expost_lmp",
 }
+
+
+@contextmanager
+def no_data_found_if_missing(url: str) -> Iterator[None]:
+    """Raise NoDataFoundException when MISO answers that a report file doesn't exist."""
+    try:
+        yield
+    except (urllib.error.HTTPError, requests.HTTPError) as error:
+        status_code = (
+            error.code
+            if isinstance(error, urllib.error.HTTPError)
+            else error.response.status_code
+        )
+        if status_code == 404:
+            raise NoDataFoundException(f"No file found at {url}") from error
+        raise
 
 
 def add_interval_end(df: pd.DataFrame, duration_min: int) -> pd.DataFrame:
@@ -225,6 +243,9 @@ class MISO(ISOBase):
             df,
             ["Interval Start", "Interval End", "Publish Time"],
         ).drop(columns=["Market Day", "HourEnding"])
+        # The header row is read as data, so every column starts out as object
+        forecast_columns = [col for col in df if "MTLF" in col]
+        df[forecast_columns] = df[forecast_columns].apply(pd.to_numeric)
         return df.sort_values("Interval Start").reset_index(drop=True)
 
     @support_date_range(frequency="DAY_START")
@@ -603,10 +624,11 @@ class MISO(ISOBase):
         df: pd.DataFrame,
         verbose: bool = False,
     ) -> pd.DataFrame:
-        df["Interval Start"] = pd.to_datetime(df["MKTHOUR_EST"]).dt.tz_localize(
+        # Like the public five-minute feed, the file labels intervals by their end.
+        df["Interval End"] = pd.to_datetime(df["MKTHOUR_EST"]).dt.tz_localize(
             self.default_timezone,
         )
-        df = add_interval_end(df, 5).drop(columns=["Time"])
+        df["Interval Start"] = df["Interval End"] - pd.Timedelta(minutes=5)
 
         df = df.rename(
             columns={
@@ -739,8 +761,10 @@ class MISO(ISOBase):
                 url = f"https://docs.misoenergy.org/marketreports/{date_str}_rt_lmp_prelim.csv"
 
             logger.info(f"Downloading LMP data from {url}")
-            raw_data = pd.read_csv(url, skiprows=4)
-            data = self._handle_hourly_lmp(date, raw_data)
+            with no_data_found_if_missing(url):
+                raw_data = pd.read_csv(url, skiprows=4)
+            # The parser keeps the minutes of the date it is given.
+            data = self._handle_hourly_lmp(date.normalize(), raw_data)
             interval_duration = 60
 
         data = data.sort_values(["Interval Start", "Node"])
@@ -1216,12 +1240,13 @@ class MISO(ISOBase):
                 category=UserWarning,
                 module=re.escape("openpyxl.styles.stylesheet"),
             )
-            data = pd.read_excel(
-                url,
-                sheet_name="OUTAGE",
-                skiprows=skiprows,
-                nrows=nrows,
-            )
+            with no_data_found_if_missing(url):
+                data = pd.read_excel(
+                    url,
+                    sheet_name="OUTAGE",
+                    skiprows=skiprows,
+                    nrows=nrows,
+                )
 
         data.columns = [col.replace(" **", "").strip() for col in data.columns]
         data.columns = ["Region", "Type"] + list(data.columns[2:])
@@ -1243,7 +1268,7 @@ class MISO(ISOBase):
         ).dt.tz_localize(self.default_timezone)
 
         data["Interval End"] = data["Interval Start"] + pd.DateOffset(days=1)
-        data["Publish Time"] = date.tz_convert(self.default_timezone)
+        data["Publish Time"] = date.normalize()
 
         rename_dict = {
             "Derated": "Derated Outages MW",
@@ -1293,7 +1318,8 @@ class MISO(ISOBase):
                 raise
             url = url.removesuffix(".xls") + ".xlsx"
             logger.info(f"Downloading supplemental binding constraints data from {url}")
-            excel_file = pd.ExcelFile(url)
+            with no_data_found_if_missing(url):
+                excel_file = pd.ExcelFile(url)
         market_date, _publish_date = self._get_constraint_header_dates_from_excel(
             excel_file,
         )
@@ -1350,7 +1376,8 @@ class MISO(ISOBase):
         url = f"https://docs.misoenergy.org/marketreports/{query_date.strftime('%Y%m%d')}_da_bc.xls"
         logger.info(f"Downloading day-ahead binding constraints data from {url}")
 
-        excel_file = pd.ExcelFile(url)
+        with no_data_found_if_missing(url):
+            excel_file = pd.ExcelFile(url)
         market_date, _publish_date = self._get_constraint_header_dates_from_excel(
             excel_file,
         )
@@ -1401,6 +1428,13 @@ class MISO(ISOBase):
             ]
         ]
 
+    @staticmethod
+    def _parse_accounting_prices(prices: pd.Series) -> pd.Series:
+        """Convert prices like "$5.10" and "($1033.61)", which is negative."""
+        return pd.to_numeric(
+            prices.str.replace(r"[$)]", "", regex=True).str.replace("(", "-"),
+        )
+
     # NOTE(kladar): Mostly this method is used for efficient backfilling
     def get_binding_constraints_day_ahead_yearly_historical(
         self,
@@ -1419,10 +1453,19 @@ class MISO(ISOBase):
         url = f"https://docs.misoenergy.org/marketreports/{year}_da_bc_HIST.csv"
         logger.info(f"Downloading day-ahead binding constraints data from {url}")
 
-        data = pd.read_csv(url)
+        with no_data_found_if_missing(url):
+            data = pd.read_csv(
+                url,
+                skiprows=2,
+                dtype={"Constraint Description": object},
+                low_memory=False,
+            )
+        data = data.iloc[:-2]  # The last two rows are a report name and a disclaimer
+        # The yearly file leaves out these columns of the daily report
+        data = data.assign(**{"Flowgate NERC ID": float("nan"), "Reason": None})
         data["Interval End"] = pd.to_datetime(data["Market Date"]).dt.tz_localize(
             self.default_timezone,
-        ) + pd.to_timedelta(data["Hour of Occurrence"], unit="h")
+        ) + pd.to_timedelta(data["Hour of Occurrence"].astype(int), unit="h")
         data["Interval Start"] = data["Interval End"] - pd.Timedelta(hours=1)
 
         data = data.rename(
@@ -1435,6 +1478,9 @@ class MISO(ISOBase):
                 "Constraint_ID": "Constraint ID",
             },
         )
+        data["Shadow Price"] = self._parse_accounting_prices(data["Shadow Price"])
+        for column in ["Constraint ID", "Override"]:
+            data[column] = pd.to_numeric(data[column])
 
         return data[
             [
@@ -1470,23 +1516,24 @@ class MISO(ISOBase):
             f"Downloading day-ahead subregional power balance constraints data from {url}",
         )
 
-        data = pd.read_csv(
-            url,
-            skiprows=3,
-            index_col=False,
-            dtype={
-                "PRELIMINARY_SHADOW_PRICE": float,
-                "BP1": float,
-                "PC1": float,
-                "BP2": float,
-                "PC2": float,
-                "BP3": float,
-                "PC3": float,
-                "BP4": float,
-                "PC4": float,
-                "REASON": object,
-            },
-        )
+        with no_data_found_if_missing(url):
+            data = pd.read_csv(
+                url,
+                skiprows=3,
+                index_col=False,
+                dtype={
+                    "PRELIMINARY_SHADOW_PRICE": float,
+                    "BP1": float,
+                    "PC1": float,
+                    "BP2": float,
+                    "PC2": float,
+                    "BP3": float,
+                    "PC3": float,
+                    "BP4": float,
+                    "PC4": float,
+                    "REASON": object,
+                },
+            )
 
         # NOTE(kladar): The last row is a text disclaimer, and there is a leading space
         # in the column names, so we clean it all up.
@@ -1513,10 +1560,12 @@ class MISO(ISOBase):
                 ]
             ]
 
-        data["Interval End"] = pd.to_datetime(data["MARKET_HOUR_EST"]).dt.tz_localize(
+        # Unlike the real-time report, the day-ahead report labels intervals by their
+        # start: a market day's hours run from 00:00 to 23:00.
+        data["Interval Start"] = pd.to_datetime(data["MARKET_HOUR_EST"]).dt.tz_localize(
             self.default_timezone,
         )
-        data["Interval Start"] = data["Interval End"] - pd.Timedelta(hours=1)
+        data["Interval End"] = data["Interval Start"] + pd.Timedelta(hours=1)
 
         return data[
             [
@@ -1551,7 +1600,8 @@ class MISO(ISOBase):
             f"Downloading day-ahead reserve product binding constraints data from {url}",
         )
 
-        excel_file = pd.ExcelFile(url)
+        with no_data_found_if_missing(url):
+            excel_file = pd.ExcelFile(url)
         market_date, _publish_date = self._get_constraint_header_dates_from_excel(
             excel_file,
         )
@@ -1579,6 +1629,10 @@ class MISO(ISOBase):
 
         data["Interval Start"] = data["Interval End"] - pd.Timedelta(hours=1)
 
+        # Older reports don't have this column
+        if "Constraint Description" not in data.columns:
+            data["Constraint Description"] = None
+
         return data[
             [
                 "Interval Start",
@@ -1600,7 +1654,8 @@ class MISO(ISOBase):
         url = f"https://docs.misoenergy.org/marketreports/{query_date.strftime('%Y%m%d')}_rt_bc.xls"
         logger.info(f"Downloading real-time binding constraints data from {url}")
 
-        excel_file = pd.ExcelFile(url)
+        with no_data_found_if_missing(url):
+            excel_file = pd.ExcelFile(url)
         market_date, _publish_date = self._get_constraint_header_dates_from_excel(
             excel_file,
         )
@@ -1672,13 +1727,15 @@ class MISO(ISOBase):
         url = f"https://docs.misoenergy.org/marketreports/{year}_rt_bc_HIST.csv"
         logger.info(f"Downloading real-time binding constraints data from {url}")
 
-        data = pd.read_csv(
-            url,
-            skiprows=2,
-            dtype={
-                "Constraint Description": object,
-            },
-        )
+        with no_data_found_if_missing(url):
+            data = pd.read_csv(
+                url,
+                skiprows=2,
+                dtype={
+                    "Constraint Description": object,
+                },
+                low_memory=False,
+            )
         data = data.iloc[
             :-2
         ]  # NOTE(kladar): The last two rows are report descriptions and disclaimers
@@ -1687,7 +1744,7 @@ class MISO(ISOBase):
         ).dt.tz_localize(
             self.default_timezone,
         )
-        data["Interval Start"] = data["Interval End"] - pd.Timedelta(hours=1)
+        data["Interval Start"] = data["Interval End"] - pd.Timedelta(minutes=5)
 
         data = data.rename(
             columns={
@@ -1700,6 +1757,11 @@ class MISO(ISOBase):
                 "Constraint_ID": "Constraint ID",
             },
         )
+        data["Preliminary Shadow Price"] = self._parse_accounting_prices(
+            data["Preliminary Shadow Price"],
+        )
+        for column in ["Flowgate NERC ID", "Constraint ID", "Override"]:
+            data[column] = pd.to_numeric(data[column])
 
         return data[
             [
@@ -1734,7 +1796,8 @@ class MISO(ISOBase):
             f"Downloading real-time binding constraint overrides data from {url}",
         )
 
-        excel_file = pd.ExcelFile(url)
+        with no_data_found_if_missing(url):
+            excel_file = pd.ExcelFile(url)
         market_date, _publish_date = self._get_constraint_header_dates_from_excel(
             excel_file,
         )
@@ -1799,23 +1862,24 @@ class MISO(ISOBase):
             f"Downloading real-time subregional power balance constraints data from {url}",
         )
 
-        data = pd.read_csv(
-            url,
-            skiprows=3,
-            index_col=False,
-            dtype={
-                "PRELIMINARY_SHADOW_PRICE": float,
-                "BP1": float,
-                "PC1": float,
-                "BP2": float,
-                "PC2": float,
-                "BP3": float,
-                "PC3": float,
-                "BP4": float,
-                "PC4": float,
-                "REASON": object,
-            },
-        )
+        with no_data_found_if_missing(url):
+            data = pd.read_csv(
+                url,
+                skiprows=3,
+                index_col=False,
+                dtype={
+                    "PRELIMINARY_SHADOW_PRICE": float,
+                    "BP1": float,
+                    "PC1": float,
+                    "BP2": float,
+                    "PC2": float,
+                    "BP3": float,
+                    "PC3": float,
+                    "BP4": float,
+                    "PC4": float,
+                    "REASON": object,
+                },
+            )
 
         # NOTE(kladar): The last row is a text disclaimer, and there is a leading space
         # in the column names, so we clean it all up.
@@ -1880,7 +1944,8 @@ class MISO(ISOBase):
             f"Downloading real-time reserve product binding constraints data from {url}",
         )
 
-        data = pd.read_excel(url, skiprows=3)
+        with no_data_found_if_missing(url):
+            data = pd.read_excel(url, skiprows=3)
 
         # NOTE(kladar): The last row is a text disclaimer, and there is a leading space
         # in the column names, so we clean it all up.
@@ -1900,6 +1965,10 @@ class MISO(ISOBase):
             self.default_timezone,
         )  # NOTE(kladar) sic, this is a persistent typo from MISO
         data["Interval Start"] = data["Interval End"] - pd.Timedelta(minutes=5)
+
+        # Older reports don't have this column
+        if "Constraint Description" not in data.columns:
+            data["Constraint Description"] = None
 
         return data[
             [
@@ -2269,7 +2338,8 @@ class MISO(ISOBase):
         logger.info(f"Downloading multiday operating margin data from {url}")
 
         response = requests.get(url)
-        response.raise_for_status()
+        with no_data_found_if_missing(url):
+            response.raise_for_status()
 
         with warnings.catch_warnings():
             warnings.filterwarnings(
@@ -2319,7 +2389,8 @@ class MISO(ISOBase):
 
         # Download and parse file once, reading all sheets
         response = requests.get(url)
-        response.raise_for_status()
+        with no_data_found_if_missing(url):
+            response.raise_for_status()
 
         with warnings.catch_warnings():
             warnings.filterwarnings(

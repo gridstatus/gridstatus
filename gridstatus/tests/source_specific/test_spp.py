@@ -2632,6 +2632,22 @@ class TestSPP(BaseTestISO):
 
         self._check_ver_curtailments(df)
 
+    def test_get_ver_curtailments_keeps_missing_values(self):
+        # Files from before SPP published solar curtailments have no solar columns
+        file = pd.DataFrame(
+            {
+                "GMTIntervalEnding": ["01/02/2020 06:05:00"],
+                "WindRedispatchCurtailments": [10.0],
+                "WindManualCurtailments": [0.0],
+            },
+        )
+        with patch("gridstatus.spp.pd.read_csv", return_value=file):
+            df = self.iso.get_ver_curtailments("2020-01-02")
+
+        assert df["Wind Redispatch Curtailments"].tolist() == [10.0]
+        assert df["Wind Manual Curtailments"].tolist() == [0.0]
+        assert df["Solar Redispatch Curtailments"].isna().all()
+
     """ get_ver_curtailments_by_baa """
 
     def test_get_ver_curtailments_by_baa_historical(self):
@@ -3198,6 +3214,39 @@ class TestSPP(BaseTestISO):
         assert calls[0] == (start_date, midnight)
         assert calls[1][0] == midnight
 
+    @pytest.mark.parametrize(
+        "arguments",
+        [
+            {"date": (pd.Timestamp("2026-12-10"), pd.Timestamp("2026-12-11"))},
+            {"date": "2026-12-10", "end": "today"},
+        ],
+    )
+    def test_get_binding_constraints_real_time_5_min_range_arguments(
+        self,
+        arguments,
+        monkeypatch,
+    ):
+        def fake_daily_fetch(date, end=None, verbose=False):
+            return pd.DataFrame({"Interval Start": [date], "Constraint Name": ["C"]})
+
+        monkeypatch.setattr(
+            self.iso,
+            "_get_binding_constraints_real_time_5_min_from_daily_files",
+            fake_daily_fetch,
+        )
+        monkeypatch.setattr(
+            self.iso,
+            "_get_binding_constraints_real_time_5_min_from_intervals",
+            fake_daily_fetch,
+        )
+
+        with time_machine.travel("2026-12-10T18:00:00Z", tick=False):
+            df = self.iso.get_binding_constraints_real_time_5_min(**arguments)
+
+        assert df["Interval Start"].tolist() == [
+            pd.Timestamp("2026-12-10", tz=self.iso.default_timezone),
+        ]
+
     """get_interchange_real_time"""
 
     interchange_real_time_cols = [
@@ -3233,10 +3282,11 @@ class TestSPP(BaseTestISO):
             )
 
         self._check_interchange_real_time(df)
-        # Should span Jan and Feb 2025 (starts Dec 31 due to GMT→Central)
-        assert df["Time"].min().year >= 2024
-        assert df["Time"].max().month == 2
-        assert df["Time"].max().year == 2025
+        # Every day in the range, although some minutes are missing at the source
+        assert df["Time"].min().date() == pd.Timestamp("2025-01-01").date()
+        assert df["Time"].max().date() == pd.Timestamp("2025-02-28").date()
+        assert df["Time"].dt.date.nunique() == 59
+        assert not df.duplicated(subset=["Time", "Region"]).any()
 
     def test_get_interchange_real_time_no_data(self):
         with api_vcr.use_cassette(
@@ -3249,12 +3299,18 @@ class TestSPP(BaseTestISO):
                 )
 
     @staticmethod
-    def _fake_tie_flow_csv(time_column="GMTTIME"):
+    def _fake_tie_flow_csv(
+        time_column="GMTTIME",
+        start="2026-03-31 00:00",
+        end="2026-03-31 00:01",
+        frequency="1min",
+    ):
+        times = pd.date_range(start, end, freq=frequency, tz="US/Central")
         return pd.DataFrame(
             {
-                time_column: ["2026-03-31T05:00:00Z", "2026-03-31T05:01:00Z"],
-                "SPP_NSI": [100.0, 101.0],
-                "SPP_NAI": [110.0, 111.0],
+                time_column: times.tz_convert("UTC").strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "SPP_NSI": [100.0 + minute for minute in range(len(times))],
+                "SPP_NAI": [110.0 + minute for minute in range(len(times))],
             },
         )
 
@@ -3289,15 +3345,76 @@ class TestSPP(BaseTestISO):
         date,
         expected_filename,
     ):
+        start = pd.Timestamp(date[0] if isinstance(date, tuple) else date)
         with patch(
             "gridstatus.spp.pd.read_csv",
-            return_value=self._fake_tie_flow_csv(),
+            side_effect=lambda url: self._fake_tie_flow_csv(
+                start=start.tz_localize(None),
+                end=start.tz_localize(None) + pd.Timedelta(minutes=1),
+            ),
         ) as mock_read_csv:
             df = self.iso.get_interchange_real_time(date)
 
-        url = mock_read_csv.call_args[0][0]
-        assert url.endswith(f"/historical-tie-flow?path=/{expected_filename}")
+        filenames = [
+            call.args[0].split("/historical-tie-flow?path=/")[1]
+            for call in mock_read_csv.call_args_list
+        ]
+        assert expected_filename in filenames
         self._check_interchange_real_time(df)
+
+    # What each monthly file holds: the last day of a month is in the next file, and
+    # March 2026 is split between two files.
+    TIE_FLOW_FILES: ClassVar[dict[str, tuple[str, str]]] = {
+        "TieFlows_Feb2026.csv": ("2026-01-31", "2026-02-27 23:00"),
+        "TieFlows_Mar2026.csv": ("2026-02-28", "2026-03-24 23:00"),
+        "TieFlows_SPP_Mar2026.csv": ("2026-03-25", "2026-03-30 23:00"),
+        "TieFlows_SPP_Apr2026.csv": ("2026-03-31", "2026-04-29 23:00"),
+        "TieFlows_SPP_May2026.csv": ("2026-04-30", "2026-05-30 23:00"),
+        "TieFlows_SWPW_Apr2026.csv": ("2026-03-31", "2026-04-29 23:00"),
+        "TieFlows_SWPW_May2026.csv": ("2026-04-30", "2026-05-30 23:00"),
+    }
+
+    def _read_fake_tie_flow_file(self, url):
+        start, end = self.TIE_FLOW_FILES[url.split("?path=/")[1]]
+        return self._fake_tie_flow_csv(start=start, end=end, frequency="1h")
+
+    @pytest.mark.parametrize(
+        "method, start, end",
+        [
+            ("get_interchange_real_time", "2026-04-10", "2026-04-12"),
+            ("get_interchange_real_time", "2026-04-30", "2026-05-01"),
+            ("get_interchange_real_time", "2026-02-10 05:00", "2026-05-02"),
+            ("get_interchange_real_time", "2026-03-10", "2026-03-12"),
+            ("get_west_interchange_real_time", "2026-04-10", "2026-04-12"),
+            ("get_west_interchange_real_time", "2026-04-30", "2026-05-01"),
+        ],
+    )
+    def test_interchange_real_time_returns_requested_range(self, method, start, end):
+        with patch(
+            "gridstatus.spp.pd.read_csv",
+            side_effect=self._read_fake_tie_flow_file,
+        ):
+            df = getattr(self.iso, method)(start, end=end, error="raise")
+
+        expected = pd.date_range(
+            start,
+            end,
+            freq="1h",
+            tz="US/Central",
+            inclusive="left",
+        )
+        assert df["Time"].drop_duplicates().tolist() == expected.tolist()
+
+    def test_interchange_real_time_drops_repeated_rows(self):
+        day = self._fake_tie_flow_csv(start="2026-02-16", end="2026-02-16 23:59")
+        with patch(
+            "gridstatus.spp.pd.read_csv",
+            return_value=pd.concat([day, day], ignore_index=True),
+        ):
+            df = self.iso.get_interchange_real_time("2026-02-16")
+
+        assert len(df) == 2 * 24 * 60
+        assert not df.duplicated(subset=["Time", "Region"]).any()
 
     @pytest.mark.parametrize(
         "method",
@@ -3403,6 +3520,56 @@ class TestSPP(BaseTestISO):
         url = mock_read_csv.call_args[0][0]
         assert url.endswith("/historical-tie-flow?path=/TieFlows_SWPW_Apr2026.csv")
         self._check_west_interchange_real_time(df)
+
+
+def test_interconnection_queue_maps_every_status():
+    statuses = {
+        "IA PENDING": "Active",
+        "DISIS PHASE TWO": "Active",
+        "FACILITY STUDY STAGE": "Active",
+        "SPECIAL STUDY": "Active",
+        "ICS": "Active",
+        "None": "Active",
+        "TERMINATED": "Withdrawn",
+        "WITHDRAWN": "Withdrawn",
+        "IA FULLY EXECUTED/ON SCHEDULE": "Completed",
+    }
+    columns = [
+        "Generation Interconnection Number",
+        " Nearest Town or County",
+        "State",
+        "TO at POI",
+        "Capacity",
+        "MAX Summer MW",
+        "MAX Winter MW",
+        "Generation Type",
+        "Fuel Type",
+        "Request Received",
+        "Substation or Line",
+        "Date Withdrawn",
+        "In-Service Date",
+        "Commercial Operation Date",
+        "Cessation Date",
+        "Current Cluster",
+        "Cluster Group",
+        "Service Type",
+        "Status",
+    ]
+    rows = ["," * (len(columns) - 1) + status for status in [*statuses, ""]]
+    file = "\n".join(["Last updated", ",".join(columns), *rows])
+
+    iso = SPP()
+    with patch.object(
+        iso,
+        "get_raw_interconnection_queue",
+        return_value=io.BytesIO(file.encode()),
+    ):
+        df = iso.get_interconnection_queue()
+
+    assert df["Status"].tolist()[:-1] == list(statuses.values())
+    assert df["Status (Original)"].tolist()[:-1] == list(statuses)
+    assert pd.isna(df["Status"].iloc[-1])
+    assert pd.isna(df["Status (Original)"].iloc[-1])
 
 
 class TestFillBaaColumn:

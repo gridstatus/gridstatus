@@ -1253,7 +1253,7 @@ def process_dam_as_only_offers(
     return df
 
 
-# ERCOT renamed the RRS AS Capability columns in the 60-Day SCED Gen and Load
+# ERCOT renamed the RRS AS Capability columns in the 60-Day SCED Gen, Load and ESR
 # Resource files starting with Operating Day March 29, 2026 (RRSPF->RRSPFR,
 # RRSFF->RRSFFR, RRSUF->RRSUFR). Map them back to the original names so the
 # output columns stay the same for both old and new files.
@@ -1526,6 +1526,8 @@ def process_sced_esr(
         + other_cols
         + tpo_cols
     )
+
+    df = df.rename(columns=SCED_AS_CAPABILITY_NEW_TO_OLD)
 
     for col in all_cols:
         if col not in df.columns:

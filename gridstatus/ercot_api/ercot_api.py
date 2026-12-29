@@ -8,7 +8,6 @@ from enum import StrEnum
 from zipfile import ZipFile
 
 import pandas as pd
-import pytz
 import requests
 from requests import status_codes
 from tqdm import tqdm
@@ -210,6 +209,20 @@ def is_60_day_dam_disclosure(zip_file: ZipFile) -> bool:
     )
 
 
+def is_60_day_sced_disclosure(zip_file: ZipFile) -> bool:
+    """Whether the archive document holds every file that all 60-day SCED disclosures
+    have."""
+    names = [name.replace(" ", "_") for name in zip_file.namelist()]
+    return all(
+        any(prefix in name for name in names)
+        for prefix in [
+            "60d_Load_Resource_Data_in_SCED",
+            "60d_SCED_Gen_Resource_Data",
+            "60d_SCED_SMNE_GEN_RES",
+        ]
+    )
+
+
 class ErcotAPI:
     """
     Class to authenticate with and make requests to the ERCOT Data API (api.ercot.com)
@@ -281,14 +294,7 @@ class ErcotAPI:
         if end:
             end = utils._handle_date(end, tz=self.default_timezone)
         else:
-            # Have to convert to UTC to do addition, then convert back to local time
-            # to avoid DST issues
-            end = (
-                (date.tz_convert("UTC") + pd.DateOffset(days=days_to_add_if_no_end))
-                .normalize()
-                .tz_localize(None)
-                .tz_localize(self.default_timezone)
-            )
+            end = date.normalize() + pd.DateOffset(days=days_to_add_if_no_end)
 
         return end
 
@@ -498,80 +504,33 @@ class ErcotAPI:
             verbose=verbose,
         )
 
-    def _determine_ambiguous_timezone_for_publish_time(
+    def _localize_publish_time(
         self,
-        post_datetime_series: pd.Series,
-        raw_data: pd.DataFrame = None,
+        post_datetimes: pd.Series,
+        source_filenames: pd.Series,
     ) -> pd.Series:
-        """
-        Determines which ambiguous timestamps should be CDT vs CST for postDatetime values.
-
-        Rule: Find all unique ambiguous timestamps (1:xx AM).
-        - Timestamps associated with rows containing "xhr" in filename/source are CST
-        - All other ambiguous timestamps are CDT
-
-        Returns a boolean Series where True means CDT and False means CST for ambiguous times.
-        """
-        post_datetime_str = post_datetime_series.astype(str)
-        ambiguous_posts = sorted(
-            [p for p in post_datetime_str.unique() if "T01:" in str(p)],
+        """Localize posted datetimes. In the repeated hour after clocks fall back, ERCOT
+        posts a second file with "xhr" in its name, sometimes at the same second. Those
+        are in standard time."""
+        posted_in_standard_time = source_filenames.astype(str).str.contains(
+            "xhr",
+            case=False,
+            regex=False,
         )
-
-        if len(ambiguous_posts) == 0:
-            return pd.Series(
-                [True] * len(post_datetime_series),
-                index=post_datetime_series.index,
-            )
-
-        result = pd.Series(
-            [True] * len(post_datetime_series),
-            index=post_datetime_series.index,
+        return pd.to_datetime(post_datetimes).dt.tz_localize(
+            self.default_timezone,
+            ambiguous=~posted_in_standard_time.to_numpy(),
         )
-
-        # Find CST timestamps by checking for "xhr" in filename
-        if (
-            raw_data is not None
-            and "postDatetime" in raw_data.columns
-            and "_source_filename" in raw_data.columns
-        ):
-            xhr_mask = (
-                raw_data["_source_filename"]
-                .astype(str)
-                .str.contains("xhr", case=False, na=False)
-            )
-            if xhr_mask.any():
-                raw_post_datetime_str = (
-                    raw_data.loc[xhr_mask, "postDatetime"].astype(str).unique()
-                )
-                # Mark rows in result that match these postDatetime values as CST
-                for xhr_post in raw_post_datetime_str:
-                    if "T01:" in str(xhr_post):
-                        result[post_datetime_str == xhr_post] = False
-
-        return result
 
     def _handle_wind_actual_and_forecast_hourly(self, data, columns, verbose=False):
-        # Store raw data before parse_doc to check for xhr in filename
-        raw_data = data.copy()
         data = Ercot().parse_doc(data, verbose=verbose)
 
-        data.columns = data.columns.str.replace("_", " ")
+        data["Publish Time"] = self._localize_publish_time(
+            data["postDatetime"],
+            data["_source_filename"],
+        )
 
-        try:
-            data["Publish Time"] = pd.to_datetime(data["postDatetime"]).dt.tz_localize(
-                self.default_timezone,
-            )
-        # NOTE: ERCOT gives ambiguous Publish Times for the DST transition
-        # Timestamps with "xhr" in filename are CST, all other ambiguous timestamps are CDT
-        except pytz.exceptions.AmbiguousTimeError:
-            ambiguous_array = self._determine_ambiguous_timezone_for_publish_time(
-                data["postDatetime"],
-                raw_data=raw_data,
-            )
-            data["Publish Time"] = pd.to_datetime(data["postDatetime"]).dt.tz_localize(
-                self.default_timezone,
-                ambiguous=ambiguous_array,
-            )
+        data.columns = data.columns.str.replace("_", " ")
 
         data = (
             utils.move_cols_to_front(
@@ -663,27 +622,14 @@ class ErcotAPI:
         )
 
     def _handle_solar_actual_and_forecast_hourly(self, data, columns, verbose=False):
-        # Store raw data before parse_doc to check for xhr in filename
-        raw_data = data.copy()
         data = Ercot().parse_doc(data, verbose=verbose)
 
-        data.columns = data.columns.str.replace("_", " ")
+        data["Publish Time"] = self._localize_publish_time(
+            data["postDatetime"],
+            data["_source_filename"],
+        )
 
-        try:
-            data["Publish Time"] = pd.to_datetime(data["postDatetime"]).dt.tz_localize(
-                self.default_timezone,
-            )
-        # NOTE: ERCOT gives ambiguous Publish Times for the DST transition
-        # Timestamps with "xhr" in filename are CST, all other ambiguous timestamps are CDT
-        except pytz.exceptions.AmbiguousTimeError:
-            ambiguous_array = self._determine_ambiguous_timezone_for_publish_time(
-                data["postDatetime"],
-                raw_data=raw_data,
-            )
-            data["Publish Time"] = pd.to_datetime(data["postDatetime"]).dt.tz_localize(
-                self.default_timezone,
-                ambiguous=ambiguous_array,
-            )
+        data.columns = data.columns.str.replace("_", " ")
 
         data = (
             utils.move_cols_to_front(
@@ -827,22 +773,15 @@ class ErcotAPI:
             end_date=end,
             verbose=verbose,
             add_post_datetime=True,
+            include_source_filename=True,
         )
 
         data = Ercot().parse_doc(data, verbose=verbose)
 
-        try:
-            publish_time = pd.to_datetime(data["postDatetime"]).dt.tz_localize(
-                self.default_timezone,
-            )
-        # The DSTFlag only applies to the Interval Start so we have to assume one way or the other in this situation.
-        except pytz.exceptions.AmbiguousTimeError:
-            publish_time = pd.to_datetime(data["postDatetime"]).dt.tz_localize(
-                self.default_timezone,
-                ambiguous=True,
-            )
-
-        data["Publish Time"] = publish_time
+        data["Publish Time"] = self._localize_publish_time(
+            data["postDatetime"],
+            data["_source_filename"],
+        )
         data = Ercot()._handle_load_forecast_by_model(data)
 
         return (
@@ -892,16 +831,9 @@ class ErcotAPI:
             bulk_download_limit=INTRA_HOUR_LOAD_FORECAST_BY_WEATHER_ZONE_DOWNLOAD_LIMIT,
         )
 
-        # In the repeated hour after clocks fall back, ERCOT posts a second file
-        # with "xhr" in its name at each wall-clock time. Those are in standard time.
-        posted_in_standard_time = (
-            data["_source_filename"]
-            .astype(str)
-            .str.contains("xhr", case=False, regex=False)
-        )
-        data["Publish Time"] = pd.to_datetime(data["postDatetime"]).dt.tz_localize(
-            self.default_timezone,
-            ambiguous=~posted_in_standard_time,
+        data["Publish Time"] = self._localize_publish_time(
+            data["postDatetime"],
+            data["_source_filename"],
         )
 
         return self.ercot._handle_load_forecast_by_weather_zone_5_min(
@@ -1142,6 +1074,9 @@ class ErcotAPI:
         data: pd.DataFrame,
         verbose: bool = False,
     ) -> pd.DataFrame:
+        if data.empty:
+            raise NoDataFoundException("No ancillary services prices found")
+
         data = self.ercot.parse_doc(data, verbose=verbose)
         data = self.ercot._finalize_as_price_df(data, pivot=True)
 
@@ -1270,6 +1205,11 @@ class ErcotAPI:
             for url in urls
         ]
 
+        if not dfs:
+            raise NoDataFoundException(
+                f"No {AS_REPORTS_DAM_EMIL_ID} archives found for {report_date} to {end}",
+            )
+
         return (
             pd.concat(dfs)
             .reset_index(drop=True)
@@ -1322,6 +1262,11 @@ class ErcotAPI:
             )
             for url in urls
         ]
+
+        if not dfs:
+            raise NoDataFoundException(
+                f"No {AS_REPORTS_DAM_EMIL_ID} archives found for {report_date} to {end}",
+            )
 
         return (
             pd.concat(dfs)
@@ -1378,6 +1323,11 @@ class ErcotAPI:
             )
             for url in urls
         ]
+
+        if not dfs:
+            raise NoDataFoundException(
+                f"No {AS_REPORTS_SCED_EMIL_ID} archives found for {report_date} to {end}",
+            )
 
         return pd.concat(dfs).reset_index(drop=True).sort_values("SCED Timestamp")
 
@@ -1496,7 +1446,11 @@ class ErcotAPI:
         )
 
         df = Ercot().parse_doc(data)
-        df["Publish Time"] = pd.to_datetime(df["postDatetime"])
+        # Assume daylight time for a plan posted during the repeated hour
+        df["Publish Time"] = pd.to_datetime(df["postDatetime"]).dt.tz_localize(
+            self.default_timezone,
+            ambiguous=True,
+        )
 
         return Ercot()._handle_as_plan(df)
 
@@ -1595,12 +1549,13 @@ class ErcotAPI:
             end_date=end,
             verbose=verbose,
             add_post_datetime=True,
+            include_source_filename=True,
             bulk_download=True,
         )
 
-        data["Publish Time"] = pd.to_datetime(data["postDatetime"]).dt.tz_localize(
-            self.default_timezone,
-            ambiguous="NaT",
+        data["Publish Time"] = self._localize_publish_time(
+            data["postDatetime"],
+            data["_source_filename"],
         )
 
         data = self.ercot.parse_doc(
@@ -1611,7 +1566,7 @@ class ErcotAPI:
             dst_ambiguous_default=True,
             nonexistent="NaT",
             verbose=verbose,
-        ).dropna(subset=["Interval Start", "Publish Time"])
+        ).dropna(subset=["Interval Start"])
 
         data = utils.move_cols_to_front(
             data,
@@ -1622,7 +1577,7 @@ class ErcotAPI:
             self.ercot._handle_hourly_resource_outage_capacity_df(df=data)
             .sort_values(["Interval Start", "Publish Time"])
             .reset_index(drop=True)
-            .drop(columns=["Time", "postDatetime"])
+            .drop(columns=["Time", "postDatetime", "_source_filename"])
         )
 
     @support_date_range(frequency=None)
@@ -1641,8 +1596,9 @@ class ErcotAPI:
         if date == "latest":
             raise NotSupported(LATEST_NOT_SUPPORTED)
 
+        end = self._handle_end_date(date, end, days_to_add_if_no_end=1)
+
         if self._should_use_historical(date):
-            end = self._handle_end_date(date, end, days_to_add_if_no_end=1)
             data = self.get_historical_data(
                 endpoint=LMP_BY_BUS_ENDPOINT,
                 start_date=date,
@@ -1780,7 +1736,8 @@ class ErcotAPI:
             # by delivery date
             api_params = {
                 "deliveryDateFrom": date,
-                "deliveryDateTo": end,
+                # Subtract off one second to avoid including the end date
+                "deliveryDateTo": end - pd.Timedelta(seconds=1),
             }
 
             data = self.hit_ercot_api(
@@ -2035,8 +1992,21 @@ class ErcotAPI:
                 f"No 60-day DAM disclosure found for {date} to {end}",
             )
 
-        # Take the list of dictionaries and concat the dataframes for each key
-        return {key: pd.concat([d[key] for d in df_list]) for key in df_list[0]}
+        return self._concat_disclosures(df_list)
+
+    def _concat_disclosures(
+        self,
+        disclosures: list[dict[str, pd.DataFrame]],
+    ) -> dict[str, pd.DataFrame]:
+        """Concat the dataframes for each key. ERCOT added files over time, so
+        disclosures in the same range can have different keys."""
+        keys = dict.fromkeys(key for disclosure in disclosures for key in disclosure)
+        return {
+            key: pd.concat(
+                [disclosure[key] for disclosure in disclosures if key in disclosure],
+            )
+            for key in keys
+        }
 
     @support_date_range(frequency=None)
     def get_60_day_sced_disclosure(
@@ -2094,6 +2064,15 @@ class ErcotAPI:
         for bytes in data_bytes:
             zip_file = ZipFile(bytes)
 
+            # The archive also has supplemental documents that repost only some
+            # files, such as the ones posted 2026-02-05 and 2026-02-23.
+            if not is_60_day_sced_disclosure(zip_file):
+                logger.info(
+                    "Skipping a document without every 60-day SCED disclosure file: "
+                    f"{sorted(zip_file.namelist())}",
+                )
+                continue
+
             # Process load resources
             processed_files = Ercot()._handle_60_day_sced_disclosure(
                 z=zip_file,
@@ -2103,8 +2082,12 @@ class ErcotAPI:
             )
             df_list.append(processed_files)
 
-        # Take the list of dictionaries and concat the dataframes for each key
-        return {key: pd.concat([d[key] for d in df_list]) for key in df_list[0]}
+        if not df_list:
+            raise NoDataFoundException(
+                f"No 60-day SCED disclosure found for {date} to {end}",
+            )
+
+        return self._concat_disclosures(df_list)
 
     @support_date_range(frequency=None)
     def get_cop_adjustment_period_snapshot_60_day(
@@ -2310,8 +2293,7 @@ class ErcotAPI:
         self,
         links: list[str],
         verbose: bool = False,
-    ) -> list[pd.io.common.BytesIO]:
-        retries = 0
+    ) -> list[tuple[pd.io.common.BytesIO, None] | None]:
         max_retries = 3
         documents = []
         for link in tqdm(
@@ -2321,6 +2303,7 @@ class ErcotAPI:
             disable=not verbose,
             total=len(links),
         ):
+            retries = 0
             while retries < max_retries:
                 try:
                     response = self.make_api_call(
@@ -2330,7 +2313,8 @@ class ErcotAPI:
 
                     bytes = pd.io.common.BytesIO(response)
 
-                    documents.append(bytes)
+                    # The response doesn't give the document's filename
+                    documents.append((bytes, None))
                     time.sleep(self.sleep_seconds)
                     break
 
@@ -2350,6 +2334,8 @@ class ErcotAPI:
                 logger.error(
                     f"Max retries reached. Link: {link} failed after {max_retries} attempts.",
                 )
+                # Keep the documents aligned with the links
+                documents.append(None)
 
         return documents
 
@@ -2585,6 +2571,7 @@ class ErcotAPI:
                 response = self.make_api_call(
                     urlstring,
                     api_params=parsed_api_params,
+                    api=api,
                 )
 
                 data_results.extend(response["data"])

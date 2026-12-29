@@ -400,7 +400,7 @@ class MISOAPI:
 
         historical_scheduled_url = f"{BASE_LOAD_GENERATION_AND_INTERCHANGE_URL}/historical/{date_str}/interchange/net-scheduled"
 
-        historical_scheduled_data_list = self._get_interchange_url(
+        historical_scheduled_data_list = self._get_load_generation_and_interchange_url(
             historical_scheduled_url,
             verbose=verbose,
         )
@@ -419,7 +419,7 @@ class MISOAPI:
 
         real_time_actual_url = f"{BASE_LOAD_GENERATION_AND_INTERCHANGE_URL}/real-time/{date_str}/interchange/net-actual"
 
-        real_time_actual_data_list = self._get_interchange_url(
+        real_time_actual_data_list = self._get_load_generation_and_interchange_url(
             real_time_actual_url,
             verbose=verbose,
         )
@@ -442,7 +442,7 @@ class MISOAPI:
 
         real_time_scheduled_url = f"{BASE_LOAD_GENERATION_AND_INTERCHANGE_URL}/real-time/{date_str}/interchange/net-scheduled"
 
-        real_time_scheduled_data_list = self._get_interchange_url(
+        real_time_scheduled_data_list = self._get_load_generation_and_interchange_url(
             real_time_scheduled_url,
             verbose=verbose,
         )
@@ -508,7 +508,7 @@ class MISOAPI:
             ]
         ].reset_index(drop=True)
 
-    def _get_interchange_url(
+    def _get_load_generation_and_interchange_url(
         self,
         url: str,
         verbose: bool = False,
@@ -535,9 +535,8 @@ class MISOAPI:
 
         url = f"{BASE_LOAD_GENERATION_AND_INTERCHANGE_URL}/day-ahead/{date_str}/demand?timeResolution={time_resolution}"
 
-        data_list = self._get_url(
+        data_list = self._get_load_generation_and_interchange_url(
             url,
-            product=LOAD_GENERATION_AND_INTERCHANGE_PRODUCT,
             verbose=verbose,
         )
 
@@ -629,9 +628,8 @@ class MISOAPI:
 
         url = f"{BASE_LOAD_GENERATION_AND_INTERCHANGE_URL}/day-ahead/{date_str}/generation/cleared/{generation_type}"
 
-        data_list = self._get_url(
+        data_list = self._get_load_generation_and_interchange_url(
             url,
-            product=LOAD_GENERATION_AND_INTERCHANGE_PRODUCT,
             verbose=verbose,
         )
 
@@ -706,9 +704,8 @@ class MISOAPI:
 
         url = f"{BASE_LOAD_GENERATION_AND_INTERCHANGE_URL}/day-ahead/{date_str}/interchange/net-scheduled"
 
-        data_list = self._get_url(
+        data_list = self._get_load_generation_and_interchange_url(
             url,
-            product=LOAD_GENERATION_AND_INTERCHANGE_PRODUCT,
             verbose=verbose,
         )
 
@@ -756,9 +753,8 @@ class MISOAPI:
         date_str = date.strftime("%Y-%m-%d")
         url = f"{BASE_LOAD_GENERATION_AND_INTERCHANGE_URL}/day-ahead/{date_str}/generation/offered/{ecotype}"
 
-        data_list = self._get_url(
+        data_list = self._get_load_generation_and_interchange_url(
             url,
-            product=LOAD_GENERATION_AND_INTERCHANGE_PRODUCT,
             verbose=verbose,
         )
 
@@ -842,9 +838,8 @@ class MISOAPI:
 
         url = f"{BASE_LOAD_GENERATION_AND_INTERCHANGE_URL}/day-ahead/{date_str}/generation/fuel-type"
 
-        data_list = self._get_url(
+        data_list = self._get_load_generation_and_interchange_url(
             url,
-            product=LOAD_GENERATION_AND_INTERCHANGE_PRODUCT,
             verbose=verbose,
         )
 
@@ -917,9 +912,8 @@ class MISOAPI:
 
         url = f"{BASE_LOAD_GENERATION_AND_INTERCHANGE_URL}/real-time/{date_str}/generation/fuel-type"
 
-        data_list = self._get_url(
+        data_list = self._get_load_generation_and_interchange_url(
             url,
-            product=LOAD_GENERATION_AND_INTERCHANGE_PRODUCT,
             verbose=verbose,
         )
 
@@ -991,9 +985,8 @@ class MISOAPI:
 
         url = f"{BASE_LOAD_GENERATION_AND_INTERCHANGE_URL}/real-time/{date_str}/demand/forecast?timeResolution={time_resolution}"
 
-        data_list = self._get_url(
+        data_list = self._get_load_generation_and_interchange_url(
             url,
-            product=LOAD_GENERATION_AND_INTERCHANGE_PRODUCT,
             verbose=verbose,
         )
 
@@ -1068,9 +1061,8 @@ class MISOAPI:
         date_str = date.strftime("%Y-%m-%d")
         url = f"{BASE_LOAD_GENERATION_AND_INTERCHANGE_URL}/real-time/{date_str}/generation/cleared/supply?timeResolution={time_resolution}"
 
-        data_list = self._get_url(
+        data_list = self._get_load_generation_and_interchange_url(
             url,
-            product=LOAD_GENERATION_AND_INTERCHANGE_PRODUCT,
             verbose=verbose,
         )
 
@@ -1135,9 +1127,8 @@ class MISOAPI:
 
         url = f"{BASE_LOAD_GENERATION_AND_INTERCHANGE_URL}/real-time/{date_str}/generation/offered/ecomax"
 
-        data_list = self._get_url(
+        data_list = self._get_load_generation_and_interchange_url(
             url,
-            product=LOAD_GENERATION_AND_INTERCHANGE_PRODUCT,
             verbose=verbose,
         )
 
@@ -1190,9 +1181,8 @@ class MISOAPI:
 
         url = f"{BASE_LOAD_GENERATION_AND_INTERCHANGE_URL}/real-time/{date_str}/generation/committed/ecomax"
 
-        data_list = self._get_url(
+        data_list = self._get_load_generation_and_interchange_url(
             url,
-            product=LOAD_GENERATION_AND_INTERCHANGE_PRODUCT,
             verbose=verbose,
         )
 
@@ -1245,9 +1235,8 @@ class MISOAPI:
 
         url = f"{BASE_LOAD_GENERATION_AND_INTERCHANGE_URL}/real-time/{date_str}/generation/fuel-type"
 
-        data_list = self._get_url(
+        data_list = self._get_load_generation_and_interchange_url(
             url,
-            product=LOAD_GENERATION_AND_INTERCHANGE_PRODUCT,
             verbose=verbose,
         )
 
@@ -1352,9 +1341,8 @@ class MISOAPI:
 
         url = f"{BASE_LOAD_GENERATION_AND_INTERCHANGE_URL}/real-time/{date_str}/demand/actual?timeResolution={time_resolution}&geoResolution={geo_resolution}"
 
-        data_list = self._get_url(
+        data_list = self._get_load_generation_and_interchange_url(
             url,
-            product=LOAD_GENERATION_AND_INTERCHANGE_PRODUCT,
             verbose=verbose,
         )
 
@@ -1504,9 +1492,8 @@ class MISOAPI:
             init_str = publish_time.strftime("%Y-%m-%d")
             url += f"&init={init_str}"
 
-        data_list = self._get_url(
+        data_list = self._get_load_generation_and_interchange_url(
             url,
-            product=LOAD_GENERATION_AND_INTERCHANGE_PRODUCT,
             verbose=verbose,
         )
 
@@ -1757,9 +1744,8 @@ class MISOAPI:
 
         url = f"{BASE_LOAD_GENERATION_AND_INTERCHANGE_URL}/forecast/{date_str}/outage"
 
-        data_list = self._get_url(
+        data_list = self._get_load_generation_and_interchange_url(
             url,
-            product=LOAD_GENERATION_AND_INTERCHANGE_PRODUCT,
             verbose=verbose,
         )
 
@@ -2406,8 +2392,8 @@ class MISOAPI:
     ) -> list[pd.Timestamp]:
         """
         MISO pricing nodes are updated quarterly on March 1st, June 1st, September 1st, and December 1st.
-        This function generates a list of these dates within the specified start and end range.
-        If no quarterly date falls within the range, return the most recent quarterly date before start.
+        This function returns the most recent quarterly date at or before start, followed
+        by any quarterly dates after start and before end.
         """
         # Create timezone-aware start date for date_range
         range_start = pd.Timestamp(
@@ -2421,11 +2407,8 @@ class MISOAPI:
             freq="QS-MAR",
         )
 
-        dates_in_range = dates[(dates >= start) & (dates <= end)]
-        if len(dates_in_range) > 0:
-            return dates_in_range.tolist()
-
-        return [dates[dates < start][-1]]
+        # The list in effect at the start, then each later one before the end
+        return [dates[dates <= start][-1], *dates[(dates > start) & (dates < end)]]
 
     def _get_pricing_node_list(
         self,
@@ -2465,6 +2448,9 @@ class MISOAPI:
             utils._handle_date(end, self.default_timezone) if end is not None else None
         )
 
+        # Ensure date is a pd.Timestamp with timezone.
+        date = utils._handle_date(date, self.default_timezone)
+
         if end is None:
             # Single date request
             date_str = date.strftime("%Y-%m-%d")
@@ -2476,9 +2462,6 @@ class MISOAPI:
             return df
 
         else:
-            # Ensure date is a pd.Timestamp with timezone.
-            date = utils._handle_date(date, self.default_timezone)
-
             # Get quarterly dates (March 1st, June 1st, September 1st, December 1st)
             quarterly_dates = self._miso_quarterly_days(date, end)
 
