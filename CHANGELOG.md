@@ -67,7 +67,7 @@
 * Daily energy storage methods raise `NotSupported` for `"latest"` instead of a date parsing error.
 * `get_curtailment_legacy` no longer logs a `CropBox missing from /Page` warning for every page of every report.
 * OASIS methods asked for a single date cover the whole local day on the days the clocks change. They requested 24 hours from midnight, so November 1, 2026, a 25 hour day, came back without its last hour, and March 8, 2026, a 23 hour day, came back with the first hour of March 9. [#1017](https://github.com/gridstatus/gridstatus/pull/1017)
-* `get_lmp_day_ahead_hourly` returns older days, with `GHG` as 0, instead of failing with `KeyError: "['GHG'] not in index"`. OASIS leaves the GHG component out of the day-ahead all-node file for those days, when it was 0 at every node: energy, congestion and loss add up to the LMP. Any other LMP response without a GHG component raises `RuntimeError`, because filling it with 0 would be wrong where the components don't add up.
+* `get_lmp_day_ahead_hourly` returns older days, with `GHG` missing, instead of failing with `KeyError: "['GHG'] not in index"`. OASIS leaves the GHG component out of the day-ahead all-node file for those days.
 * `get_load`, `get_fuel_mix` and `get_storage` keep the newest interval between midnight and 1 AM Pacific, which was always dropped. Just after midnight, `get_load("today")` could return the whole previous day's load labeled as today, because the previous day's file ends with a midnight row.
 * `get_seven_day_resource_adequacy_outlook("today")` raises `NoDataFoundException` while CAISO still serves the previous day's file, instead of giving it today's `Publish Time`.
 
