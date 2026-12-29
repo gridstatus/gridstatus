@@ -16,6 +16,9 @@
 
 ### Additions (New Features/Datasets)
 
+#### Load forecasts
+* Add opt-in `get_load_forecast_vintages` for timestamp provenance and exact or as-of selection. Proxy timestamps require explicit opt-in for filtering. Existing methods retain their schemas. [#268](https://github.com/gridstatus/gridstatus/issues/268)
+
 #### EPA
 * Hourly CAMPD emissions and generation via `EPA.get_clean_air_markets_program_data` in [#917](https://github.com/gridstatus/gridstatus/pull/917)
 
