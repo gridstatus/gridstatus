@@ -118,7 +118,8 @@ def select_load_forecast_vintages(
     at the cutoff. Missing times remain in the audit but never match a selector.
     A late timestamp alone cannot identify a backfilled actual.
 
-    Example:
+    Example::
+
         select_load_forecast_vintages(
             frame, iso_id="ercot", as_of="2025-06-01T10:00:00-05:00",
         )
