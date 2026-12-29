@@ -1450,9 +1450,9 @@ class TestErcotAPI(TestHelperMixin):
 
     @pytest.mark.integration
     def test_get_shadow_prices_sced_historical_range(self):
-        past_date = self.local_start_of_today() - pd.DateOffset(
-            days=HISTORICAL_DAYS_THRESHOLD * 2,
-        )
+        # ERCOT posts no file for some hours, and the checks below need the first
+        # and last file of the range. These two days have all 48.
+        past_date = pd.Timestamp("2026-06-20", tz=self.iso.default_timezone)
         past_end_date = past_date + pd.DateOffset(days=2)
 
         df = self.iso.get_shadow_prices_sced(
