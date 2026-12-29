@@ -23,8 +23,6 @@
 
 ### Additions (New Features/Datasets)
 
-* Every method that accepts a date range also accepts `max_workers`, which requests that many chunks of the range at the same time and returns them in date order. The default of 1 requests them one after another, as before. `CAISO.get_load`, `CAISO.get_fuel_mix`, `CAISO.get_storage` and the NYISO daily files also keep each worker's connection open between requests. Three years of `CAISO.get_fuel_mix` takes 13 seconds with `max_workers=16`, down from about 4.5 minutes.
-
 #### EPA
 * Hourly CAMPD emissions and generation via `EPA.get_clean_air_markets_program_data` in [#917](https://github.com/gridstatus/gridstatus/pull/917)
 * Bulk downloads of CAMPD history via `EPA.get_clean_air_markets_program_data_bulk` in [#1007](https://github.com/gridstatus/gridstatus/pull/1007)

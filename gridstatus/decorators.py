@@ -1,13 +1,9 @@
-import contextvars
 import functools
 import pprint
-import threading
 from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor
 from typing import Any, ParamSpec, TypeVar, cast
 
 import pandas as pd
-import requests
 import tqdm
 
 from gridstatus import utils
@@ -15,22 +11,6 @@ from gridstatus.base import Markets
 
 P = ParamSpec("P")
 T = TypeVar("T")
-
-# The session of a date range worker thread, set while a range runs with max_workers
-_date_range_worker = threading.local()
-
-
-def get_in_date_range(url: str, **kwargs: Any) -> requests.Response:
-    """``requests.get`` for a method that a date range calls once per chunk.
-
-    When the range runs with ``max_workers``, each worker thread keeps its connection
-    open between chunks. Opening a connection takes longer than downloading a small
-    file, so this is most of the speedup.
-    """
-    session = getattr(_date_range_worker, "session", None)
-    if session is None:
-        return requests.get(url, **kwargs)
-    return session.get(url, **kwargs)
 
 
 def _get_args_dict(
@@ -123,9 +103,6 @@ class support_date_range:
 
         - **error** (str): Error handling mode. Default is "ignore" which prints
           errors and continues. Use "raise" to raise errors immediately.
-        - **max_workers** (int): How many chunks of the date range to request at the
-          same time. Default is 1, which requests them one after another. A larger
-          value makes a long range faster when the source allows concurrent requests.
         - **start**: Alternative parameter name for 'date' (automatically converted).
 
     Example::
@@ -138,9 +115,6 @@ class support_date_range:
         # Usage:
         df = iso.get_data(date="2024-01-01", end="2024-01-10", error="raise")
         # Calls get_data for each day and concatenates results
-
-        df = iso.get_data(date="2024-01-01", end="2024-03-01", max_workers=8)
-        # Requests eight days at a time and returns them in date order
 
     """
 
@@ -178,8 +152,6 @@ class support_date_range:
             errors = []
             if "error" in args_dict:
                 error = args_dict.pop("error")
-
-            max_workers = args_dict.pop("max_workers", 1)
 
             # if date is a tuple, then change to start and end
             if "date" in args_dict and isinstance(args_dict["date"], tuple):
@@ -299,81 +271,50 @@ class support_date_range:
             # remove end date and add back later if needed
             del args_dict["end"]
 
-            # The arguments of each chunk of the range, in date order
-            chunks = []
-            for end_date in dates[1:]:
-                # if we come across None, it means we should reset
-                if end_date is None:
-                    start_date = None
-                    continue
+            all_df = []
 
-                # if start_date is None, we just reset and end is actually the start
-                if start_date is None:
-                    start_date = end_date
-                    continue
+            # every None removes two possible queries
+            total = len(dates) - dates.count(None) * 2 - 1
 
-                args_dict["date"] = start_date
+            with tqdm.tqdm(disable=total <= 1, total=total) as pbar:
+                for end_date in dates[1:]:
+                    # if we come across None, it means we should reset
+                    if end_date is None:
+                        start_date = None
+                        continue
 
-                # no need for end if we are querying for just 1 day
-                if frequency != "1D" and not isinstance(frequency, DayBeginOffset):
-                    args_dict["end"] = end_date
+                    # if start_date is None, we just reset and end is actually the start
+                    if start_date is None:
+                        start_date = end_date
+                        continue
 
-                chunks.append(args_dict.copy())
-                start_date = end_date
+                    args_dict["date"] = start_date
 
-            with tqdm.tqdm(disable=len(chunks) <= 1, total=len(chunks)) as pbar:
+                    # no need for end if we are querying for just 1 day
+                    if frequency != "1D" and not isinstance(frequency, DayBeginOffset):
+                        args_dict["end"] = end_date
 
-                def get_chunk(chunk: dict[str, Any]) -> Any:
                     try:
-                        df = inner_f(**chunk)
+                        df = inner_f(**args_dict)
                     except Exception as e:
                         if error == "raise":
                             raise
                         elif error == "ignore":
                             df = None
-                            errors.append(chunk)
+                            errors += [args_dict.copy()]
                             print(f"Error: {e}")
-                            print(f"Args: {chunk}\n")
+                            print(f"Args: {args_dict}\n")
                         else:
                             raise ValueError(
                                 f"Invalid value for error: {error}",
                             )
 
                     pbar.update(1)
-                    return df
 
-                if max_workers > 1 and len(chunks) > 1:
-                    # Each chunk runs in a copy of the caller's context, so settings
-                    # held in context variables reach the worker threads
-                    sessions = []
+                    if df is not None:
+                        all_df.append(df)
 
-                    def open_session() -> None:
-                        _date_range_worker.session = requests.Session()
-                        sessions.append(_date_range_worker.session)
-
-                    executor = ThreadPoolExecutor(
-                        max_workers=max_workers,
-                        initializer=open_session,
-                    )
-                    try:
-                        futures = [
-                            executor.submit(
-                                contextvars.copy_context().run,
-                                get_chunk,
-                                chunk,
-                            )
-                            for chunk in chunks
-                        ]
-                        results = [future.result() for future in futures]
-                    finally:
-                        # After an error, chunks that have not started are dropped
-                        executor.shutdown(cancel_futures=True)
-                        for session in sessions:
-                            session.close()
-                else:
-                    results = [get_chunk(chunk) for chunk in chunks]
-
-            all_df = [df for df in results if df is not None]
+                    start_date = end_date
 
             if errors:
                 print("Errors that occurred while getting data:")
