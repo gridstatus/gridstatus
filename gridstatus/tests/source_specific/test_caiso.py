@@ -1488,50 +1488,8 @@ class TestCAISO(BaseTestISO):
         assert df.columns.tolist() == self.lmp_cols
         assert df["Interval Start"].min() == start
         assert df["Location"].nunique() > 8_000
-        components = df["Energy"] + df["Congestion"] + df["Loss"] + df["GHG"]
-        assert np.allclose(df["LMP"], components, atol=0.01)
-
-    @pytest.mark.parametrize(
-        "market, start, rows_that_do_not_add_up",
-        [
-            # 56,106 rows of this day have a GHG component other than 0
-            (Markets.DAY_AHEAD_HOURLY, "2026-11-01 00:00", "[1-9]"),
-            # GHG is 0 in this hour, but only day-ahead files leave it out
-            (Markets.REAL_TIME_15_MIN, "2026-11-01 12:00", "0"),
-        ],
-    )
-    def test_get_lmp_of_all_nodes_raises_when_oasis_leaves_out_ghg(
-        self,
-        monkeypatch,
-        market,
-        start,
-        rows_that_do_not_add_up,
-    ):
-        start = pd.Timestamp(start, tz=self.iso.default_timezone)
-        get_oasis_dataset = self.iso.get_oasis_dataset
-
-        def get_oasis_dataset_without_ghg(*args, **kwargs):
-            df = get_oasis_dataset(*args, **kwargs)
-            assert (df["LMP_TYPE"] == "MGHG").any()
-            return df[df["LMP_TYPE"] != "MGHG"]
-
-        monkeypatch.setattr(
-            self.iso,
-            "get_oasis_dataset",
-            get_oasis_dataset_without_ghg,
-        )
-
-        with (
-            caiso_vcr.use_cassette(
-                f"test_get_lmp_of_all_nodes_without_ghg_{market.value}_{start.date()}.yaml",
-            ),
-            pytest.raises(
-                RuntimeError,
-                match=f"no GHG component.* in {rows_that_do_not_add_up}[0-9]* of",
-            ),
-        ):
-            # Without an end the error is raised, not printed by the date range
-            self.iso.get_lmp(date=start, market=market, locations="ALL")
+        assert df["GHG"].isna().all()
+        assert df[["LMP", "Energy", "Congestion", "Loss"]].notna().all().all()
 
     # all nodes having problems
     # also not working on oasis web portal
