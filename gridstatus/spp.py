@@ -537,7 +537,7 @@ class SPP(ISOBase):
 
         return df
 
-    @support_date_range("HOUR_START")
+    @support_date_range("HOUR_START", allow_max_workers=True)
     def get_load_forecast_mid_term(
         self,
         date: str | pd.Timestamp | tuple[pd.Timestamp, pd.Timestamp],
@@ -827,7 +827,7 @@ class SPP(ISOBase):
 
         return df
 
-    @support_date_range("HOUR_START")
+    @support_date_range("HOUR_START", allow_max_workers=True)
     def get_solar_and_wind_forecast_mid_term(
         self,
         date: str | pd.Timestamp | tuple[pd.Timestamp, pd.Timestamp],
@@ -870,7 +870,7 @@ class SPP(ISOBase):
 
         return df
 
-    @support_date_range("HOUR_START")
+    @support_date_range("HOUR_START", allow_max_workers=True)
     def get_solar_and_wind_forecast_by_reserve_zone(
         self,
         date: str | pd.Timestamp | tuple[pd.Timestamp, pd.Timestamp],
@@ -966,7 +966,7 @@ class SPP(ISOBase):
             .copy()
         )
 
-    @support_date_range("DAY_START")
+    @support_date_range("DAY_START", allow_max_workers=True)
     def get_load_by_baa_hourly(
         self,
         date: str | pd.Timestamp | tuple[pd.Timestamp, pd.Timestamp],
@@ -1223,7 +1223,7 @@ class SPP(ISOBase):
         )
         return df
 
-    @support_date_range("DAY_START")
+    @support_date_range("DAY_START", allow_max_workers=True)
     def get_capacity_of_generation_on_outage(
         self,
         date: str | pd.Timestamp | tuple[pd.Timestamp, pd.Timestamp],
@@ -1333,7 +1333,7 @@ class SPP(ISOBase):
         df = utils.download_csvs_from_zip_url(url, verbose=verbose)
         return self._process_ver_curtailments(df)
 
-    @support_date_range("DAY_START")
+    @support_date_range("DAY_START", allow_max_workers=True)
     def get_ver_curtailments(
         self,
         date: str | pd.Timestamp | tuple[pd.Timestamp, pd.Timestamp],
@@ -1373,7 +1373,7 @@ class SPP(ISOBase):
         df = self._fetch_ver_curtailments_annual(year, verbose=verbose)
         return self._aggregate_ver_curtailments(df)
 
-    @support_date_range("DAY_START")
+    @support_date_range("DAY_START", allow_max_workers=True)
     def get_ver_curtailments_by_baa(
         self,
         date: str | pd.Timestamp | tuple[pd.Timestamp, pd.Timestamp],
@@ -1669,7 +1669,7 @@ class SPP(ISOBase):
 
         return df
 
-    @support_date_range(frequency="DAY_START")
+    @support_date_range(frequency="DAY_START", allow_max_workers=True)
     def get_lmp_day_ahead_hourly(
         self,
         date: str | pd.Timestamp | tuple[pd.Timestamp, pd.Timestamp],
@@ -1700,7 +1700,7 @@ class SPP(ISOBase):
             include_baa=True,
         )
 
-    @support_date_range(frequency="DAY_START")
+    @support_date_range(frequency="DAY_START", allow_max_workers=True)
     def get_lmp_day_ahead_hourly_by_bus(
         self,
         date: str | pd.Timestamp | tuple[pd.Timestamp, pd.Timestamp],
@@ -2038,7 +2038,7 @@ class SPP(ISOBase):
 
         return url
 
-    @support_date_range("DAY_START")
+    @support_date_range("DAY_START", allow_max_workers=True)
     def get_day_ahead_operating_reserve_prices(
         self,
         date: str | pd.Timestamp | tuple[pd.Timestamp, pd.Timestamp],
@@ -2340,7 +2340,7 @@ class SPP(ISOBase):
 
         return self._process_hourly_load(df)
 
-    @support_date_range("DAY_START")
+    @support_date_range("DAY_START", allow_max_workers=True)
     def get_hourly_load(
         self,
         date: str | pd.Timestamp | tuple[pd.Timestamp, pd.Timestamp],
@@ -2521,7 +2521,7 @@ class SPP(ISOBase):
 
         return df
 
-    @support_date_range("DAY_START")
+    @support_date_range("DAY_START", allow_max_workers=True)
     def get_market_clearing_real_time(
         self,
         date: str | pd.Timestamp | tuple[pd.Timestamp, pd.Timestamp],
@@ -2547,7 +2547,7 @@ class SPP(ISOBase):
 
         return self._process_market_clearing(df, 5)
 
-    @support_date_range("DAY_START")
+    @support_date_range("DAY_START", allow_max_workers=True)
     def get_market_clearing_day_ahead(
         self,
         date: str | pd.Timestamp | tuple[pd.Timestamp, pd.Timestamp],
@@ -2594,7 +2594,7 @@ class SPP(ISOBase):
 
         return df.sort_values("Interval Start")
 
-    @support_date_range("DAY_START")
+    @support_date_range("DAY_START", allow_max_workers=True)
     def get_binding_constraints_day_ahead_hourly(
         self,
         date: str | pd.Timestamp | tuple[pd.Timestamp, pd.Timestamp],
@@ -2862,7 +2862,7 @@ class SPP(ISOBase):
         response.raise_for_status()
         return pd.read_csv(BytesIO(response.content))
 
-    @support_date_range("MONTH_START")
+    @support_date_range("MONTH_START", allow_max_workers=True)
     def get_interchange_real_time(
         self,
         date: str | pd.Timestamp | tuple[pd.Timestamp, pd.Timestamp],
@@ -2935,7 +2935,7 @@ class SPP(ISOBase):
 
         return self._process_interchange_real_time(df)
 
-    @support_date_range("MONTH_START")
+    @support_date_range("MONTH_START", allow_max_workers=True)
     def get_west_interchange_real_time(
         self,
         date: str | pd.Timestamp | tuple[pd.Timestamp, pd.Timestamp],

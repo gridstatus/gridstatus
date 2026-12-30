@@ -59,6 +59,43 @@ def nyiso_real_time_file(first_stamp: str, last_stamp: str) -> pd.DataFrame:
 class TestNYISO(BaseTestISO):
     iso = NYISO()
 
+    @pytest.mark.integration
+    @pytest.mark.parametrize(
+        "method",
+        [
+            "get_as_prices_day_ahead_hourly",
+            "get_as_prices_real_time_5_min",
+            "get_btm_installed_capacity",
+            "get_limiting_constraints_day_ahead",
+            "get_limiting_constraints_real_time",
+            "get_transmission_outages_day_ahead_scheduled",
+            "get_transmission_outages_real_time_actual",
+            "get_transmission_outages_real_time_scheduled",
+        ],
+    )
+    def test_max_workers_returns_the_rows_of_one_chunk_at_a_time(self, method):
+        self._check_max_workers_returns_the_same_rows(method)
+
+    @pytest.mark.integration
+    @pytest.mark.parametrize(
+        "method",
+        [
+            "get_btm_solar",
+            "get_btm_solar_forecast",
+            "get_fuel_mix",
+            "get_interface_limits_and_flows_5_min",
+            "get_lake_erie_circulation_day_ahead",
+            "get_lake_erie_circulation_real_time",
+            "get_load",
+            "get_load_forecast",
+            "get_status",
+            "get_zonal_load_forecast",
+            "get_zonal_load_hourly",
+        ],
+    )
+    def test_max_workers_returns_the_rows_of_one_month_at_a_time(self, method):
+        self._check_max_workers_returns_the_same_rows(method, crosses_a_month=True)
+
     @pytest.mark.parametrize(
         "method, arguments",
         [
@@ -123,19 +160,6 @@ class TestNYISO(BaseTestISO):
 
     def test_get_fuel_mix_historical_with_date_range(self):
         self._check_fuel_mix(self._check_two_day_range(self.iso.get_fuel_mix))
-
-    @pytest.mark.integration
-    def test_get_fuel_mix_max_workers_returns_the_rows_of_one_month_at_a_time(self):
-        one_at_a_time = self.iso.get_fuel_mix("2019-02-25", end="2019-05-03")
-        df = self.iso.get_fuel_mix(
-            "2019-02-25",
-            end="2019-05-03",
-            max_workers=4,
-        )
-
-        # Four months, the first and last in part
-        assert df["Time"].dt.strftime("%Y-%m").nunique() == 4
-        pd.testing.assert_frame_equal(df, one_at_a_time)
 
     def test_range_two_days_across_month(self):
         # The latest first day of a month whose file is complete

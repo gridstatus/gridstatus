@@ -203,7 +203,7 @@ class MISO(ISOBase):
         else:
             raise NotSupported
 
-    @support_date_range(frequency="DAY_START")
+    @support_date_range(frequency="DAY_START", allow_max_workers=True)
     def get_load_forecast(
         self,
         date: str | pd.Timestamp | tuple[pd.Timestamp, pd.Timestamp],
@@ -227,7 +227,7 @@ class MISO(ISOBase):
         ).drop(columns=["Market Day", "HourEnding"])
         return df.sort_values("Interval Start").reset_index(drop=True)
 
-    @support_date_range(frequency="DAY_START")
+    @support_date_range(frequency="DAY_START", allow_max_workers=True)
     def get_zonal_load_hourly(
         self,
         date: str | pd.Timestamp | tuple[pd.Timestamp, pd.Timestamp],
@@ -445,7 +445,7 @@ class MISO(ISOBase):
         *solar_and_wind_forecast_region_cols,
     ]
 
-    @support_date_range(frequency="DAY_START")
+    @support_date_range(frequency="DAY_START", allow_max_workers=True)
     def get_solar_forecast(
         self,
         date: str | pd.Timestamp,
@@ -460,7 +460,7 @@ class MISO(ISOBase):
             verbose=verbose,
         )
 
-    @support_date_range(frequency="DAY_START")
+    @support_date_range(frequency="DAY_START", allow_max_workers=True)
     def get_wind_forecast(
         self,
         date: str | pd.Timestamp,
@@ -1164,7 +1164,7 @@ class MISO(ISOBase):
 
         return queue
 
-    @support_date_range(frequency="DAY_START")
+    @support_date_range(frequency="DAY_START", allow_max_workers=True)
     def get_generation_outages_forecast(
         self,
         date: str | pd.Timestamp,
@@ -1178,7 +1178,7 @@ class MISO(ISOBase):
 
         return self._get_generation_outages_data(date, type="forecast", verbose=verbose)
 
-    @support_date_range(frequency="DAY_START")
+    @support_date_range(frequency="DAY_START", allow_max_workers=True)
     def get_generation_outages_estimated(
         self,
         date: str | pd.Timestamp,
@@ -1261,7 +1261,7 @@ class MISO(ISOBase):
             .reset_index(drop=True)
         )
 
-    @support_date_range(frequency="DAY_START")
+    @support_date_range(frequency="DAY_START", allow_max_workers=True)
     def get_binding_constraints_supplemental(
         self,
         date: str | pd.Timestamp,
@@ -1339,7 +1339,7 @@ class MISO(ISOBase):
             ]
         ]
 
-    @support_date_range(frequency="DAY_START")
+    @support_date_range(frequency="DAY_START", allow_max_workers=True)
     def get_binding_constraints_day_ahead_hourly(
         self,
         date: str | pd.Timestamp,
@@ -1457,7 +1457,7 @@ class MISO(ISOBase):
             ]
         ]
 
-    @support_date_range(frequency="DAY_START")
+    @support_date_range(frequency="DAY_START", allow_max_workers=True)
     def get_subregional_power_balance_constraints_day_ahead_hourly(
         self,
         date: str | pd.Timestamp,
@@ -1538,7 +1538,7 @@ class MISO(ISOBase):
             ]
         ]
 
-    @support_date_range(frequency="DAY_START")
+    @support_date_range(frequency="DAY_START", allow_max_workers=True)
     def get_reserve_product_binding_constraints_day_ahead_hourly(
         self,
         date: str | pd.Timestamp,
@@ -1589,7 +1589,7 @@ class MISO(ISOBase):
             ]
         ]
 
-    @support_date_range(frequency="DAY_START")
+    @support_date_range(frequency="DAY_START", allow_max_workers=True)
     def get_binding_constraints_real_time_5_min(
         self,
         date: str | pd.Timestamp,
@@ -1867,7 +1867,7 @@ class MISO(ISOBase):
             ]
         ]
 
-    @support_date_range(frequency="DAY_START")
+    @support_date_range(frequency="DAY_START", allow_max_workers=True)
     def get_reserve_product_binding_constraints_real_time_5_min(
         self,
         date: str | pd.Timestamp,
@@ -2011,7 +2011,7 @@ class MISO(ISOBase):
         )
         return market_date, publish_date
 
-    @support_date_range(frequency="DAY_START")
+    @support_date_range(frequency="DAY_START", allow_max_workers=True)
     def get_look_ahead_hourly(
         self,
         date: str | pd.Timestamp,
@@ -2241,7 +2241,7 @@ class MISO(ISOBase):
             .reset_index(drop=True)
         )
 
-    @support_date_range(frequency="DAY_START")
+    @support_date_range(frequency="DAY_START", allow_max_workers=True)
     def get_multiday_operating_margin(
         self,
         date: str | pd.Timestamp,
@@ -2290,7 +2290,7 @@ class MISO(ISOBase):
             verbose=verbose,
         )
 
-    @support_date_range(frequency="DAY_START")
+    @support_date_range(frequency="DAY_START", allow_max_workers=True)
     def get_multiday_operating_margin_regional(
         self,
         date: str | pd.Timestamp,

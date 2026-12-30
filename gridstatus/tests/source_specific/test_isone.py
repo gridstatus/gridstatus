@@ -35,6 +35,19 @@ DST_BOUNDARIES = [
 class TestISONE(BaseTestISO):
     iso = ISONE()
 
+    @pytest.mark.integration
+    @pytest.mark.parametrize(
+        "method",
+        [
+            "get_btm_solar",
+            "get_fuel_mix",
+            "get_load",
+            "get_load_forecast",
+        ],
+    )
+    def test_max_workers_returns_the_rows_of_one_chunk_at_a_time(self, method):
+        self._check_max_workers_returns_the_same_rows(method)
+
     @pytest.mark.parametrize(
         "method,arguments",
         [

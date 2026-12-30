@@ -47,6 +47,33 @@ class TestIESO(BaseTestISO):
     iso = IESO()
     default_timezone = iso.default_timezone
 
+    @pytest.mark.integration
+    @pytest.mark.parametrize(
+        "method",
+        [
+            "get_in_service_transmission_limits",
+            "get_intertie_actual_schedule_flow_hourly",
+            "get_intertie_flow_5_min",
+            "get_intertie_limits_day_ahead_hourly",
+            "get_intertie_limits_real_time_5_min",
+            "get_lmp_day_ahead_hourly",
+            "get_lmp_day_ahead_hourly_intertie",
+            "get_lmp_day_ahead_hourly_ontario_zonal",
+            "get_lmp_day_ahead_hourly_virtual_zonal",
+            "get_lmp_day_ahead_operating_reserves",
+            "get_lmp_real_time_5_min",
+            "get_lmp_real_time_5_min_intertie",
+            "get_lmp_real_time_5_min_ontario_zonal",
+            "get_lmp_real_time_5_min_virtual_zonal",
+            "get_lmp_real_time_operating_reserves",
+            "get_outage_transmission_limits",
+            "get_real_time_totals",
+            "get_shadow_prices_day_ahead_hourly",
+        ],
+    )
+    def test_max_workers_returns_the_rows_of_one_chunk_at_a_time(self, method):
+        self._check_max_workers_returns_the_same_rows(method)
+
     @pytest.mark.parametrize(
         "method",
         [

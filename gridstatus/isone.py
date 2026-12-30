@@ -160,7 +160,7 @@ class ISONE(ISOBase):
     #     return mix_df
 
     # NOTE(Kladar): This is a deprecated in favor of the ISONEAPI method.
-    @support_date_range(frequency="DAY_START")
+    @support_date_range(frequency="DAY_START", allow_max_workers=True)
     def get_fuel_mix(self, date, end=None, verbose=False):
         """Return fuel mix at a previous date
 
@@ -205,7 +205,7 @@ class ISONE(ISOBase):
 
         return mix_df
 
-    @support_date_range(frequency="DAY_START")
+    @support_date_range(frequency="DAY_START", allow_max_workers=True)
     def get_load(self, date, end=None, verbose=False):
         """Return load at a previous date in 5 minute intervals"""
         # todo document the earliest supported date
@@ -233,7 +233,7 @@ class ISONE(ISOBase):
 
         return df
 
-    @support_date_range(frequency="DAY_START")
+    @support_date_range(frequency="DAY_START", allow_max_workers=True)
     def get_btm_solar(self, date, end=None, verbose=False):
         """Return BTM solar at a previous date in 5 minute intervals"""
         df = self._get_system_load(
@@ -250,7 +250,7 @@ class ISONE(ISOBase):
 
         return df[["Time", "Interval Start", "Interval End", "BTM Solar"]]
 
-    @support_date_range(frequency="DAY_START")
+    @support_date_range(frequency="DAY_START", allow_max_workers=True)
     def get_load_forecast(self, date, end=None, verbose=False):
         """Return forecast at a previous date"""
 

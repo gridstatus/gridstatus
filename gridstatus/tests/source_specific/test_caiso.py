@@ -103,6 +103,27 @@ HISTORICAL_TWO_DAY_END = (HISTORICAL_DAY + pd.Timedelta(days=2)).strftime("%Y-%m
 class TestCAISO(BaseTestISO):
     iso = CAISO()
 
+    @pytest.mark.integration
+    @pytest.mark.parametrize(
+        "method",
+        [
+            "get_curtailed_non_operational_generator_report",
+            "get_curtailment",
+            "get_seven_day_resource_adequacy_outlook",
+            "get_storage_awards_fmm",
+            "get_storage_awards_ifm",
+            "get_storage_awards_rtd",
+            "get_storage_energy_awards_ruc",
+            "get_storage_energy_bids_fmm",
+            "get_storage_energy_bids_ifm",
+            "get_storage_soc_fmm",
+            "get_storage_soc_hourly",
+            "get_storage_soc_rtd",
+        ],
+    )
+    def test_max_workers_returns_the_rows_of_one_chunk_at_a_time(self, method):
+        self._check_max_workers_returns_the_same_rows(method)
+
     @pytest.mark.parametrize(
         ("method", "arguments"),
         [

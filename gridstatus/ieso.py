@@ -1907,7 +1907,7 @@ class IESO(ISOBase):
         df.drop(columns=["Date", "Hour"], inplace=True)
         return df
 
-    @support_date_range(frequency="DAY_START")
+    @support_date_range(frequency="DAY_START", allow_max_workers=True)
     def get_intertie_actual_schedule_flow_hourly(
         self,
         date: str | pd.Timestamp | tuple[pd.Timestamp, pd.Timestamp],
@@ -1923,7 +1923,7 @@ class IESO(ISOBase):
             verbose=verbose,
         )
 
-    @support_date_range(frequency="DAY_START")
+    @support_date_range(frequency="DAY_START", allow_max_workers=True)
     def get_intertie_flow_5_min(
         self,
         date: str | pd.Timestamp | tuple[pd.Timestamp, pd.Timestamp],
@@ -2259,7 +2259,7 @@ class IESO(ISOBase):
 
         return df, publish_time
 
-    @support_date_range(frequency="HOUR_START")
+    @support_date_range(frequency="HOUR_START", allow_max_workers=True)
     def get_intertie_limits_real_time_5_min(
         self,
         date: str | pd.Timestamp | tuple[pd.Timestamp, pd.Timestamp],
@@ -2302,7 +2302,7 @@ class IESO(ISOBase):
 
         return df[INTERTIE_LIMITS_COLUMNS].reset_index(drop=True)
 
-    @support_date_range(frequency="DAY_START")
+    @support_date_range(frequency="DAY_START", allow_max_workers=True)
     def get_intertie_limits_day_ahead_hourly(
         self,
         date: str | pd.Timestamp | tuple[pd.Timestamp, pd.Timestamp],
@@ -2342,7 +2342,7 @@ class IESO(ISOBase):
 
         return df[INTERTIE_LIMITS_COLUMNS].reset_index(drop=True)
 
-    @support_date_range(frequency="HOUR_START")
+    @support_date_range(frequency="HOUR_START", allow_max_workers=True)
     def get_lmp_real_time_5_min(
         self,
         date: str | pd.Timestamp | tuple[pd.Timestamp, pd.Timestamp],
@@ -2367,7 +2367,7 @@ class IESO(ISOBase):
             minutes_per_interval=5,
         )
 
-    @support_date_range(frequency="DAY_START")
+    @support_date_range(frequency="DAY_START", allow_max_workers=True)
     def get_lmp_day_ahead_hourly(
         self,
         date: str | pd.Timestamp | tuple[pd.Timestamp, pd.Timestamp],
@@ -2548,7 +2548,7 @@ class IESO(ISOBase):
 
         return data
 
-    @support_date_range(frequency="HOUR_START")
+    @support_date_range(frequency="HOUR_START", allow_max_workers=True)
     def get_lmp_real_time_5_min_virtual_zonal(
         self,
         date: str | pd.Timestamp | tuple[pd.Timestamp, pd.Timestamp],
@@ -2634,7 +2634,7 @@ class IESO(ISOBase):
 
         return df
 
-    @support_date_range(frequency="DAY_START")
+    @support_date_range(frequency="DAY_START", allow_max_workers=True)
     def get_lmp_day_ahead_hourly_virtual_zonal(
         self,
         date: str | pd.Timestamp | tuple[pd.Timestamp, pd.Timestamp],
@@ -2806,7 +2806,7 @@ class IESO(ISOBase):
 
         return df
 
-    @support_date_range(frequency="HOUR_START")
+    @support_date_range(frequency="HOUR_START", allow_max_workers=True)
     def get_lmp_real_time_5_min_intertie(
         self,
         date: str | pd.Timestamp | tuple[pd.Timestamp, pd.Timestamp],
@@ -2930,7 +2930,7 @@ class IESO(ISOBase):
 
         return df
 
-    @support_date_range(frequency="DAY_START")
+    @support_date_range(frequency="DAY_START", allow_max_workers=True)
     def get_lmp_day_ahead_hourly_intertie(
         self,
         date: str | pd.Timestamp | tuple[pd.Timestamp, pd.Timestamp],
@@ -3106,7 +3106,7 @@ class IESO(ISOBase):
 
         return df
 
-    @support_date_range(frequency="HOUR_START")
+    @support_date_range(frequency="HOUR_START", allow_max_workers=True)
     def get_lmp_real_time_5_min_ontario_zonal(
         self,
         date: str | pd.Timestamp | tuple[pd.Timestamp, pd.Timestamp],
@@ -3247,7 +3247,7 @@ class IESO(ISOBase):
 
         return df
 
-    @support_date_range(frequency="DAY_START")
+    @support_date_range(frequency="DAY_START", allow_max_workers=True)
     def get_lmp_day_ahead_hourly_ontario_zonal(
         self,
         date: str | pd.Timestamp | tuple[pd.Timestamp, pd.Timestamp],
@@ -3566,7 +3566,7 @@ class IESO(ISOBase):
 
         return data
 
-    @support_date_range(frequency="DAY_START")
+    @support_date_range(frequency="DAY_START", allow_max_workers=True)
     def get_in_service_transmission_limits(
         self,
         date: str | pd.Timestamp | tuple[pd.Timestamp, pd.Timestamp],
@@ -3584,7 +3584,7 @@ class IESO(ISOBase):
             xml_content,
         )
 
-    @support_date_range(frequency="DAY_START")
+    @support_date_range(frequency="DAY_START", allow_max_workers=True)
     def get_outage_transmission_limits(
         self,
         date: str | pd.Timestamp | tuple[pd.Timestamp, pd.Timestamp],
@@ -3778,7 +3778,7 @@ class IESO(ISOBase):
 
         return df[ZONAL_LOAD_COLUMNS].sort_values("Interval Start")
 
-    @support_date_range(frequency="HOUR_START")
+    @support_date_range(frequency="HOUR_START", allow_max_workers=True)
     def get_real_time_totals(
         self,
         date: str | pd.Timestamp | tuple[pd.Timestamp, pd.Timestamp],
@@ -4145,7 +4145,7 @@ class IESO(ISOBase):
             ["Interval Start", "Publish Time", "Last Modified", "Zone"],
         ).reset_index(drop=True)
 
-    @support_date_range(frequency="HOUR_START")
+    @support_date_range(frequency="HOUR_START", allow_max_workers=True)
     def get_lmp_real_time_operating_reserves(
         self,
         date: str | pd.Timestamp | tuple[pd.Timestamp, pd.Timestamp],
@@ -4204,7 +4204,7 @@ class IESO(ISOBase):
 
         return data
 
-    @support_date_range(frequency="DAY_START")
+    @support_date_range(frequency="DAY_START", allow_max_workers=True)
     def get_lmp_day_ahead_operating_reserves(
         self,
         date: str | pd.Timestamp | tuple[pd.Timestamp, pd.Timestamp],
@@ -4311,7 +4311,7 @@ class IESO(ISOBase):
             ]
         ].reset_index(drop=True)
 
-    @support_date_range(frequency="DAY_START")
+    @support_date_range(frequency="DAY_START", allow_max_workers=True)
     def get_shadow_prices_day_ahead_hourly(
         self,
         date: str | pd.Timestamp | tuple[pd.Timestamp, pd.Timestamp],

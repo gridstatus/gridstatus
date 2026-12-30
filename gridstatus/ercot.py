@@ -908,7 +908,7 @@ class Ercot(ISOBase):
             ],
         )
 
-    @support_date_range("DAY_START")
+    @support_date_range("DAY_START", allow_max_workers=True)
     def get_load(
         self,
         date: str | pd.Timestamp | tuple[pd.Timestamp, pd.Timestamp],
@@ -944,7 +944,7 @@ class Ercot(ISOBase):
         else:
             raise NotSupported()
 
-    @support_date_range("DAY_START")
+    @support_date_range("DAY_START", allow_max_workers=True)
     def get_load_by_weather_zone(
         self,
         date: str | pd.Timestamp | tuple[pd.Timestamp, pd.Timestamp],
@@ -999,7 +999,7 @@ class Ercot(ISOBase):
 
         return df
 
-    @support_date_range("DAY_START")
+    @support_date_range("DAY_START", allow_max_workers=True)
     def get_load_by_forecast_zone(
         self,
         date: str | pd.Timestamp | tuple[pd.Timestamp, pd.Timestamp],
@@ -2764,7 +2764,7 @@ class Ercot(ISOBase):
 
         return df
 
-    @support_date_range(frequency="DAY_START")
+    @support_date_range(frequency="DAY_START", allow_max_workers=True)
     def get_as_prices(
         self,
         date: str | pd.Timestamp | tuple[pd.Timestamp, pd.Timestamp],
@@ -3040,7 +3040,7 @@ class Ercot(ISOBase):
             ["Interval Start", "Constraint ID"],
         ).reset_index(drop=True)
 
-    @support_date_range(frequency="DAY_START")
+    @support_date_range(frequency="DAY_START", allow_max_workers=True)
     def get_as_plan(
         self,
         date: str | pd.Timestamp | tuple[pd.Timestamp, pd.Timestamp],
@@ -5159,7 +5159,7 @@ class Ercot(ISOBase):
         """
         return [[mw, price] for mw, price in zip(group_df[mw_col], group_df[price_col])]
 
-    @support_date_range("DAY_START")
+    @support_date_range("DAY_START", allow_max_workers=True)
     def get_as_reports_dam(
         self,
         date: str | pd.Timestamp | tuple[pd.Timestamp, pd.Timestamp],
@@ -5312,7 +5312,7 @@ class Ercot(ISOBase):
 
         return self.parse_doc(df, verbose=verbose)
 
-    @support_date_range("DAY_START")
+    @support_date_range("DAY_START", allow_max_workers=True)
     def get_as_reports_sced(
         self,
         date: str | pd.Timestamp | tuple[pd.Timestamp, pd.Timestamp],
@@ -5442,7 +5442,7 @@ class Ercot(ISOBase):
 
         return df
 
-    @support_date_range("DAY_START")
+    @support_date_range("DAY_START", allow_max_workers=True)
     def get_aggregate_gen_summary_2_day(
         self,
         date: str | pd.Timestamp | tuple[pd.Timestamp, pd.Timestamp],
@@ -5467,7 +5467,7 @@ class Ercot(ISOBase):
             verbose=verbose,
         )
 
-    @support_date_range("DAY_START")
+    @support_date_range("DAY_START", allow_max_workers=True)
     def get_aggregate_load_summary_2_day(
         self,
         date: str | pd.Timestamp | tuple[pd.Timestamp, pd.Timestamp],
@@ -5492,7 +5492,7 @@ class Ercot(ISOBase):
             verbose=verbose,
         )
 
-    @support_date_range("DAY_START")
+    @support_date_range("DAY_START", allow_max_workers=True)
     def get_aggregate_output_schedule_2_day(
         self,
         date: str | pd.Timestamp | tuple[pd.Timestamp, pd.Timestamp],
@@ -5652,7 +5652,7 @@ class Ercot(ISOBase):
 
         return df
 
-    @support_date_range("DAY_START")
+    @support_date_range("DAY_START", allow_max_workers=True)
     def get_dam_system_lambda(
         self,
         date: str | pd.Timestamp | tuple[pd.Timestamp, pd.Timestamp],
@@ -5921,7 +5921,7 @@ class Ercot(ISOBase):
             ]
         ]
 
-    @support_date_range("DAY_START")
+    @support_date_range("DAY_START", allow_max_workers=True)
     def get_highest_price_as_offer_selected_dam(
         self,
         date: str | pd.Timestamp | tuple[pd.Timestamp, pd.Timestamp],
@@ -5985,7 +5985,7 @@ class Ercot(ISOBase):
             .reset_index(drop=True)
         )
 
-    @support_date_range("DAY_START")
+    @support_date_range("DAY_START", allow_max_workers=True)
     def get_highest_price_as_offer_selected_sced(
         self,
         date: str | pd.Timestamp | tuple[pd.Timestamp, pd.Timestamp],
@@ -6054,7 +6054,7 @@ class Ercot(ISOBase):
             .reset_index(drop=True)
         )
 
-    @support_date_range("DAY_START")
+    @support_date_range("DAY_START", allow_max_workers=True)
     def get_3_day_highest_price_bids_selected_sced(
         self,
         date: str | pd.Timestamp | tuple[pd.Timestamp, pd.Timestamp],
@@ -6124,7 +6124,7 @@ class Ercot(ISOBase):
             .reset_index(drop=True)
         )
 
-    @support_date_range("DAY_START")
+    @support_date_range("DAY_START", allow_max_workers=True)
     def get_3_day_highest_price_offered_sced(
         self,
         date: str | pd.Timestamp | tuple[pd.Timestamp, pd.Timestamp],
@@ -7113,7 +7113,7 @@ class Ercot(ISOBase):
     def _handle_system_wide_actual_load(self, doc, verbose=False):
         return self.read_doc(doc, verbose=verbose)
 
-    @support_date_range("HOUR_START")
+    @support_date_range("HOUR_START", allow_max_workers=True)
     def get_short_term_system_adequacy(
         self,
         date: str | pd.Timestamp | tuple[pd.Timestamp, pd.Timestamp],
@@ -8034,7 +8034,7 @@ class Ercot(ISOBase):
             ]
         ]
 
-    @support_date_range(frequency="DAY_START")
+    @support_date_range(frequency="DAY_START", allow_max_workers=True)
     def get_dam_total_energy_purchased(
         self,
         date: str | pd.Timestamp | tuple[pd.Timestamp, pd.Timestamp],
@@ -8084,7 +8084,7 @@ class Ercot(ISOBase):
             .reset_index(drop=True)
         )
 
-    @support_date_range(frequency="DAY_START")
+    @support_date_range(frequency="DAY_START", allow_max_workers=True)
     def get_dam_total_energy_sold(
         self,
         date: str | pd.Timestamp | tuple[pd.Timestamp, pd.Timestamp],
@@ -8735,7 +8735,7 @@ class Ercot(ISOBase):
         )
 
     # Published per DAM run for the next day
-    @support_date_range(frequency="DAY_START")
+    @support_date_range(frequency="DAY_START", allow_max_workers=True)
     def get_dam_total_as_sold(
         self,
         date: str | pd.Timestamp,

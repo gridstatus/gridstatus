@@ -25,6 +25,30 @@ miso_vcr = setup_vcr(
 class TestMISO(BaseTestISO):
     iso = MISO()
 
+    @pytest.mark.integration
+    @pytest.mark.parametrize(
+        "method",
+        [
+            "get_binding_constraints_day_ahead_hourly",
+            "get_binding_constraints_real_time_5_min",
+            "get_binding_constraints_supplemental",
+            "get_generation_outages_estimated",
+            "get_generation_outages_forecast",
+            "get_load_forecast",
+            "get_look_ahead_hourly",
+            "get_multiday_operating_margin",
+            "get_multiday_operating_margin_regional",
+            "get_reserve_product_binding_constraints_day_ahead_hourly",
+            "get_reserve_product_binding_constraints_real_time_5_min",
+            "get_solar_forecast",
+            "get_subregional_power_balance_constraints_day_ahead_hourly",
+            "get_wind_forecast",
+            "get_zonal_load_hourly",
+        ],
+    )
+    def test_max_workers_returns_the_rows_of_one_chunk_at_a_time(self, method):
+        self._check_max_workers_returns_the_same_rows(method)
+
     test_dates = [
         ("2024-02-15", "2024-02-17"),
     ]

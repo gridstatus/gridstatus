@@ -109,6 +109,34 @@ class RecordingSession(requests.Session):
 class TestErcot(BaseTestISO):
     iso = Ercot()
 
+    @pytest.mark.integration
+    @pytest.mark.parametrize(
+        "method",
+        [
+            "get_3_day_highest_price_bids_selected_sced",
+            "get_3_day_highest_price_offered_sced",
+            "get_aggregate_gen_summary_2_day",
+            "get_aggregate_load_summary_2_day",
+            "get_aggregate_output_schedule_2_day",
+            "get_as_plan",
+            "get_as_prices",
+            "get_as_reports_dam",
+            "get_as_reports_sced",
+            "get_dam_system_lambda",
+            "get_dam_total_as_sold",
+            "get_dam_total_energy_purchased",
+            "get_dam_total_energy_sold",
+            "get_highest_price_as_offer_selected_dam",
+            "get_highest_price_as_offer_selected_sced",
+            "get_load",
+            "get_load_by_forecast_zone",
+            "get_load_by_weather_zone",
+            "get_short_term_system_adequacy",
+        ],
+    )
+    def test_max_workers_returns_the_rows_of_one_chunk_at_a_time(self, method):
+        self._check_max_workers_returns_the_same_rows(method)
+
     @pytest.mark.parametrize(
         "method",
         [

@@ -336,7 +336,7 @@ class NYISO(ISOBase):
             (daylight - last_modified).abs() <= (standard - last_modified).abs()
         ).to_numpy()
 
-    @support_date_range(frequency="MONTH_START")
+    @support_date_range(frequency="MONTH_START", allow_max_workers=True)
     def get_status(
         self,
         date: str | pd.Timestamp | tuple[pd.Timestamp, pd.Timestamp],
@@ -418,7 +418,7 @@ class NYISO(ISOBase):
 
         return mix_df
 
-    @support_date_range(frequency="MONTH_START")
+    @support_date_range(frequency="MONTH_START", allow_max_workers=True)
     def get_load(
         self,
         date: str | pd.Timestamp | tuple[pd.Timestamp, pd.Timestamp],
@@ -461,7 +461,7 @@ class NYISO(ISOBase):
 
         return df
 
-    @support_date_range(frequency="MONTH_START")
+    @support_date_range(frequency="MONTH_START", allow_max_workers=True)
     def get_btm_solar(
         self,
         date: str | pd.Timestamp | tuple[pd.Timestamp, pd.Timestamp],
@@ -508,7 +508,7 @@ class NYISO(ISOBase):
 
         return df
 
-    @support_date_range(frequency="MONTH_START")
+    @support_date_range(frequency="MONTH_START", allow_max_workers=True)
     def get_btm_solar_forecast(
         self,
         date: str | pd.Timestamp | tuple[pd.Timestamp, pd.Timestamp],
@@ -546,7 +546,7 @@ class NYISO(ISOBase):
 
         return df
 
-    @support_date_range(frequency="DAY_START")
+    @support_date_range(frequency="DAY_START", allow_max_workers=True)
     def get_btm_installed_capacity(
         self,
         date: str | pd.Timestamp | tuple[pd.Timestamp, pd.Timestamp],
@@ -583,7 +583,7 @@ class NYISO(ISOBase):
             },
         )
 
-    @support_date_range(frequency="MONTH_START")
+    @support_date_range(frequency="MONTH_START", allow_max_workers=True)
     def get_load_forecast(
         self,
         date: str | pd.Timestamp | tuple[pd.Timestamp, pd.Timestamp],
@@ -611,7 +611,7 @@ class NYISO(ISOBase):
 
         return data
 
-    @support_date_range(frequency="MONTH_START")
+    @support_date_range(frequency="MONTH_START", allow_max_workers=True)
     def get_zonal_load_forecast(
         self,
         date: str | pd.Timestamp | tuple[pd.Timestamp, pd.Timestamp],
@@ -753,7 +753,7 @@ class NYISO(ISOBase):
             ]
         ]
 
-    @support_date_range(frequency="DAY_START")
+    @support_date_range(frequency="DAY_START", allow_max_workers=True)
     def get_transmission_outages_real_time_scheduled(
         self: "NYISO",
         date: str | pd.Timestamp | tuple[pd.Timestamp, pd.Timestamp],
@@ -767,7 +767,7 @@ class NYISO(ISOBase):
         """
         return self._get_real_time_outage_report(date, scheduled=True, verbose=verbose)
 
-    @support_date_range(frequency="DAY_START")
+    @support_date_range(frequency="DAY_START", allow_max_workers=True)
     def get_transmission_outages_real_time_actual(
         self: "NYISO",
         date: str | pd.Timestamp | tuple[pd.Timestamp, pd.Timestamp],
@@ -815,7 +815,7 @@ class NYISO(ISOBase):
         df["Publish Time"] = localized.reindex(df.index).ffill()
         return self._format_outage_roster(df, scheduled)
 
-    @support_date_range(frequency="DAY_START")
+    @support_date_range(frequency="DAY_START", allow_max_workers=True)
     def get_transmission_outages_day_ahead_scheduled(
         self: "NYISO",
         date: str | pd.Timestamp | tuple[pd.Timestamp, pd.Timestamp],
@@ -962,7 +962,7 @@ class NYISO(ISOBase):
             columns.insert(1, "Market Date")
         return df[columns].drop_duplicates().reset_index(drop=True)
 
-    @support_date_range(frequency="MONTH_START")
+    @support_date_range(frequency="MONTH_START", allow_max_workers=True)
     def get_zonal_load_hourly(
         self,
         date: str | pd.Timestamp | tuple[pd.Timestamp, pd.Timestamp],
@@ -1003,7 +1003,7 @@ class NYISO(ISOBase):
             .reset_index(drop=True)
         )
 
-    @support_date_range(frequency="MONTH_START")
+    @support_date_range(frequency="MONTH_START", allow_max_workers=True)
     def get_interface_limits_and_flows_5_min(
         self,
         date: str | pd.Timestamp | tuple[pd.Timestamp, pd.Timestamp],
@@ -1045,7 +1045,7 @@ class NYISO(ISOBase):
 
         return data
 
-    @support_date_range(frequency="MONTH_START")
+    @support_date_range(frequency="MONTH_START", allow_max_workers=True)
     def get_lake_erie_circulation_real_time(
         self,
         date: str | pd.Timestamp | tuple[pd.Timestamp, pd.Timestamp],
@@ -1067,7 +1067,7 @@ class NYISO(ISOBase):
 
         return data
 
-    @support_date_range(frequency="MONTH_START")
+    @support_date_range(frequency="MONTH_START", allow_max_workers=True)
     def get_lake_erie_circulation_day_ahead(
         self,
         date: str | pd.Timestamp | tuple[pd.Timestamp, pd.Timestamp],
@@ -2140,7 +2140,7 @@ class NYISO(ISOBase):
         df.set_index("", inplace=True)
         return df.dropna(how="any", axis="columns")
 
-    @support_date_range(frequency="DAY_START")
+    @support_date_range(frequency="DAY_START", allow_max_workers=True)
     def get_as_prices_day_ahead_hourly(
         self,
         date: str | pd.Timestamp | tuple[pd.Timestamp, pd.Timestamp],
@@ -2161,7 +2161,7 @@ class NYISO(ISOBase):
         df = self._handle_as_prices(df, rt_or_dam="dam")
         return df
 
-    @support_date_range(frequency="DAY_START")
+    @support_date_range(frequency="DAY_START", allow_max_workers=True)
     def get_as_prices_real_time_5_min(
         self,
         date: str | pd.Timestamp | tuple[pd.Timestamp, pd.Timestamp] | None = None,
@@ -2216,7 +2216,7 @@ class NYISO(ISOBase):
             ]
         ]
 
-    @support_date_range(frequency="DAY_START")
+    @support_date_range(frequency="DAY_START", allow_max_workers=True)
     def get_limiting_constraints_real_time(
         self,
         date: str | pd.Timestamp | tuple[pd.Timestamp, pd.Timestamp],
@@ -2255,7 +2255,7 @@ class NYISO(ISOBase):
 
         return data
 
-    @support_date_range(frequency="DAY_START")
+    @support_date_range(frequency="DAY_START", allow_max_workers=True)
     def get_limiting_constraints_day_ahead(
         self,
         date: str | pd.Timestamp | tuple[pd.Timestamp, pd.Timestamp],

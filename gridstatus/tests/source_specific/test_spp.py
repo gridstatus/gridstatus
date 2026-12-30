@@ -67,6 +67,40 @@ def listed_file_path(url: str) -> str:
 class TestSPP(BaseTestISO):
     iso = SPP()
 
+    @pytest.mark.integration
+    @pytest.mark.parametrize(
+        "method",
+        [
+            "get_binding_constraints_day_ahead_hourly",
+            "get_capacity_of_generation_on_outage",
+            "get_day_ahead_operating_reserve_prices",
+            "get_hourly_load",
+            "get_lmp_day_ahead_hourly",
+            "get_lmp_day_ahead_hourly_by_bus",
+            "get_load_by_baa_hourly",
+            "get_load_forecast_mid_term",
+            "get_market_clearing_day_ahead",
+            "get_market_clearing_real_time",
+            "get_solar_and_wind_forecast_by_reserve_zone",
+            "get_solar_and_wind_forecast_mid_term",
+            "get_ver_curtailments",
+            "get_ver_curtailments_by_baa",
+        ],
+    )
+    def test_max_workers_returns_the_rows_of_one_chunk_at_a_time(self, method):
+        self._check_max_workers_returns_the_same_rows(method)
+
+    @pytest.mark.integration
+    @pytest.mark.parametrize(
+        "method",
+        [
+            "get_interchange_real_time",
+            "get_west_interchange_real_time",
+        ],
+    )
+    def test_max_workers_returns_the_rows_of_one_month_at_a_time(self, method):
+        self._check_max_workers_returns_the_same_rows(method, crosses_a_month=True)
+
     @pytest.mark.parametrize(
         "method",
         [

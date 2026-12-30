@@ -28,6 +28,29 @@ class TestHelperMixin:
         yesterday = self.local_start_of_today() - pd.DateOffset(days=1)
         return time_machine.travel(yesterday.replace(hour=hours, minute=minutes))
 
+    def _check_max_workers_returns_the_same_rows(self, method, crosses_a_month=False):
+        """Request the same finished days one chunk at a time and with max_workers."""
+        today = pd.Timestamp.now().normalize()
+        if crosses_a_month:
+            # A method that requests a month at a time needs two months for two chunks
+            first_of_month = (today - pd.Timedelta(days=10)).replace(day=1)
+            start = first_of_month - pd.Timedelta(days=2)
+            end = first_of_month + pd.Timedelta(days=2)
+        else:
+            end = today - pd.Timedelta(days=6)
+            start = end - pd.Timedelta(days=2)
+        arguments = {
+            "date": start.strftime("%Y-%m-%d"),
+            "end": end.strftime("%Y-%m-%d"),
+            "error": "raise",
+        }
+
+        one_at_a_time = getattr(self.iso, method)(**arguments)
+        df = getattr(self.iso, method)(**arguments, max_workers=4)
+
+        assert not df.empty
+        pd.testing.assert_frame_equal(df, one_at_a_time)
+
     def _check_ordered_by_time(self, df, col):
         assert isinstance(df, pd.DataFrame)
         assert df.shape[0] > 0

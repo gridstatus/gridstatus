@@ -616,7 +616,7 @@ class CAISO(ISOBase):
         df = df.dropna(subset=["Load"])
         return df
 
-    @support_date_range(frequency="DAY_START")
+    @support_date_range(frequency="DAY_START", allow_max_workers=True)
     def get_seven_day_resource_adequacy_outlook(
         self,
         date: str | pd.Timestamp,
@@ -2930,7 +2930,7 @@ class CAISO(ISOBase):
 
         return self._parse_ir_rc_requirements_awards(df)
 
-    @support_date_range(frequency="DAY_START")
+    @support_date_range(frequency="DAY_START", allow_max_workers=True)
     def get_curtailed_non_operational_generator_report(
         self,
         date: str | pd.Timestamp,
@@ -3781,7 +3781,7 @@ class CAISO(ISOBase):
             ]
         ]
 
-    @support_date_range(frequency="DAY_START")
+    @support_date_range(frequency="DAY_START", allow_max_workers=True)
     def get_curtailment(
         self,
         date: str | pd.Timestamp,
@@ -3958,7 +3958,7 @@ class CAISO(ISOBase):
 
         return dataframes
 
-    @support_date_range(frequency="DAY_START")
+    @support_date_range(frequency="DAY_START", allow_max_workers=True)
     def get_storage_awards_fmm(
         self,
         date: str | pd.Timestamp,
@@ -3973,7 +3973,7 @@ class CAISO(ISOBase):
         )
         return daily_energy_storage.build_storage_awards_fmm(html, rs)
 
-    @support_date_range(frequency="DAY_START")
+    @support_date_range(frequency="DAY_START", allow_max_workers=True)
     def get_storage_awards_ifm(
         self,
         date: str | pd.Timestamp,
@@ -3988,7 +3988,7 @@ class CAISO(ISOBase):
         )
         return daily_energy_storage.build_storage_awards_ifm(html, rs)
 
-    @support_date_range(frequency="DAY_START")
+    @support_date_range(frequency="DAY_START", allow_max_workers=True)
     def get_storage_awards_rtd(
         self,
         date: str | pd.Timestamp,
@@ -4003,7 +4003,7 @@ class CAISO(ISOBase):
         )
         return daily_energy_storage.build_storage_awards_rtd(html, rs)
 
-    @support_date_range(frequency="DAY_START")
+    @support_date_range(frequency="DAY_START", allow_max_workers=True)
     def get_storage_energy_awards_ruc(
         self,
         date: str | pd.Timestamp,
@@ -4018,7 +4018,7 @@ class CAISO(ISOBase):
         )
         return daily_energy_storage.build_storage_energy_awards_ruc(html, rs)
 
-    @support_date_range(frequency="DAY_START")
+    @support_date_range(frequency="DAY_START", allow_max_workers=True)
     def get_storage_energy_bids_fmm(
         self,
         date: str | pd.Timestamp,
@@ -4033,7 +4033,7 @@ class CAISO(ISOBase):
         )
         return daily_energy_storage.build_storage_energy_bids_fmm(html, rs)
 
-    @support_date_range(frequency="DAY_START")
+    @support_date_range(frequency="DAY_START", allow_max_workers=True)
     def get_storage_energy_bids_ifm(
         self,
         date: str | pd.Timestamp,
@@ -4048,7 +4048,7 @@ class CAISO(ISOBase):
         )
         return daily_energy_storage.build_storage_energy_bids_ifm(html, rs)
 
-    @support_date_range(frequency="DAY_START")
+    @support_date_range(frequency="DAY_START", allow_max_workers=True)
     def get_storage_soc_fmm(
         self,
         date: str | pd.Timestamp,
@@ -4063,7 +4063,7 @@ class CAISO(ISOBase):
         )
         return daily_energy_storage.build_storage_soc_fmm(html, rs)
 
-    @support_date_range(frequency="DAY_START")
+    @support_date_range(frequency="DAY_START", allow_max_workers=True)
     def get_storage_soc_hourly(
         self,
         date: str | pd.Timestamp,
@@ -4078,7 +4078,7 @@ class CAISO(ISOBase):
         )
         return daily_energy_storage.build_storage_soc_hourly(html, rs)
 
-    @support_date_range(frequency="DAY_START")
+    @support_date_range(frequency="DAY_START", allow_max_workers=True)
     def get_storage_soc_rtd(
         self,
         date: str | pd.Timestamp,
