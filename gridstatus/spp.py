@@ -1978,8 +1978,32 @@ class SPP(ISOBase):
         logger.info(f"Downloading {url}")
         df = pd.read_csv(url)
 
-        # Strip whitespace from column names for daily files
         df.columns = df.columns.str.strip()
+
+        # Daily files split each interval's prices between the balancing area
+        # (mileage) and its numbered zones (services). The other cells are zeros.
+        # Before SWPW joined, the BAA column was absent or entirely blank.
+        if "BAA" not in df or df["BAA"].isna().all():
+            df["BAA"] = BAAEnum.SPP.value
+        area = df["Reserve Zone"].eq(df["BAA"])
+        by_area = [df["GMTIntervalEnd"], df["BAA"]]
+        mileage = ["RegUpMile", "RegDNMile"]
+        services = [
+            "RegUPService",
+            "RegDNService",
+            "RampUP",
+            "RampDN",
+            "Spin",
+            "Supp",
+            "UncUP",
+        ]
+        for columns, source in [(mileage, area), (services, ~area)]:
+            prices = df[columns].where(source).groupby(by_area)
+            # Leave a missing or ambiguous area price unknown if zones disagree.
+            low = prices.transform("min")
+            shared = low.where(low.eq(prices.transform("max")))
+            df[columns] = df[columns].where(source, shared)
+
         return self._process_as_prices_real_time(df)
 
     def _process_as_prices_real_time(self, df: pd.DataFrame) -> pd.DataFrame:
