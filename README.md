@@ -1,12 +1,11 @@
 <p align="center">
-<img width=75% src="./gridstatus-header.png" alt="gridstatus logo" />
+<img width=75% src="https://raw.githubusercontent.com/gridstatus/gridstatus/main/gridstatus-header.png" alt="gridstatus logo" />
 </p>
 
 <p align="center">
-    <!-- disable until tests more reliable -->
-    <!-- <a href="https://github.com/gridstatus/gridstatus/actions/workflows/tests-pr.yaml?query=branch%3Amain" target="_blank">
+    <a href="https://github.com/gridstatus/gridstatus/actions/workflows/tests-pr.yaml?query=branch%3Amain" target="_blank">
         <img src="https://github.com/gridstatus/gridstatus/actions/workflows/tests-pr.yaml/badge.svg?branch=main" alt="Tests" />
-    </a> -->
+    </a>
     <a href="https://codecov.io/gh/gridstatus/gridstatus" target="_blank">
         <img src="https://codecov.io/gh/gridstatus/gridstatus/branch/main/graph/badge.svg" alt="Code Coverage"/>
     </a>
@@ -57,30 +56,36 @@ uv pip install gridstatus
 pip install gridstatus
 ```
 
-Some sources require credentials, such as an EIA API key or ERCOT API username and password. See [.env.template](.env.template) for the full list and supported environment variables.
+Some sources require credentials, such as an EIA API key or ERCOT API username and password. See [.env.template](https://github.com/gridstatus/gridstatus/blob/main/.env.template) for the full list and supported environment variables.
 
 ## Getting started
 
 ```python
-from gridstatus import CAISO, Ercot, SPP, list_isos
+from gridstatus import CAISO, NYISO, Ercot, list_isos
 
 # See the ISO classes exposed by the discovery helper
 list_isos()
 
-# Pick an ISO and pull a dataset for a fixed date
-iso = Ercot()
-fuel_mix = iso.get_fuel_mix("2024-06-01")
+# Pick an ISO and pull a dataset for the current day
+caiso = CAISO()
+fuel_mix = caiso.get_fuel_mix("today")
+
+# Pass a start and an end to get a range of days
+load = caiso.get_load(start="2024-06-01", end="2024-06-03")
 
 # Source-specific methods expose other datasets and market intervals
-ercot_lmp = Ercot().get_lmp_by_settlement_point("2024-06-01")
-spp_lmp = SPP().get_lmp_real_time_5_min_by_location("2024-06-01")
-real_time_15_min_lmp = CAISO().get_lmp_real_time_15_min("2024-06-01")
-day_ahead_hourly_lmp = CAISO().get_lmp_day_ahead_hourly("2024-06-01")
+day_ahead_hourly_lmp = caiso.get_lmp_day_ahead_hourly("today")
+real_time_5_min_lmp = NYISO().get_lmp_real_time_5_min("today")
+settlement_point_prices = Ercot().get_spp(
+    "today",
+    market="DAY_AHEAD_HOURLY",
+    location_type="Trading Hub",
+)
 
 print(fuel_mix.head())
 ```
 
-Most dataset methods return pandas DataFrames, with timezone-aware columns for time-indexed data; columns vary by method and source. Date arguments accept `"today"`, `"historical"`, an ISO-8601 string (`"2024-06-01"`), a `pd.Timestamp`, or a `(start, end)` range — **interpreted in the ISO's own local timezone**. Use fixed dates for reproducible results.
+Most dataset methods return pandas DataFrames, with timezone-aware columns for time-indexed data; columns vary by method and source. Date arguments accept `"today"`, an ISO-8601 string (`"2024-06-01"`), a `pd.Timestamp`, or a `(start, end)` range — **interpreted in the ISO's own local timezone**. A few methods that return the current state also accept `"latest"`. How far back a method goes depends on how long its source keeps the data.
 
 ## What's available
 
@@ -109,6 +114,6 @@ Setup steps for each client are in the [MCP server docs](https://docs.gridstatus
 
 ## Resources & help
 
-- **Open source:** [API reference and examples](https://opensource.gridstatus.io/) · [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md)
+- **Open source:** [API reference and examples](https://opensource.gridstatus.io/) · [Changelog](https://github.com/gridstatus/gridstatus/blob/main/CHANGELOG.md) · [Contributing](https://github.com/gridstatus/gridstatus/blob/main/CONTRIBUTING.md)
 - **Hosted API:** [data catalog](https://www.gridstatus.io/datasets) · [OpenAPI spec](https://api.gridstatus.io/openapi.json) · [docs assistant](https://docs.gridstatus.io/)
 - **Support:** Open a [GitHub issue](https://github.com/gridstatus/gridstatus/issues) for questions or bugs. Grid Status support is primarily focused on hosted API users, but we'll do our best to help with open source issues.

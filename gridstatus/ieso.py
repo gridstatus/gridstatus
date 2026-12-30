@@ -177,40 +177,15 @@ class IESO(ISOBase):
         end: datetime.date | datetime.datetime | None = None,
         verbose: bool = False,
     ):
-        """
-        Get 5-minute load for the Market and Ontario for a given date or from
-        date to end date.
-
-        Args:
-            date (datetime.date | datetime.datetime | str): The date to get the load for
-                Can be a `datetime.date` or `datetime.datetime` object, or a string
-                with the values "today" or "latest". If `end` is None, returns
-                only data for this date.
-            end (datetime.date | datetime.datetime, optional): End date. Defaults None
-                If provided, returns data from `date` to `end` date. The `end` can be a
-                `datetime.date` or `datetime.datetime` object.
-            verbose (bool, optional): Print verbose output. Defaults to False.
-            frequency (str, optional): Frequency of data. Defaults to "5min".
-
-        Returns:
-            pd.DataFrame: zonal load as a wide table with columns for each zone
-        """
+        """Retired with the IESO Market Renewal and raises ``NotSupported``. Use
+        :meth:`get_real_time_totals` for load."""
         raise NotSupported(
             f"With the IESO Market Renewal on {RETIRED_DATE}, this method is no longer supported. To get load data, use the `get_real_time_totals` method instead.",
         )
 
     def get_load_forecast(self, date: str, verbose: bool = False):
-        """
-        Get forecasted load for Ontario. Supports only "latest" and "today" because
-        there is only one load forecast.
-
-        Args:
-            date (str): Either "today" or "latest"
-            verbose (bool, optional): Print verbose output. Defaults to False.
-
-        Returns:
-            pd.DataFrame: Ontario load forecast
-        """
+        """Retired with the IESO Market Renewal and raises ``NotSupported``. Use
+        :meth:`get_resource_adequacy_report` for the load forecast."""
         raise NotSupported(
             f"With the IESO Market Renewal on {RETIRED_DATE}, this method is no longer supported. To get load forecast data, use the `get_resource_adequacy_report` method instead.",
         )
@@ -222,26 +197,8 @@ class IESO(ISOBase):
         end: datetime.date | datetime.datetime | None = None,
         verbose: bool = False,
     ):
-        """
-        Get forecasted load by forecast zone (Ontario, East, West) for a given date
-        or from date to end date. This method supports future dates.
-
-        Supports data 90 days into the past and up to 34 days into the future.
-
-        Args:
-            date (datetime.date | datetime.datetime | str): The date to get the load for
-                Can be a `datetime.date` or `datetime.datetime` object, or a string
-                with the values "today" or "latest". If `end` is None, returns
-                only data for this date.
-            end (datetime.date | datetime.datetime, optional): End date. Defaults None
-                If provided, returns data from `date` to `end` date. The `end` can be a
-                `datetime.date` or `datetime.datetime` object.
-            verbose (bool, optional): Print verbose output. Defaults to False.
-
-
-        Returns:
-            pd.DataFrame: forecasted load as a wide table with columns for each zone
-        """
+        """Retired with the IESO Market Renewal and raises ``NotSupported``. Use
+        :meth:`get_resource_adequacy_report` for the zonal load forecast."""
         raise NotSupported(
             f"With the IESO Market Renewal on {RETIRED_DATE}, this method is no longer supported. To get zonal load forecast data, use the `get_resource_adequacy_report` method instead.",
         )

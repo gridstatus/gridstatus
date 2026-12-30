@@ -9,9 +9,9 @@ from gridstatus.gs_logging import setup_gs_logger
 class CurveOutputFormat(StrEnum):
     """Output format for extracted offer curves.
 
-    LIST: Returns Python list-of-lists per cell (default).
-    PG_ARRAY_AS_STRING: Returns PostgreSQL array strings like '{{mw,price},{mw,price}}'
-        directly, using ~3x less peak memory.
+    - ``LIST``: Returns Python list-of-lists per cell (default).
+    - ``PG_ARRAY_AS_STRING``: Returns PostgreSQL array strings like
+      '{{mw,price},{mw,price}}' directly, using ~3x less peak memory.
     """
 
     LIST = "list"
@@ -621,13 +621,14 @@ def extract_curve(
     """Extract offer curve from dataframe columns.
 
     Supports two modes:
+
     1. Auto-detect columns by curve_name prefix (default):
        Looks for columns like "{curve_name}-MW1", "{curve_name}-Price1"
 
     2. Explicit column lists:
-       Pass mw_cols and price_cols directly for custom column patterns
-       e.g., mw_cols=["QUANTITY_MW1", "QUANTITY_MW2"],
-             price_cols=["PRICE1_URS", "PRICE2_URS"]
+       Pass mw_cols and price_cols directly for custom column patterns, such as
+       ``mw_cols=["QUANTITY_MW1", "QUANTITY_MW2"]`` and
+       ``price_cols=["PRICE1_URS", "PRICE2_URS"]``
 
     Args:
         df: DataFrame with curve data columns.
@@ -1577,7 +1578,7 @@ def process_sced_resource_as_offers(
     Each row has price/quantity pairs for each AS type across 6 blocks.
 
     Source columns: PRICEn_URS, PRICEn_DRS, PRICEn_RRSPF, PRICEn_RRSUF,
-                   PRICEn_RRSFF, PRICEn_NS, PRICEn_ECRS, QUANTITY_MWn (n=1-6)
+    PRICEn_RRSFF, PRICEn_NS, PRICEn_ECRS, QUANTITY_MWn (n=1-6)
 
     Creates offer curves for each AS type. Format depends on output_format:
     list-of-lists like [[mw, price], ...] or PG array strings.
