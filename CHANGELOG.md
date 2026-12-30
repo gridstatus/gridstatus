@@ -1,6 +1,6 @@
 # Changelog
 
-## v0.38.0 - December 28, 2026
+## v0.38.0 - December 30, 2026
 
 ### Documentation & Packaging
 
