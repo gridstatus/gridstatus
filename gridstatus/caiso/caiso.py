@@ -2,7 +2,6 @@ import copy
 import io
 import logging
 import re
-import threading
 import time
 import warnings
 from typing import Literal
@@ -40,11 +39,6 @@ from gridstatus.lmp_config import lmp_config
 # pdfminer warns "CropBox missing from /Page" for every page of every curtailment
 # report, which is thousands of lines for a long date range
 logging.getLogger("pdfminer.pdfpage").setLevel(logging.ERROR)
-
-# OASIS answers 429 to requests that overlap or follow each other within seconds, and
-# a request that stays rate limited returns no data. The chunks of a date range that
-# runs with max_workers take turns, each with the sleep that spaces its requests.
-_oasis_turn = threading.RLock()
 
 # The PRC_CORR_GRP summary lists every market/correction-method combination for a
 # trade date; combinations with no corrections carry this sentinel in the reason
@@ -387,16 +381,15 @@ class CAISO(ISOBase):
         # filter out null values
         config_flat = {k: v for k, v in config_flat.items() if v is not None}
 
-        with _oasis_turn:
-            df = self._get_oasis(
-                config=config_flat,
-                start=date,
-                end=end,
-                raw_data=raw_data,
-                verbose=verbose,
-                sleep=sleep,
-                raise_on_oasis_error=raise_on_oasis_error,
-            )
+        df = self._get_oasis(
+            config=config_flat,
+            start=date,
+            end=end,
+            raw_data=raw_data,
+            verbose=verbose,
+            sleep=sleep,
+            raise_on_oasis_error=raise_on_oasis_error,
+        )
 
         if df is None:
             if end:
@@ -538,7 +531,7 @@ class CAISO(ISOBase):
 
         return df
 
-    @support_date_range(frequency="DAY_START")
+    @support_date_range(frequency="DAY_START", allow_max_workers=True)
     def get_fuel_mix(
         self,
         date: str | pd.Timestamp,
@@ -556,6 +549,9 @@ class CAISO(ISOBase):
             end: "today" or an object that can be parsed as a datetime for the
                 day to return data. Only used if requesting a range of dates.
             verbose: Print verbose output. Defaults to False.
+
+        A date range also accepts ``max_workers``, how many days to download at
+        the same time.
 
         Returns:
             A DataFrame with columns for Time and each fuel type.
@@ -590,14 +586,18 @@ class CAISO(ISOBase):
 
         return df
 
-    @support_date_range(frequency="DAY_START")
+    @support_date_range(frequency="DAY_START", allow_max_workers=True)
     def get_load(
         self,
         date: str | pd.Timestamp,
         end: str | pd.Timestamp | None = None,
         verbose: bool = False,
     ) -> pd.DataFrame:
-        """Return load at a previous date in 5 minute intervals"""
+        """Return load at a previous date in 5 minute intervals
+
+        A date range also accepts ``max_workers``, how many days to download at
+        the same time.
+        """
 
         if date == "latest":
             raise NotSupported(LATEST_NOT_SUPPORTED)
@@ -1482,9 +1482,8 @@ class CAISO(ISOBase):
 
         # NOTE: OASIS rate-limits ~1 request per 5s; pace daily chunks to stay under it.
         # Matches the _get_oasis retry-on-429 pattern
-        with _oasis_turn:
-            time.sleep(5)
-            r = requests.get(url, verify=True)
+        time.sleep(5)
+        r = requests.get(url, verify=True)
         r.raise_for_status()
 
         rows: list[dict] = []
@@ -1948,23 +1947,22 @@ class CAISO(ISOBase):
             print(f"Fetching URL: {url}")
         logger.info(f"Fetching URL: {url}")
 
-        with _oasis_turn:
-            for attempt in range(1, PRICE_CORRECTION_ATTEMPTS + 1):
-                response = requests.get(url, verify=True)
-                if response.status_code != 200:
-                    failure = f"HTTP {response.status_code}"
-                else:
-                    archive = ZipFile(io.BytesIO(response.content))
-                    contents = archive.read(archive.namelist()[0])
-                    # A data response is a CSV; "no data" is an XML error document.
-                    if b"ERR_CODE" not in contents[:600]:
-                        return _read_price_corrections_csv(contents)
-                    failure = _oasis_error_message(contents)
-                logger.info(
-                    f"PRC_CORR_GRP for {start} failed on attempt {attempt} of "
-                    f"{PRICE_CORRECTION_ATTEMPTS}: {failure}",
-                )
-                time.sleep(sleep)
+        for attempt in range(1, PRICE_CORRECTION_ATTEMPTS + 1):
+            response = requests.get(url, verify=True)
+            if response.status_code != 200:
+                failure = f"HTTP {response.status_code}"
+            else:
+                archive = ZipFile(io.BytesIO(response.content))
+                contents = archive.read(archive.namelist()[0])
+                # A data response is a CSV; "no data" is an XML error document.
+                if b"ERR_CODE" not in contents[:600]:
+                    return _read_price_corrections_csv(contents)
+                failure = _oasis_error_message(contents)
+            logger.info(
+                f"PRC_CORR_GRP for {start} failed on attempt {attempt} of "
+                f"{PRICE_CORRECTION_ATTEMPTS}: {failure}",
+            )
+            time.sleep(sleep)
 
         return pd.DataFrame()
 
@@ -2043,7 +2041,7 @@ class CAISO(ISOBase):
             .reset_index(drop=True)
         )
 
-    @support_date_range(frequency="DAY_START")
+    @support_date_range(frequency="DAY_START", allow_max_workers=True)
     def get_storage(
         self,
         date: str | pd.Timestamp,
@@ -2052,6 +2050,9 @@ class CAISO(ISOBase):
         """Return storage charging or discharging for today in 5 minute intervals
 
         Negative means charging, positive means discharging
+
+        A date range also accepts ``max_workers``, how many days to download at
+        the same time.
 
         Arguments:
             date (datetime.date, str): date to return data
@@ -2325,7 +2326,7 @@ class CAISO(ISOBase):
 
         return queue
 
-    @support_date_range(frequency="DAY_START")
+    @support_date_range(frequency="DAY_START", allow_max_workers=True)
     def get_curtailment_legacy(
         self,
         date: str | pd.Timestamp,
@@ -2336,6 +2337,9 @@ class CAISO(ISOBase):
         Note:
             Data available from June 30, 2016 to May 31, 2025. For current data,
             please use ``get_curtailment``.
+
+        A date range also accepts ``max_workers``, how many days to download at
+        the same time.
 
         Args:
             date: Date to return data.

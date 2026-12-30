@@ -1,3 +1,4 @@
+import inspect
 import threading
 import time
 
@@ -6,8 +7,12 @@ import pytest
 import requests
 import time_machine
 
+import gridstatus
 from gridstatus import decorators
 from gridstatus.decorators import FiveMinOffset, support_date_range
+from gridstatus.ercot_api.ercot_api import ErcotAPI
+from gridstatus.isone_api.isone_api import ISONEAPI
+from gridstatus.miso_api import MISOAPI
 
 # todo test other offsets
 
@@ -103,13 +108,80 @@ class DailySource:
         self.failing_day = failing_day
         self.kept_connections = []
 
-    @support_date_range("DAY_START")
+    @support_date_range("DAY_START", allow_max_workers=True)
     def get_days(self, date, end=None, verbose=False):
         self.all_in_flight.wait(timeout=10)
         self.kept_connections.append(decorators._date_range_thread.session)
         if date == self.failing_day:
             raise ValueError(f"No file for {date}")
         return pd.DataFrame({"Interval Start": [date]})
+
+    @support_date_range("DAY_START")
+    def get_days_one_at_a_time(self, date, end=None, verbose=False):
+        self.kept_connections.append(decorators._date_range_thread.session)
+        return pd.DataFrame({"Interval Start": [date]})
+
+
+# Sources that serve one file per chunk and do not rate limit overlapping requests
+METHODS_THAT_ACCEPT_MAX_WORKERS = {
+    "CAISO.get_curtailment_legacy",
+    "CAISO.get_fuel_mix",
+    "CAISO.get_load",
+    "CAISO.get_storage",
+    "NYISO.get_fuel_mix",
+}
+
+
+def test_only_the_listed_methods_accept_max_workers():
+    classes = [*gridstatus.all_isos, gridstatus.EIA, ErcotAPI, ISONEAPI, MISOAPI]
+    accepting = {
+        f"{cls.__name__}.{name}"
+        for cls in classes
+        for name, method in inspect.getmembers(cls, predicate=inspect.isfunction)
+        if getattr(method, "accepts_max_workers", False)
+    }
+
+    assert accepting == METHODS_THAT_ACCEPT_MAX_WORKERS
+
+
+def test_a_method_that_does_not_allow_max_workers_rejects_it_before_any_request():
+    source = DailySource()
+
+    with pytest.raises(TypeError, match="does not accept max_workers"):
+        source.get_days_one_at_a_time(
+            "2026-03-01",
+            end="2026-03-04",
+            max_workers=2,
+        )
+    # The default error mode would otherwise print the error and return no rows
+    assert source.kept_connections == []
+
+
+@pytest.mark.parametrize(
+    "method, arguments",
+    [
+        # Behind the date range decorator
+        ("get_oasis_dataset", {"dataset": "fuel_prices"}),
+        ("get_gas_prices", {}),
+        # Wraps a date range method, or does its own range
+        ("get_lmp_day_ahead_hourly", {}),
+        ("get_price_corrections", {}),
+    ],
+)
+def test_caiso_oasis_methods_reject_max_workers(method, arguments, monkeypatch):
+    def no_request(*args, **kwargs):
+        raise AssertionError("made a request")
+
+    monkeypatch.setattr(requests, "get", no_request)
+    monkeypatch.setattr(requests.Session, "get", no_request)
+
+    with pytest.raises(TypeError, match="max_workers"):
+        getattr(gridstatus.CAISO(), method)(
+            date="2026-03-01",
+            end="2026-03-04",
+            max_workers=2,
+            **arguments,
+        )
 
 
 def test_max_workers_requests_chunks_at_the_same_time_in_date_order():
@@ -179,7 +251,7 @@ class SlowFirstDaySource:
         self.failing_day = failing_day
         self.requested = []
 
-    @support_date_range("DAY_START")
+    @support_date_range("DAY_START", allow_max_workers=True)
     def get_days(self, date, end=None, verbose=False):
         self.requested.append(date)
         if date == self.failing_day:

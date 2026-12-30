@@ -118,19 +118,22 @@ class support_date_range:
         update_dates: Optional callback to customize date range splitting logic.
         return_raw: If True, return list of results instead of concatenating.
         default_error: Error mode when the caller does not specify one.
+        allow_max_workers: If True, the decorated function accepts ``max_workers``.
+            Only for sources that serve one file per chunk and do not rate limit
+            requests that overlap.
 
     The decorated functions also accept these keyword arguments:
 
         - **error** (str): Error handling mode. Default is "ignore" which prints
           errors and continues. Use "raise" to raise errors immediately.
-        - **max_workers** (int): How many chunks of the date range to request at the
-          same time. Default is 1, which requests them one after another. A larger
-          value makes a long range faster when the source allows concurrent requests.
+        - **max_workers** (int): Only with ``allow_max_workers``. How many chunks of
+          the date range to request at the same time. Default is 1, which requests
+          them one after another. Other functions raise ``TypeError`` for it.
         - **start**: Alternative parameter name for 'date' (automatically converted).
 
     Example::
 
-        @support_date_range(frequency="DAY_START")
+        @support_date_range(frequency="DAY_START", allow_max_workers=True)
         def get_data(self, date, end=None, verbose=False):
             # Function is called once per day in the range
             return fetch_data_for_date(date)
@@ -156,7 +159,9 @@ class support_date_range:
         ) = None,
         return_raw: bool = False,
         default_error: str = "ignore",
+        allow_max_workers: bool = False,
     ) -> None:
+        self.allow_max_workers = allow_max_workers
         self.frequency = frequency
         self.update_dates = update_dates
         self.return_raw = return_raw
@@ -179,6 +184,10 @@ class support_date_range:
             if "error" in args_dict:
                 error = args_dict.pop("error")
 
+            if "max_workers" in args_dict and not self.allow_max_workers:
+                raise TypeError(
+                    f"{f.__qualname__}() does not accept max_workers",
+                )
             max_workers = args_dict.pop("max_workers", 1)
 
             # if date is a tuple, then change to start and end
@@ -202,6 +211,7 @@ class support_date_range:
                 del args_dict["start"]
 
             if args_dict["date"] == "latest":
+                kwargs.pop("max_workers", None)
                 return inner_f(*args, **kwargs)
 
             default_timezone = args_dict["self"].default_timezone
@@ -409,6 +419,7 @@ class support_date_range:
 
             return df
 
+        wrapped_f.accepts_max_workers = self.allow_max_workers  # type: ignore[attr-defined]
         return cast(Callable[P, T], wrapped_f)
 
 

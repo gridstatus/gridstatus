@@ -124,6 +124,19 @@ class TestNYISO(BaseTestISO):
     def test_get_fuel_mix_historical_with_date_range(self):
         self._check_fuel_mix(self._check_two_day_range(self.iso.get_fuel_mix))
 
+    @pytest.mark.integration
+    def test_get_fuel_mix_max_workers_returns_the_rows_of_one_month_at_a_time(self):
+        one_at_a_time = self.iso.get_fuel_mix("2019-02-25", end="2019-05-03")
+        df = self.iso.get_fuel_mix(
+            "2019-02-25",
+            end="2019-05-03",
+            max_workers=4,
+        )
+
+        # Four months, the first and last in part
+        assert df["Time"].dt.strftime("%Y-%m").nunique() == 4
+        pd.testing.assert_frame_equal(df, one_at_a_time)
+
     def test_range_two_days_across_month(self):
         # The latest first day of a month whose file is complete
         first_day_of_month = (self.local_now() - pd.DateOffset(days=2)).replace(

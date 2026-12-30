@@ -1,7 +1,6 @@
 import fcntl
 import io
 import math
-import re
 import tempfile
 import time
 from pathlib import Path
@@ -1083,6 +1082,21 @@ class TestCAISO(BaseTestISO):
         ]
         self._check_time_columns(df)
 
+    @pytest.mark.integration
+    @pytest.mark.parametrize(
+        "method",
+        ["get_curtailment_legacy", "get_fuel_mix", "get_load", "get_storage"],
+    )
+    def test_max_workers_returns_the_rows_of_one_day_at_a_time(self, method):
+        start = pd.Timestamp("2024-03-08")
+        end = pd.Timestamp("2024-03-14")
+
+        one_at_a_time = getattr(self.iso, method)(start, end=end)
+        df = getattr(self.iso, method)(start, end=end, max_workers=4)
+
+        assert df["Interval Start"].dt.date.nunique() == 6
+        pd.testing.assert_frame_equal(df, one_at_a_time)
+
     @pytest.mark.parametrize("date", ["2022-10-15"])
     def test_get_curtailment_legacy(self, date):
         with caiso_vcr.use_cassette(f"test_get_curtailment_legacy_{date}.yaml"):
@@ -1805,48 +1819,6 @@ class TestCAISO(BaseTestISO):
                 end=self.local_start_of_day("2011-04-01"),
                 raise_on_oasis_error=True,
             )
-
-    def test_oasis_requests_of_a_range_with_max_workers_take_turns(
-        self: "TestCAISO",
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        """OASIS answers 429 to requests that overlap, and a chunk that stays rate
-        limited returns no data, so overlapping chunks would go missing."""
-        in_flight = []
-
-        def get(url: str, **kwargs: Any) -> Mock:
-            in_flight.append(url)
-            overlaps = len(in_flight) > 1
-            real_sleep(0.05)
-            in_flight.remove(url)
-            if overlaps:
-                return Mock(status_code=429, headers={}, content=b"")
-            start = re.search(r"startdatetime=(\d{8})T(\d{2}:\d{2})", url)
-            archive = io.BytesIO()
-            with ZipFile(archive, "w") as zip_file:
-                zip_file.writestr(
-                    "PRC_FUEL.csv",
-                    "INTERVALSTARTTIME_GMT,PRC\n"
-                    f"{start.group(1)}T{start.group(2)}:00-00:00,3.5\n",
-                )
-            return Mock(
-                status_code=200,
-                headers={"Content-Disposition": "attachment; filename=PRC_FUEL.zip;"},
-                content=archive.getvalue(),
-            )
-
-        monkeypatch.setattr(requests, "get", get)
-
-        # Eight chunks of 31 days
-        df = self.iso.get_oasis_dataset(
-            dataset="fuel_prices",
-            date="2025-01-01",
-            end="2025-09-06",
-            max_workers=4,
-        )
-
-        assert len(df) == 8
-        assert df["INTERVALSTARTTIME_GMT"].is_monotonic_increasing
 
     def test_pricing_nodes_rate_limit_is_a_fetch_failure(
         self: "TestCAISO",

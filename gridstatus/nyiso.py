@@ -376,13 +376,18 @@ class NYISO(ISOBase):
         status_df = status_df[["Time", "Status", "Notes"]]
         return status_df
 
-    @support_date_range(frequency="MONTH_START")
+    @support_date_range(frequency="MONTH_START", allow_max_workers=True)
     def get_fuel_mix(
         self,
         date: str | pd.Timestamp | tuple[pd.Timestamp, pd.Timestamp],
         end: str | pd.Timestamp | tuple[pd.Timestamp, pd.Timestamp] | None = None,
         verbose: bool = False,
     ) -> pd.DataFrame:
+        """Return fuel mix in 5 minute intervals.
+
+        A date range also accepts ``max_workers``, how many months to download at
+        the same time.
+        """
         # note: this is simlar datastructure to pjm
         mix_df = self._download_nyiso_archive(
             date=date,
