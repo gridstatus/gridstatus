@@ -1417,21 +1417,26 @@ class TestPJM(BaseTestISO):
                 end=range_end,
             )
 
-    def test_get_solar_generation_5_min_drops_extra_second(self):
+    def test_get_solar_generation_5_min_rounds_to_the_minute(self):
         rows = [
             {"datetime_beginning_utc": "2026-12-26T11:00:01", "solar_generation_mw": 1},
             {"datetime_beginning_utc": "2026-12-26T11:05:00", "solar_generation_mw": 2},
+            {
+                "datetime_beginning_utc": "2026-12-26T11:09:58.955",
+                "solar_generation_mw": 3,
+            },
         ]
         with mock.patch.object(
             self.iso,
             "_make_api_call",
-            return_value={"totalRows": 2, "items": rows},
+            return_value={"totalRows": 3, "items": rows},
         ):
             df = self.iso.get_solar_generation_5_min("2026-12-26")
 
         assert df["Interval Start"].tolist() == [
             pd.Timestamp("2026-12-26 06:00", tz=self.iso.default_timezone),
             pd.Timestamp("2026-12-26 06:05", tz=self.iso.default_timezone),
+            pd.Timestamp("2026-12-26 06:10", tz=self.iso.default_timezone),
         ]
         assert (
             df["Interval End"] == df["Interval Start"] + pd.Timedelta(minutes=5)

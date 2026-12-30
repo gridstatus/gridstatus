@@ -260,7 +260,7 @@
 * Data Miner methods raise `NoDataFoundException` when the only row PJM returns starts at `end`, instead of returning an empty DataFrame or raising `KeyError`.
 * `get_load_forecast`, `get_load_forecast_historical`, `get_cleared_virtuals_daily`, `get_as_market_results_real_time_hourly` and `get_marginal_emission_rates_5_min` raise `NotSupported` for `"latest"`.
 * `get_as_market_results_real_time_hourly` rejects a range that ends after September 1, 2022, when PJM moved the results to five-minute intervals, instead of returning them labelled as hours.
-* `get_solar_generation_5_min` returns intervals on the minute. Some started one second late.
+* `get_solar_generation_5_min` returns intervals on the minute. Some started a second or two off the minute, such as 11:00:01 or 04:34:58.955.
 * `get_wind_generation_by_area` returns numeric `SOUTH` and `OTHER` columns when PJM has no values for them.
 * `get_load_forecast` raises `NotSupported` for a range that does not start today, instead of `ValueError: No objects to concatenate`.
 

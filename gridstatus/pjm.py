@@ -1960,12 +1960,13 @@ class PJM(ISOBase):
             },
         )
 
-        # Some timestamps have an extra second, like 2026-12-26 11:00:01.
+        # Some timestamps are a second or two off the minute, like
+        # 2026-12-26 11:00:01 and 2025-03-30 04:34:58.955.
         for column in ["Interval Start", "Interval End"]:
             df[column] = (
                 df[column]
                 .dt.tz_convert("UTC")
-                .dt.floor("min")
+                .dt.round("min")
                 .dt.tz_convert(self.default_timezone)
             )
 
