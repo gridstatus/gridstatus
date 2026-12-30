@@ -100,6 +100,51 @@ class TestIESO(BaseTestISO):
     def test_get_fuel_mix_date_or_start(self):
         pass
 
+
+    def test_get_fuel_mix_historical_single_date_and_exclusive_end(self):
+        xml = b"""<?xml version="1.0" encoding="UTF-8"?>
+<Document xmlns="http://www.ieso.ca/schema">
+  <DocBody>
+    <DailyData>
+      <Day>2024-06-14</Day>
+      <HourlyData><Hour>24</Hour><FuelTotal><Fuel>NUCLEAR</Fuel><Output>100</Output></FuelTotal></HourlyData>
+    </DailyData>
+    <DailyData>
+      <Day>2024-06-15</Day>
+      <HourlyData><Hour>1</Hour><FuelTotal><Fuel>NUCLEAR</Fuel><Output>101</Output></FuelTotal></HourlyData>
+      <HourlyData><Hour>24</Hour><FuelTotal><Fuel>NUCLEAR</Fuel><Output>102</Output></FuelTotal></HourlyData>
+    </DailyData>
+    <DailyData>
+      <Day>2024-06-16</Day>
+      <HourlyData><Hour>1</Hour><FuelTotal><Fuel>NUCLEAR</Fuel><Output>103</Output></FuelTotal></HourlyData>
+      <HourlyData><Hour>24</Hour><FuelTotal><Fuel>NUCLEAR</Fuel><Output>104</Output></FuelTotal></HourlyData>
+    </DailyData>
+    <DailyData>
+      <Day>2024-06-17</Day>
+      <HourlyData><Hour>1</Hour><FuelTotal><Fuel>NUCLEAR</Fuel><Output>105</Output></FuelTotal></HourlyData>
+    </DailyData>
+  </DocBody>
+</Document>"""
+
+        class _FakeResp:
+            content = xml
+
+        orig_request = self.iso._request
+        self.iso._request = lambda url, verbose=False: _FakeResp()
+        try:
+            single = self.iso.get_fuel_mix("2024-06-15")
+            assert len(single) == 2
+            assert single[TIME_COLUMN].dt.strftime("%Y-%m-%d").unique().tolist() == ["2024-06-15"]
+
+            ranged = self.iso.get_fuel_mix("2024-06-15", end="2024-06-17")
+            assert len(ranged) == 4
+            assert ranged[TIME_COLUMN].dt.strftime("%Y-%m-%d").unique().tolist() == [
+                "2024-06-15",
+                "2024-06-16",
+            ]
+        finally:
+            self.iso._request = orig_request
+
     @pytest.mark.integration
     def test_get_fuel_mix_historical(self):
         date = pd.Timestamp("2019-11-19")
