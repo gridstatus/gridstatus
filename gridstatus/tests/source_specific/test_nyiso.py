@@ -1,4 +1,5 @@
 import io
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Literal
 from unittest.mock import Mock, patch
@@ -45,6 +46,41 @@ def serve_nyiso_document(filename: str):
     return patch("gridstatus.nyiso.requests.get", side_effect=get)
 
 
+@contextmanager
+def serve_capacity_reports(reports: dict[str, str], missing_status: int = 404):
+    """Serve fixtures as ICAP Market Reports, by document path, and answer every
+    other document with ``missing_status``."""
+
+    def respond(url: str, with_body: bool) -> requests.Response:
+        response = requests.Response()
+        response.url = url
+        response.request = requests.Request(url=url).prepare()
+        response._content = b""
+        filename = reports.get(url.removeprefix(f"{NYISO_DOCUMENTS_URL}/"))
+        if filename is None:
+            response.status_code = missing_status
+            response.headers["Content-Type"] = "text/html"
+            return response
+        response.status_code = 200
+        response.headers["Content-Type"] = "application/vnd.ms-excel"
+        response.headers["Last-Modified"] = "Mon, 30 Dec 2024 19:14:54 GMT"
+        if with_body:
+            response._content = (NYISO_FIXTURES / filename).read_bytes()
+        return response
+
+    with (
+        patch(
+            "gridstatus.nyiso.requests.head",
+            side_effect=lambda url, **kwargs: respond(url, with_body=False),
+        ),
+        patch(
+            "gridstatus.nyiso.requests.get",
+            side_effect=lambda url, **kwargs: respond(url, with_body=True),
+        ) as get,
+    ):
+        yield get
+
+
 def nyiso_real_time_file(first_stamp: str, last_stamp: str) -> pd.DataFrame:
     """Rows for two zones, stamped the way NYISO's real-time files are."""
     stamps = pd.date_range(first_stamp, last_stamp, freq="5min")
@@ -56,6 +92,20 @@ def nyiso_real_time_file(first_stamp: str, last_stamp: str) -> pd.DataFrame:
     )
 
 
+class _FakeExcelFile:
+    """Minimal stand-in for pd.ExcelFile for offline capacity-parsing tests."""
+
+    def __init__(self, sheets: dict[str, pd.DataFrame]):
+        self._sheets = sheets
+
+    @property
+    def sheet_names(self) -> list[str]:
+        return list(self._sheets)
+
+    def parse(self, sheet_name: str, header=None) -> pd.DataFrame:
+        return self._sheets[sheet_name]
+
+
 class TestNYISO(BaseTestISO):
     iso = NYISO()
 
@@ -63,6 +113,8 @@ class TestNYISO(BaseTestISO):
         "method, arguments",
         [
             ("get_btm_installed_capacity", {}),
+            ("get_capacity_market_results", {}),
+            ("get_capacity_prices", {}),
             ("get_interface_limits_and_flows_5_min", {}),
             ("get_limiting_constraints_real_time", {}),
             ("get_lmp", {"market": Markets.DAY_AHEAD_HOURLY}),
@@ -95,13 +147,260 @@ class TestNYISO(BaseTestISO):
         ],
     )
     def test_get_capacity_prices(self, date, document):
-        with serve_nyiso_document("ICAP-Market-Report.xlsx") as get:
+        with serve_capacity_reports({document: "ICAP-Market-Report.xlsx"}) as get:
             df = self.iso.get_capacity_prices(date=date, verbose=True)
 
         assert get.call_args.args == (f"{NYISO_DOCUMENTS_URL}/{document}",)
         assert not df.empty, "DataFrame came back empty"
         assert ("NYCA", "Spot") in df.columns
         # TODO: missing report: https://github.com/gridstatus/gridstatus/issues/309
+
+    def test_get_capacity_prices_defaults_to_this_month(self):
+        document = "56195933/ICAP-Market-Report-December-2026.xlsx"
+        now = pd.Timestamp("2026-12-20 12:00", tz=self.iso.default_timezone)
+        with (
+            serve_capacity_reports({document: "ICAP-Market-Report.xlsx"}) as get,
+            time_machine.travel(now.to_pydatetime(), tick=False),
+        ):
+            assert not self.iso.get_capacity_prices().empty
+            assert not self.iso.get_capacity_prices("today").empty
+
+        assert [call.args[0] for call in get.call_args_list] == [
+            f"{NYISO_DOCUMENTS_URL}/{document}",
+        ] * 2
+
+    """get_capacity_market_results"""
+
+    # Trimmed copies of the published reports
+    CAPACITY_REPORTS = {
+        "27447313/ICAP-Market-Report-April-2022.xlsx": (
+            "ICAP-Market-Report-April-2022.xlsx"
+        ),
+        "35397361/ICAP-Market-Report-November-2023.xlsx": (
+            "ICAP-Market-Report-November-2023.xlsx"
+        ),
+        "35397361/ICAP%20Market%20Report%20-%20December%202023.xlsx": (
+            "ICAP-Market-Report-December-2023.xlsx"
+        ),
+        "48997190/ICAP-Market-Report-January-2025.xlsx": (
+            "ICAP-Market-Report-January-2025.xlsx"
+        ),
+    }
+
+    CAPACITY_MARKET_RESULTS_COLUMNS = [
+        "Interval Start",
+        "Interval End",
+        "Publish Time",
+        "Auction Type",
+        "Capability Period",
+        "Location",
+        "ICAP Clearing Price",
+        "UCAP Clearing Price",
+        "Locational EFORd",
+        "MW Cleared",
+        "Requirement (MW)",
+    ]
+
+    # The four capacity localities present in modern (2014+) reports.
+    CAPACITY_LOCALITIES = {
+        "NYCA",
+        "G-J Locality",
+        "NYC (Zone J)",
+        "Long Island (Zone K)",
+    }
+
+    def _check_capacity_market_results(self, df, auction_type):
+        assert not df.empty, "DataFrame came back empty"
+        assert df.columns.tolist() == self.CAPACITY_MARKET_RESULTS_COLUMNS
+
+        self._check_time_columns(
+            df,
+            instant_or_interval="interval",
+            skip_column_named_time=True,
+        )
+
+        # delivery month intervals
+        assert (
+            df["Interval End"] == df["Interval Start"] + pd.DateOffset(months=1)
+        ).all()
+
+        assert (df["Auction Type"].str.lower() == auction_type).all()
+        assert set(df["Capability Period"]).issubset({"Summer", "Winter"})
+
+        # all four modern localities are present for every delivery month
+        for _, group in df.groupby("Interval Start"):
+            assert self.CAPACITY_LOCALITIES.issubset(set(group["Location"]))
+
+        for col in [
+            "ICAP Clearing Price",
+            "UCAP Clearing Price",
+            "Locational EFORd",
+            "MW Cleared",
+            "Requirement (MW)",
+        ]:
+            assert df[col].dtype == "float64"
+
+        # both ICAP and UCAP clearing prices are available for every locality
+        assert df["UCAP Clearing Price"].notna().all()
+        assert df["ICAP Clearing Price"].notna().all()
+
+    @pytest.mark.parametrize("auction_type", ["spot", "monthly", "strip"])
+    def test_get_capacity_market_results_auction_types(self, auction_type):
+        with serve_capacity_reports(self.CAPACITY_REPORTS):
+            df = self.iso.get_capacity_market_results(
+                "Jan 1, 2025",
+                auction_type=auction_type,
+                verbose=True,
+            )
+
+        self._check_capacity_market_results(df, auction_type)
+        assert (
+            df["Interval Start"]
+            == pd.Timestamp("2025-01-01", tz=self.iso.default_timezone)
+        ).all()
+        # January is in the Winter Capability Period (Nov-Apr)
+        assert (df["Capability Period"] == "Winter").all()
+
+    def test_get_capacity_market_results_historical_values(self):
+        # Values hand-checked against the published April 2022 ICAP Market Report,
+        # "MCP Table" sheet (April 2022 delivery month, Spot columns):
+        # https://www.nyiso.com/documents/20142/27447313/ICAP-Market-Report-April-2022.xlsx
+        with serve_capacity_reports(self.CAPACITY_REPORTS):
+            df = self.iso.get_capacity_market_results(
+                "April 1, 2022",
+                auction_type="spot",
+            )
+
+        self._check_capacity_market_results(df, "spot")
+
+        ucap = df.set_index("Location")["UCAP Clearing Price"]
+        assert ucap["NYCA"] == 0.76
+        assert ucap["NYC (Zone J)"] == 0.76
+        assert ucap["Long Island (Zone K)"] == 1.81
+
+        # ICAP is derived from the published Locational EFORd (NYCA = 0.084):
+        # ICAP = UCAP * (1 - EFORd)
+        icap = df.set_index("Location")["ICAP Clearing Price"]
+        assert icap["NYCA"] == pytest.approx(0.76 * (1 - 0.084))
+
+    def test_get_capacity_market_results_date_range(self):
+        # Range spans the Nov -> Dec 2023 boundary. The December 2023 report uses a
+        # non-standard, URL-encoded filename (see PR #633), exercising the URL
+        # resolution fallback across the month boundary.
+        with serve_capacity_reports(self.CAPACITY_REPORTS):
+            df = self.iso.get_capacity_market_results(
+                "Nov 1, 2023",
+                end="Jan 1, 2024",
+                auction_type="spot",
+            )
+
+        self._check_capacity_market_results(df, "spot")
+        # end is exclusive, so November and December 2023 delivery months
+        months = set(df["Interval Start"].dt.strftime("%Y-%m"))
+        assert months == {"2023-11", "2023-12"}
+
+    @pytest.mark.parametrize("date", ["April 1, 2022", "Jan 1, 2025"])
+    def test_get_capacity_market_results_schema_stability(self, date):
+        # Same schema must parse cleanly across older and newer report vintages.
+        with serve_capacity_reports(self.CAPACITY_REPORTS):
+            df = self.iso.get_capacity_market_results(date, auction_type="spot")
+
+        self._check_capacity_market_results(df, "spot")
+
+    def test_get_capacity_market_results_invalid_auction_type(self):
+        with pytest.raises(ValueError):
+            self.iso.get_capacity_market_results(
+                "Jan 1, 2025",
+                auction_type="annual",
+            )
+
+    def test_capacity_eford_pre_2014_locality_labels(self):
+        # Pre-May-2014 reports predate the G-J Locality and contain only NYCA,
+        # NYC and Long Island. EFORd parsing must map each column to a locality by
+        # its spelled-out header text, not by a fixed 4-locality column order, so
+        # a 3-locality report is not mislabeled (which would shift NYC -> G-J etc.).
+        rows = [[None] * 11 for _ in range(9)]
+        rows[3][4] = "New York Control Area"
+        rows[5][7] = "New York City"
+        rows[5][10] = "Long Island"
+        month = pd.Timestamp("2014-03-01")
+        prior = pd.Timestamp("2014-02-01")
+        for current_col in (3, 6, 9):
+            rows[6][current_col] = month
+            rows[6][current_col + 1] = prior
+        rows[8][1] = "Locational EFORd"
+        rows[8][3], rows[8][6], rows[8][9] = 0.05, 0.03, 0.07
+
+        fake = _FakeExcelFile({"ICAP Market Report": pd.DataFrame(rows)})
+        eford = self.iso._parse_capacity_eford(fake, month)
+
+        assert eford == {
+            "NYCA": 0.05,
+            "NYC (Zone J)": 0.03,
+            "Long Island (Zone K)": 0.07,
+        }
+        assert "G-J Locality" not in eford
+
+    def test_get_capacity_market_results_unsupported_vintage_raises(self):
+        # Report vintages before ~2019 use a single-sheet layout with no
+        # "MCP Table"; the parser must raise clearly rather than emit empty or
+        # mislabeled rows.
+        iso = NYISO()
+        fake = _FakeExcelFile({"ICAP Market Report": pd.DataFrame()})
+        iso._download_capacity_report = lambda date, verbose=False: (
+            fake,
+            "local",
+            pd.NaT,
+        )
+        with pytest.raises(ValueError, match="MCP Table"):
+            iso.get_capacity_market_results("June 1, 2016", auction_type="spot")
+
+    @pytest.mark.parametrize(
+        "method",
+        ["get_capacity_prices", "get_capacity_market_results"],
+    )
+    def test_capacity_report_not_posted(self, method):
+        with (
+            serve_capacity_reports({}),
+            pytest.raises(NoDataFoundException, match="October 2026"),
+        ):
+            getattr(self.iso, method)("Oct 1, 2026")
+
+    @pytest.mark.parametrize(
+        "method",
+        ["get_capacity_prices", "get_capacity_market_results"],
+    )
+    @pytest.mark.parametrize("status", [200, 202, 403, 503])
+    def test_capacity_report_request_fails(self, method, status):
+        # Anything but a 404 doesn't tell us whether the report is posted. NYISO's
+        # bot challenge is a 202 with an HTML page.
+        with (
+            serve_capacity_reports({}, missing_status=status),
+            pytest.raises(requests.RequestException),
+        ):
+            getattr(self.iso, method)("Oct 1, 2026")
+
+    def test_capacity_report_newest_revision_wins(self):
+        folder = "48997190/ICAP-Market-Report-January-2025"
+        fixture = "ICAP-Market-Report-January-2025.xlsx"
+        with serve_capacity_reports(
+            {f"{folder}{suffix}.xlsx": fixture for suffix in ["", "-Version-2"]},
+        ) as get:
+            self.iso.get_capacity_market_results("Jan 1, 2025")
+        assert get.call_args.args == (f"{NYISO_DOCUMENTS_URL}/{folder}-Version-2.xlsx",)
+
+    def test_get_capacity_prices_unsupported_vintage_raises(self):
+        # Pre-~2019 reports (e.g. the 2017/2018 single-sheet .xls files) lack the
+        # "MCP Table" sheet; get_capacity_prices must raise clearly.
+        iso = NYISO()
+        fake = _FakeExcelFile({"ICAP Market Report": pd.DataFrame()})
+        iso._download_capacity_report = lambda date, verbose=False: (
+            fake,
+            "local",
+            pd.NaT,
+        )
+        with pytest.raises(ValueError, match="MCP Table"):
+            iso.get_capacity_prices(pd.Timestamp("2017-05-01"))
 
     """get_fuel_mix"""
 
