@@ -2502,7 +2502,8 @@ class SPP(ISOBase):
         """Process hourly load data in the new long format (starting 2026-03-24).
 
         The new format has columns: Market Hour, Balancing Area Name,
-        Control Zone Name, Forecast Area Type, Load MW.
+        Control Zone Name, Forecast Area Type, Load MW, and from the 2026-12-28
+        file Forecast Area Name.
         """
         df = df.rename(columns=lambda x: x.strip())
 
@@ -2523,16 +2524,19 @@ class SPP(ISOBase):
             },
         )
 
-        col_order = [
+        key_columns = [
             "Interval Start",
             "Interval End",
             "Balancing Area Name",
             "Control Zone Name",
             "Forecast Area Type",
-            "Load",
         ]
 
-        df = df[col_order]
+        # Since the 2026-12-28 file a control zone can have several forecast areas of
+        # one type, each on its own row. Their loads add up to the zone's load.
+        df = df.groupby(key_columns, as_index=False, dropna=False)["Load"].sum(
+            min_count=1,
+        )
 
         df = df.sort_values(
             [
