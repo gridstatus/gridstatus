@@ -1685,9 +1685,9 @@ class MISO(ISOBase):
         data["Interval End"] = self._parse_real_time_constraint_interval_end(
             market_date.strftime("%Y-%m-%d")
             + " "
-            + data[
-                "Hour of  Occurrence"
-            ],  # NOTE(kladar): sic, there are two spaces between "Hour of" and "Occurrence"
+            # NOTE(kladar): sic, there are two spaces between "Hour of" and "Occurrence".
+            # The hour is text such as "00:05". A reissued report can hold Excel times.
+            + data["Hour of  Occurrence"].astype(str).str[:5],
         )
 
         data["Interval Start"] = data["Interval End"] - pd.Timedelta(minutes=5)
@@ -1831,9 +1831,9 @@ class MISO(ISOBase):
         data["Interval End"] = self._parse_real_time_constraint_interval_end(
             market_date.strftime("%Y-%m-%d")
             + " "
-            + data[
-                "Hour of  Occurrence"
-            ],  # NOTE(kladar): sic, there are two spaces between "Hour of" and "Occurrence"
+            # NOTE(kladar): sic, there are two spaces between "Hour of" and "Occurrence".
+            # The hour is text such as "00:05". A reissued report can hold Excel times.
+            + data["Hour of  Occurrence"].astype(str).str[:5],
         )
 
         data["Interval Start"] = data["Interval End"] - pd.Timedelta(minutes=5)

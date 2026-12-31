@@ -1,3 +1,4 @@
+import datetime
 import time
 from io import BytesIO
 from pathlib import Path
@@ -1656,6 +1657,32 @@ MARKET_HOUR_EST, CONSTRAINT_NAME, PRELIMINARY_SHADOW_PRICE, CURVETYPE, BP1, PC1,
             pd.Timestamp("2026-12-26 23:55", tz="EST"),
         ]
         assert df["Interval End"].iloc[-1] == pd.Timestamp("2026-12-27", tz="EST")
+        assert df["Preliminary Shadow Price"].tolist() == [-12.5, -58.98, -68.72]
+
+    @pytest.mark.parametrize(
+        "method",
+        [
+            "get_binding_constraints_real_time_5_min",
+            "get_binding_constraint_overrides_real_time_5_min",
+        ],
+    )
+    def test_real_time_constraint_report_with_excel_times(self, method):
+        # MISO reissued the 2026-01-24 report with times in place of text hours
+        rows = [
+            (datetime.time(0, 0), -68.72),
+            (datetime.time(0, 5), -12.5),
+            (datetime.time(23, 55), -58.98),
+        ]
+        with serve_report(self._real_time_constraint_report(rows)):
+            df = getattr(self.iso, method)("2026-12-26")
+
+        # The overrides method keeps the order of the report
+        df = df.sort_values("Interval Start")
+        assert df["Interval Start"].tolist() == [
+            pd.Timestamp("2026-12-26 00:00", tz="EST"),
+            pd.Timestamp("2026-12-26 23:50", tz="EST"),
+            pd.Timestamp("2026-12-26 23:55", tz="EST"),
+        ]
         assert df["Preliminary Shadow Price"].tolist() == [-12.5, -58.98, -68.72]
 
     def test_binding_constraint_overrides_without_overrides_keeps_types(self):

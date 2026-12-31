@@ -1862,6 +1862,53 @@ class TestSPP(BaseTestISO):
         }
         assert publish_times == list(request_times)
 
+    @pytest.mark.parametrize(
+        "request_time,path",
+        [
+            # SPP files a forecast in the folder of the next clock hour. The hour
+            # after 1am is 3am when DST starts, as listed on 2026-03-08.
+            (
+                "2026-03-08 00:55",
+                "stlf-vs-actual/2026/03/08/01/OP-STLF-202603080055.csv",
+            ),
+            (
+                "2026-03-08 01:00",
+                "stlf-vs-actual/2026/03/08/03/OP-STLF-202603080100.csv",
+            ),
+            (
+                "2026-03-08 01:55",
+                "stlf-vs-actual/2026/03/08/03/OP-STLF-202603080155.csv",
+            ),
+            (
+                "2026-03-08 03:00",
+                "stlf-vs-actual/2026/03/08/04/OP-STLF-202603080300.csv",
+            ),
+            (
+                "2026-03-08 23:30",
+                "stlf-vs-actual/2026/03/08/00/OP-STLF-202603082330.csv",
+            ),
+        ],
+    )
+    def test_short_term_forecast_folder_when_dst_starts(self, request_time, path):
+        with (
+            patch.object(
+                self.iso,
+                "now",
+                return_value=pd.Timestamp("2026-03-10", tz=self.iso.default_timezone),
+            ),
+            patch(
+                "gridstatus.spp.pd.read_csv",
+                return_value=pd.DataFrame(),
+            ) as read_csv,
+        ):
+            self.iso._get_short_term_forecast_data(
+                pd.Timestamp(request_time, tz=self.iso.default_timezone),
+                base_url=BASE_LOAD_FORECAST_SHORT_TERM_URL,
+                file_prefix="OP-STLF",
+            )
+
+        assert listed_file_path(read_csv.call_args.args[0]) == path
+
     def test_get_load_forecast_short_term_dst_end_2026_range(self):
         start = pd.Timestamp("2026-11-01 06:00", tz="UTC")
         end = pd.Timestamp("2026-11-01 08:00", tz="UTC")

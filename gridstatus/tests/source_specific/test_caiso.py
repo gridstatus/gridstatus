@@ -437,6 +437,44 @@ class TestCAISO(BaseTestISO):
 
         assert "OASIS error" in caplog.text
 
+    @pytest.mark.parametrize(
+        "file_name,contents,rows",
+        [
+            # A data file whose bytes happen to contain ".xml" is still data
+            ("20261223_PRC_HASP_LMP.csv", b"NODE,MW\nA.xml,1.5\nB,2.5\n", 2),
+            # OASIS answers a request it has no data for with an XML document
+            ("INVALID_REQUEST.xml", b"<m:ERR_CODE>1000</m:ERR_CODE>", None),
+        ],
+    )
+    def test_oasis_error_document_is_told_by_its_file_name(
+        self,
+        monkeypatch,
+        file_name,
+        contents,
+        rows,
+    ):
+        archive = io.BytesIO()
+        with ZipFile(archive, "w") as report:
+            report.writestr(file_name, contents)
+        response = Mock(
+            status_code=200,
+            content=archive.getvalue(),
+            headers={"Content-Disposition": "attachment; filename=report.zip;"},
+        )
+        monkeypatch.setattr(requests, "get", Mock(return_value=response))
+
+        df = self.iso._get_oasis(
+            config={"path": "SingleZip", "queryname": "PRC_HASP_LMP"},
+            start=pd.Timestamp("2026-12-23", tz=self.iso.default_timezone),
+            end=pd.Timestamp("2026-12-24", tz=self.iso.default_timezone),
+            sleep=0,
+        )
+
+        if rows is None:
+            assert df is None
+        else:
+            assert len(df) == rows
+
     def test_oasis_error_message(self):
         # As OASIS served a PRC_CORR_GRP request for a summary still being built.
         contents = (

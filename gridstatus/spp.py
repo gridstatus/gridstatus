@@ -713,7 +713,11 @@ class SPP(ISOBase):
 
         hour = floored_date.hour
         padded_hour = str(hour).zfill(2)
-        padded_hour_plus_one = str((hour + 1) % 24).zfill(2)
+        # A file is in the folder of the next clock hour. When DST starts that is 03 for
+        # the 1am files. When DST ends both 1am hours use 02.
+        next_hour = (floored_date + pd.Timedelta(hours=1)).hour
+        folder_hour = next_hour if next_hour != hour else hour + 1
+        padded_hour_plus_one = str(folder_hour).zfill(2)
 
         # Files published in the second 1am hour when DST ends have a "d" suffix,
         # 0100d through 0155d. In the 2025 archive only these "d" files remain.

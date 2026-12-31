@@ -5,7 +5,7 @@ import time
 import warnings
 from typing import Any, Literal
 from xml.etree import ElementTree
-from zipfile import ZipFile
+from zipfile import BadZipFile, ZipFile
 
 import numpy as np
 import pandas as pd
@@ -437,6 +437,19 @@ class CAISO(ISOBase):
             )
         return df
 
+    @staticmethod
+    def _zip_holds_an_error_document(content: bytes) -> bool:
+        """Whether an OASIS answer is an error document, which is an XML file in a zip.
+
+        Looks at the file names in the zip. The compressed bytes of a large CSV can
+        contain ".xml" by chance.
+        """
+        try:
+            names = ZipFile(io.BytesIO(content)).namelist()
+        except BadZipFile:
+            return b".xml" in content
+        return any(name.lower().endswith(".xml") for name in names)
+
     def _get_oasis(
         self: "CAISO",
         config: dict,
@@ -485,7 +498,7 @@ class CAISO(ISOBase):
         elif (
             "Content-Disposition" not in r.headers
             or ".xml.zip;" in r.headers["Content-Disposition"]
-            or b".xml" in r.content
+            or self._zip_holds_an_error_document(r.content)
         ):
             # avoid rate limiting
             time.sleep(sleep)
