@@ -159,6 +159,7 @@
 * Date ranges that are split into chunks of whole days keep every chunk at the range's local time of day across a clock change. Each day was counted as 24 hours, so after the spring change the chunks started at 01:00, and sources that only accept whole days rejected them. A request for one CAISO node's day-ahead prices from January to July 2024 returned 49 of April's 720 hours and none of May's. This affects the CAISO OASIS methods that request 31 days at a time (`get_oasis_dataset`, the load forecasts, `get_load_hourly`, `get_gas_prices`, `get_ghg_allowance`, `get_as_procurement`, `get_nomogram_branch_shadow_prices_day_ahead_hourly` and LMPs for named locations), `AESO.get_generator_outages_hourly`, and the PJM methods that request 30 or 365 days at a time.
 * `viz.load_over_time` works with load data that has `Interval Start` and `Interval End` columns instead of raising `ValueError`.
 * Methods that split requests by hour or 5 minutes return the whole day for `"today"` on DST days. The range was 24 hours, so it stopped at 23:00 on the 25 hour fall-back day and ran into the next day on the 23 hour spring-forward day.
+* `NYISO.get_generation_outages_forecast`, `NYISO.get_btm_installed_capacity`, `PJM.get_projected_peak_tie_flow`, `ISONEAPI.get_capacity_forecast_7_day` and `AESO.get_daily_average_pool_price` end each daily interval at the next local midnight. On DST change days `Interval End` was 01:00 or 23:00. [#1046](https://github.com/gridstatus/gridstatus/pull/1046)
 
 ## v0.37.0 - October 22, 2026
 
