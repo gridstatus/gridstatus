@@ -1,5 +1,11 @@
 # Changelog
 
+## v.Next
+
+### Fixes
+
+* `SPP.get_hourly_load` returns one row per control zone and forecast area type again. Since the 2026-12-28 file SPP lists each forecast area of a zone on its own row, which repeated rows that differed only in load. Their loads are now added up.
+
 ## v0.38.0 - December 30, 2026
 
 ### Documentation & Packaging
@@ -886,7 +892,7 @@
 
 - `PJM.get_lmp` no longer return `Location`. That value is now `Location Id`.
 
-### Bug Fixes
+### Fixes
 
 - Assorted DST handling fixes
 - Ensure `sleep` parameter is handled correctly on all CAISO methods

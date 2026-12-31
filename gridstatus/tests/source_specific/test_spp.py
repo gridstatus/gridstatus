@@ -2953,6 +2953,33 @@ class TestSPP(BaseTestISO):
         assert df["Load"].dtype == "float64"
         assert set(df["Forecast Area Type"].unique()).issubset({"CF", "NC"})
 
+    def test_hourly_load_adds_up_a_zone_split_into_forecast_areas(self):
+        raw = pd.DataFrame(
+            {
+                "Market Hour": ["12/29/2026 07:00:00"] * 4,
+                "Balancing Area Name": ["SPP"] * 4,
+                "Control Zone Name": ["MPS", "MPS", "MPS", "EDE"],
+                "Forecast Area Name": ["MPS", "MPS_2", "MPS", "EDE"],
+                "Forecast Area Type": ["NC", "NC", "CF", "CF"],
+                "Load MW": [79.658, 0.066, 1200.5, 657.267],
+            },
+        )
+
+        df = self.iso._process_hourly_load_long(raw)
+
+        self._check_hourly_load(df)
+        assert df["Interval Start"].unique().tolist() == [
+            pd.Timestamp("2026-12-29 00:00", tz="US/Central"),
+        ]
+        assert list(
+            zip(
+                df["Control Zone Name"],
+                df["Forecast Area Type"],
+                df["Load"].round(3),
+                strict=True,
+            ),
+        ) == [("EDE", "CF", 657.267), ("MPS", "CF", 1200.5), ("MPS", "NC", 79.724)]
+
     def test_get_hourly_load(self):
         date = pd.Timestamp("2026-03-24")
         with api_vcr.use_cassette(
