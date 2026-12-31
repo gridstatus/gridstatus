@@ -366,12 +366,14 @@ def pjm_update_dates(
     """PJM has a weird API. This method updates the date range list to account
     for the following restrictions:
 
-     - date ranges cannot span year boundaries
+     - archived date ranges cannot span year boundaries
      - date ranges cannot span archive / standard boundaries
      - date range is inclusive of start and end dates
     """
 
     archive_date = _get_pjm_archive_date(args_dict["market"])
+    if dates[0] is not None and dates[0] >= archive_date:
+        return dates
 
     new_dates: list[pd.Timestamp | None] = []
 
