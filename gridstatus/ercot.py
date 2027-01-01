@@ -3565,7 +3565,7 @@ class Ercot(ISOBase):
         ),
         (
             SCED_LOAD_RESOURCE_KEY,
-            "60d_Load_Resource_Data_in_SCED_02032026_thru_02182026_SUPPLEMENTAL",
+            "60d_Load_Resource_Data_in_SCED_02032026_thru_03062026_SUPPLEMENTAL",
             "60d_Load_Resource_Data_in_SCED",
             process_sced_load,
         ),

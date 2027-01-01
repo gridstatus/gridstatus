@@ -3660,13 +3660,8 @@ class IESO(ISOBase):
                 f"No outage transmission limits files found for {date}",
             )
 
-        data = pd.concat(data_list)
-
-        # Drop rows duplicated on every column except Publish Time
-        data = data.drop_duplicates(
-            subset=[c for c in data.columns if c != "Publish Time"],
-            keep="last",
-        ).reset_index(drop=True)
+        # A limit in both files is kept once for each of their publish times
+        data = pd.concat(data_list).drop_duplicates().reset_index(drop=True)
 
         return data
 

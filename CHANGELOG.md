@@ -55,6 +55,7 @@
 * `get_generators` returns July to November 2015, the first files EIA published, instead of raising `KeyError`.
 
 #### ERCOT
+* `get_60_day_sced_disclosure` reads the load resource corrections ERCOT reposted with base points for December 5 to 20, 2025. The first file it posted had none.
 * `Ercot.get_hourly_load_post_settlements` no longer swaps the two 1 AM hours on the day clocks go back, returns the hour starting 2022-12-01 00:00, which was missing, and raises `NoDataFoundException` for a year ERCOT has no file for.
 * `Ercot.get_rtm_spp` labels energy-weighted load zone prices as `Load Zone Energy Weighted` with an `_EW` location, as `get_spp` does, instead of mixing them with the load zone prices.
 * `Ercot.get_dam_price_corrections` supports `DAM_EBLMP`, and `Ercot.get_rtm_price_corrections` supports `RTM_SPLMP`, `RTM_EBLMP`, `RTM_ShadowPrice` and `RTM_SOGPRICE`. They raised `KeyError`.
@@ -83,6 +84,7 @@
 * `ErcotAPI.get_historical_data` with `bulk_download=False` raises when a document still fails after three attempts. It skipped the document and returned the others. A document the archive can't serve, which answers 400, is still skipped.
 
 #### IESO
+* `get_outage_transmission_limits` keeps a limit that is in both the 0 to 2 day and the 3 to 34 day file once for each file's `Publish Time`. It kept only the 3 to 34 day file's row, so the half-hourly postings of the 0 to 2 day file were lost.
 * `get_fuel_mix` returns only the requested day for a single date more than 90 days ago, instead of every day from it to the end of the year. For those dates it also fills `Other`, which IESO has reported since April 2025, and returns a missing value instead of 0 where the yearly file has no output for a fuel.
 * `get_fuel_mix` and `get_generator_report_hourly` include today's hours when `end="today"`.
 * `get_resource_adequacy_report` returns the report's own `Last Modified` time for `vintage="latest"` instead of another file's.
@@ -170,6 +172,7 @@
 * `PJM()` can be created without an API key, so `get_interconnection_queue` and `gridstatus.get_interconnection_queues()` work without one. Methods that read `api.pjm.com` raise the same `ValueError` without a key.
 
 #### SPP
+* `get_lmp_real_time_5_min_by_bus` takes `use_daily_files=True` to read SPP's daily file, which has the intervals SPP never posts as 5 minute files. The daily bus file was requested under the wrong name and always answered 404.
 * `SPP.get_load_forecast_short_term` and `SPP.get_solar_and_wind_forecast_short_term` read the forecasts published from 01:00 to 01:55 on the day daylight saving time starts. SPP files them in folder `03`, and the methods looked in `02`.
 * `get_interchange_real_time` and `get_west_interchange_real_time` return only the requested range for historical dates, no longer miss the last day of each month or March 1 to 24, 2026, and drop the rows that SPP's monthly files repeat.
 * `get_ver_curtailments` and `get_ver_curtailments_annual` return missing values instead of zero where SPP reports no curtailment data.

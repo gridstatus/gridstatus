@@ -800,6 +800,37 @@ class TestSPP(BaseTestISO):
         assert df["Interval Start"].min() == two_days_ago_2355
         assert df["Interval End"].max() == two_days_ago_2355 + pd.DateOffset(minutes=5)
 
+    def test_get_lmp_real_time_5_min_by_bus_from_the_daily_file(self):
+        daily_file = (
+            "Interval End,GMT Interval End, PNODE Name, LMP, MLC, MCC, MEC,BAA\n"
+            "12/15/2026 00:05:00,12/15/2026 06:05:00,CSWS112_WGORLD1,"
+            "23.0339,-0.0803,0.0000,23.1142,SPP\n"
+        )
+        read_urls = []
+        parse_csv = pd.read_csv
+
+        def read_csv(url, **kwargs):
+            read_urls.append(url)
+            return parse_csv(io.StringIO(daily_file), **kwargs)
+
+        with patch("gridstatus.spp.pd.read_csv", side_effect=read_csv):
+            df = self.iso.get_lmp_real_time_5_min_by_bus(
+                pd.Timestamp("2026-12-15"),
+                use_daily_files=True,
+            )
+
+        assert [url.split("?path=")[-1] for url in read_urls] == [
+            "/2026/12/By_Day/RTBM-LMP-DAILY-BUS-20261215.csv",
+        ]
+        self._check_lmp_real_time_5_min_by_bus(df)
+        assert df[["Interval Start", "Location", "LMP"]].to_dict("records") == [
+            {
+                "Interval Start": pd.Timestamp("2026-12-15 00:00", tz="US/Central"),
+                "Location": "CSWS112_WGORLD1",
+                "LMP": 23.0339,
+            },
+        ]
+
     def test_get_lmp_real_time_5_min_by_bus_dst_end(self):
         dst_end = self.latest_dst_end()
         with api_vcr.use_cassette(

@@ -1545,6 +1545,8 @@ class TestErcot(BaseTestISO):
         assert df.columns.tolist() == SCED_LOAD_RESOURCE_COLUMNS
         assert df["SCED Timestamp"].dt.date.unique().tolist() == [date.date()]
         assert df["Resource Name"].nunique() > 100
+        # The first supplemental file ERCOT posted had no base points.
+        assert df["Base Point"].notna().sum() > 10_000
 
     def test_60_day_sced_disclosure_supplemental_files_replace_disclosure(self):
         """For days ERCOT corrected, the ESR, gen, load and AS offer data come from the
@@ -1556,7 +1558,7 @@ class TestErcot(BaseTestISO):
             SCED_RESOURCE_AS_OFFERS_KEY: "60d_SCED_Resource_AS_OFFERS",
         }
         supplemental_names = {
-            "60d_Load_Resource_Data_in_SCED_02032026_thru_02182026_SUPPLEMENTAL": (
+            "60d_Load_Resource_Data_in_SCED_02032026_thru_03062026_SUPPLEMENTAL": (
                 SCED_LOAD_RESOURCE_KEY
             ),
             "60d_Gen_Resource_Data_in_SCED_02032026_thru_02182026_SUPPLEMENTAL": (

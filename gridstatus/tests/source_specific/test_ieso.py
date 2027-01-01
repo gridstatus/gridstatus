@@ -2149,11 +2149,7 @@ class TestIESO(BaseTestISO):
         assert data["Operating Limit"].dtype == "int64"
         assert data["Comments"].dtype == "object"
 
-        assert not (
-            data.duplicated(
-                subset=[c for c in data.columns if c != "Publish Time"],
-            ).any()
-        )
+        assert not data.duplicated().any()
 
     def test_get_in_service_transmission_limits_historical_date(self):
         start = pd.Timestamp.now() - pd.DateOffset(days=30)
@@ -2203,6 +2199,39 @@ class TestIESO(BaseTestISO):
         assert [call.args[0].split("/")[-1] for call in request.call_args_list] == [
             "PUB_TxLimitsOutage0to2Days_20261229.xml",
             "PUB_TxLimitsOutage3to34Days_20270101.xml",
+        ]
+
+    def test_get_outage_transmission_limits_keeps_both_reports_publish_times(
+        self,
+        monkeypatch,
+    ):
+        publish_times = {
+            "0to2Days": "2026-12-31 02:07:00",
+            "3to34Days": "2026-12-30 17:07:00",
+        }
+
+        def request(url, verbose=False):
+            (report,) = [name for name in publish_times if name in url]
+            return Mock(text=report)
+
+        monkeypatch.setattr(self.iso, "_request", request)
+        monkeypatch.setattr(
+            self.iso,
+            "_process_transmission_limits",
+            lambda report: pd.DataFrame(
+                {
+                    "Publish Time": [pd.Timestamp(publish_times[report], tz="EST")],
+                    "Facility": ["X2Y"],
+                    "Operating Limit": [400],
+                },
+            ),
+        )
+
+        data = self.iso.get_outage_transmission_limits("latest")
+
+        assert data["Publish Time"].tolist() == [
+            pd.Timestamp("2026-12-31 02:07:00", tz="EST"),
+            pd.Timestamp("2026-12-30 17:07:00", tz="EST"),
         ]
 
     def test_get_outage_transmission_limits_before_the_3_to_34_day_file_is_posted(

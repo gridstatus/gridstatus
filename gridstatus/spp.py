@@ -1634,6 +1634,7 @@ class SPP(ISOBase):
         date: str | pd.Timestamp | tuple[pd.Timestamp, pd.Timestamp],
         end: str | pd.Timestamp | tuple[pd.Timestamp, pd.Timestamp] | None = None,
         verbose: bool = False,
+        use_daily_files: bool = False,
     ) -> pd.DataFrame:
         """Get LMP data by bus for the Real-Time 5 Minute Market
 
@@ -1641,17 +1642,37 @@ class SPP(ISOBase):
             date: date to get data for
             end: end date
             verbose: print url
+            use_daily_files: if True, use daily files instead of 5 minute files. SPP
+                posts a day's file about five days later. It has the intervals SPP
+                never posts as 5 minute files.
 
         NOTE: does not take a location_type argument because it always returns
         LOCATION_TYPE_BUS.
         """
-        return self._finalize_spp_df(
-            self._get_real_time_5_min_data(
+        if use_daily_files:
+            df = self._get_real_time_5_min_data_from_daily_files(
                 date,
                 end=end,
                 location_type=LOCATION_TYPE_BUS,
                 verbose=verbose,
-            ),
+            )
+            df.columns = df.columns.str.strip()
+            df = df.rename(
+                columns={
+                    "GMT Interval End": "GMTIntervalEnd",
+                    "PNODE Name": "Pnode",
+                },
+                # Interval End is the same time in Central, without an offset.
+            ).drop(columns=["Interval End"])
+        else:
+            df = self._get_real_time_5_min_data(
+                date,
+                end=end,
+                location_type=LOCATION_TYPE_BUS,
+                verbose=verbose,
+            )
+        return self._finalize_spp_df(
+            df,
             market=Markets.REAL_TIME_5_MIN,
             location_type=LOCATION_TYPE_BUS,
             verbose=verbose,
@@ -1711,7 +1732,7 @@ class SPP(ISOBase):
 
         if location_type == LOCATION_TYPE_BUS:
             endpoint = RTBM_LMP_BY_BUS
-            file_prefix = "RTBM-LMP-DAILY-B"
+            file_prefix = "RTBM-LMP-DAILY-BUS"
         else:
             endpoint = FS_RTBM_LMP_BY_LOCATION
             file_prefix = "RTBM-LMP-DAILY-SL"
