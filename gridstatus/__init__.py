@@ -17,6 +17,10 @@ import gridstatus.utils
 import gridstatus.viz
 
 from gridstatus.utils import load_folder
+from gridstatus.load_forecast import (
+    get_load_forecast_vintages,
+    select_load_forecast_vintages,
+)
 
 from gridstatus.aeso import AESO
 from gridstatus.nyiso import NYISO
@@ -46,6 +50,8 @@ __all__ = [
     "Markets",
     "NotSupported",
     "get_iso",
+    "get_load_forecast_vintages",
     "list_isos",
     "load_folder",
+    "select_load_forecast_vintages",
 ]
