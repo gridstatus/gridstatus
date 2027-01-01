@@ -871,7 +871,12 @@ class TestAESO(TestHelperMixin):
             df.dtypes["Interval End"] == f"datetime64[ns, {self.iso.default_timezone}]"
         )
 
-        assert (df["Interval End"] - df["Interval Start"] == pd.Timedelta(days=1)).all()
+        # A day is 23 or 25 hours long when the clocks change
+        assert (
+            df["Interval End"].dt.tz_localize(None)
+            - df["Interval Start"].dt.tz_localize(None)
+            == pd.Timedelta(days=1)
+        ).all()
 
         price_columns = [
             "Daily Average",
@@ -1504,3 +1509,67 @@ def test_transmission_outages_without_a_report_raise_no_data_found(
 
     with pytest.raises(NoDataFoundException):
         iso.get_transmission_outages(date, end=end)
+
+
+def test_latest_wind_forecast_is_sorted_by_interval_start(monkeypatch) -> None:
+    iso = AESO(api_key="test")
+    monkeypatch.setattr(
+        iso,
+        "_read_csv",
+        lambda url, **kwargs: pd.DataFrame(
+            {
+                "Forecast Transaction Date": [
+                    "2026-06-01 12:20",
+                    "2026-06-01 12:00",
+                    "2026-06-01 12:10",
+                ],
+                "Min": [3, 1, 2],
+                "Most Likely": [3, 1, 2],
+                "Max": [3, 1, 2],
+                "MCR": [100, 100, 100],
+                "Pct Min": [3, 1, 2],
+                "Pct Most Likely": [3, 1, 2],
+                "Pct Max": [3, 1, 2],
+                "Actual": [None, 1.0, None],
+            },
+        ),
+    )
+
+    df = iso.get_wind_forecast_12_hour("latest")
+
+    assert df["Minimum Generation Forecast"].tolist() == [1, 2, 3]
+    assert df.index.tolist() == [0, 1, 2]
+
+
+def test_daily_average_pool_price_ends_at_the_next_midnight_on_a_23_hour_day(
+    monkeypatch,
+) -> None:
+    iso = AESO(api_key="test")
+    starts = pd.date_range(
+        "2026-03-08 00:00",
+        "2026-03-08 23:00",
+        freq="h",
+        tz=iso.default_timezone,
+    )
+    assert len(starts) == 23
+    monkeypatch.setattr(
+        iso,
+        "_get_pool_price_data",
+        lambda *args, **kwargs: pd.DataFrame(
+            {
+                "Interval Start": starts,
+                "Interval End": starts + pd.Timedelta(hours=1),
+                "Pool Price": 50.0,
+                "Rolling 30 Day Average Pool Price": 40.0,
+            },
+        ),
+    )
+
+    df = iso.get_daily_average_pool_price("2026-03-08")
+
+    assert df["Interval Start"].tolist() == [
+        pd.Timestamp("2026-03-08", tz=iso.default_timezone),
+    ]
+    assert df["Interval End"].tolist() == [
+        pd.Timestamp("2026-03-09", tz=iso.default_timezone),
+    ]

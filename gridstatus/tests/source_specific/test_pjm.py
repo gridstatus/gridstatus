@@ -4471,3 +4471,25 @@ class TestPJMDataMinerPagination:
             pjm._get_pjm_json(self.endpoint, None, self.params, row_count=10)
 
         assert len(calls) == 1
+
+
+def test_projected_peak_tie_flow_ends_at_the_next_midnight_on_a_25_hour_day() -> None:
+    pjm = PJM(api_key="test")
+    served = pd.DataFrame(
+        {
+            "projected_peak_datetime_utc": ["2026-11-01T22:00:00"],
+            "generated_at_ept": ["2026-11-01T05:00:00"],
+            "interface": ["PJM RTO"],
+            "scheduled_tie_flow": [100.0],
+        },
+    )
+
+    with mock.patch.object(pjm, "_get_pjm_json", return_value=served):
+        df = pjm.get_projected_peak_tie_flow("2026-11-01")
+
+    assert df["Interval Start"].tolist() == [
+        pd.Timestamp("2026-11-01", tz=pjm.default_timezone),
+    ]
+    assert df["Interval End"].tolist() == [
+        pd.Timestamp("2026-11-02", tz=pjm.default_timezone),
+    ]

@@ -3081,6 +3081,8 @@ class TestOasisParsing:
             "get_ir_rc_requirements_awards_2da",
             "get_ir_rc_requirements_awards_3da",
             "get_aggregated_generation_outages",
+            "get_as_prices",
+            "get_as_procurement",
             "get_as_prices_real_time_15_min",
             "get_tie_flows_real_time",
             "get_tie_flows_real_time_15_min",

@@ -295,7 +295,7 @@ class IESO(ISOBase):
             end = utils._handle_date(end, tz=self.default_timezone)
 
             return data[
-                (data["Interval Start"] >= date) & (data["Interval Start"] <= end)
+                (data["Interval Start"] >= date) & (data["Interval Start"] < end)
             ].reset_index(drop=True)
 
         # The historical file covers the whole year

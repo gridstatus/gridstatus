@@ -1553,6 +1553,102 @@ MARKET_HOUR_EST, CONSTRAINT_NAME, PRELIMINARY_SHADOW_PRICE, CURVETYPE, BP1, PC1,
         ]
 
     @pytest.mark.parametrize(
+        "method,date,title,published,market_date",
+        [
+            (
+                "get_subregional_power_balance_constraints_day_ahead_hourly",
+                "2026-08-19",
+                "Day-Ahead",
+                "08/18/2026",
+                "08/19/2026",
+            ),
+            (
+                "get_subregional_power_balance_constraints_real_time_5_min",
+                "2026-08-23",
+                "Real-Time",
+                "08/24/2026",
+                "08/23/2026",
+            ),
+        ],
+    )
+    def test_subregional_power_balance_constraints_without_binding_constraints(
+        self,
+        method,
+        date,
+        title,
+        published,
+        market_date,
+    ):
+        """On a day with no binding constraints the report has a header and a
+        disclaimer with a blank line between them."""
+        report = f"""{title} Binding Sub-Regional Power Balance Constraints
+Published Date {published}
+Market Date {market_date}
+
+MARKET_HOUR_EST, CONSTRAINT_NAME, PRELIMINARY_SHADOW_PRICE, CURVETYPE, BP1, PC1, BP2, PC2, BP3, PC3, BP4, PC4, OVERRIDE, REASON
+
+"MISO MAKES NO REPRESENTATIONS OR WARRANTIES OF ANY KIND, EXPRESS OR IMPLIED."
+"""
+        with serve_report(report.encode()):
+            df = getattr(self.iso, method)(date)
+
+        assert df.columns.tolist() == [
+            "Interval Start",
+            "Interval End",
+            "CONSTRAINT_NAME",
+            "PRELIMINARY_SHADOW_PRICE",
+            "CURVETYPE",
+            "BP1",
+            "PC1",
+            "BP2",
+            "PC2",
+            "BP3",
+            "PC3",
+            "BP4",
+            "PC4",
+            "OVERRIDE",
+            "REASON",
+        ]
+        assert df.empty
+
+    @pytest.mark.parametrize(
+        "method,date,report",
+        [
+            (
+                "get_reserve_product_binding_constraints_day_ahead_hourly",
+                "2026-08-29",
+                "20260828_da_rpe.xls",
+            ),
+            (
+                "get_reserve_product_binding_constraints_real_time_5_min",
+                "2026-08-23",
+                "20260824_rt_rpe.xls",
+            ),
+        ],
+    )
+    def test_reserve_product_binding_constraints_without_binding_constraints(
+        self,
+        method,
+        date,
+        report,
+        capsys,
+    ):
+        """On a day with no binding constraints the report has a blank row above its
+        disclaimer."""
+        with serve_report((REPORT_FIXTURES / report).read_bytes()):
+            df = getattr(self.iso, method)(date)
+
+        assert df.columns.tolist() == [
+            "Interval Start",
+            "Interval End",
+            "Constraint Name",
+            "Shadow Price",
+            "Constraint Description",
+        ]
+        assert df.empty
+        assert capsys.readouterr().out == ""
+
+    @pytest.mark.parametrize(
         "method,date,report,first_interval_start,rows",
         [
             (

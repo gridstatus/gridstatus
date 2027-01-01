@@ -133,6 +133,14 @@ class TestIESO(BaseTestISO):
             day + pd.Timedelta(hours=13),
         ]
 
+    def test_get_fuel_mix_historical_end_is_exclusive(self, monkeypatch):
+        self._serve_historical_fuel_mix(monkeypatch)
+        day = self.local_start_of_day("2025-04-02")
+
+        df = self.iso.get_fuel_mix("2025-04-02", end=day + pd.Timedelta(hours=13))
+
+        assert df[TIME_COLUMN].tolist() == [day + pd.Timedelta(hours=12)]
+
     def test_get_fuel_mix_historical_other_and_missing_output(self, monkeypatch):
         self._serve_historical_fuel_mix(monkeypatch)
 

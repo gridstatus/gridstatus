@@ -2666,14 +2666,13 @@ class CAISO(ISOBase):
             "market_run_id": market,
         }
 
-        df = self.get_oasis_dataset(
+        df = self._get_oasis_dataset_or_raise(
             dataset="as_clearing_prices",
-            start=date,
+            date=date,
             end=end,
             params=params,
             sleep=sleep,
             verbose=verbose,
-            raw_data=False,
         )
 
         df = df.rename(
@@ -3305,16 +3304,15 @@ class CAISO(ISOBase):
 
         assert market in ["DAM", "RTM"], "market must be DAM or RTM"
 
-        df = self.get_oasis_dataset(
+        df = self._get_oasis_dataset_or_raise(
             dataset="as_results",
-            start=date,
+            date=date,
             end=end,
             params={
                 "market_run_id": market,
             },
             sleep=sleep,
             verbose=verbose,
-            raw_data=False,
         )
 
         df = df.rename(

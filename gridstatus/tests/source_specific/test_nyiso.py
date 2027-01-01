@@ -1736,8 +1736,11 @@ class TestNYISO(BaseTestISO):
             "Generation Outage",
         ]
         assert df["Publish Time"].nunique() == 1
+        # A day is 23 or 25 hours long when the clocks change
         assert (
-            (df["Interval End"] - df["Interval Start"]) == pd.Timedelta(days=1)
+            df["Interval End"].dt.tz_localize(None)
+            - df["Interval Start"].dt.tz_localize(None)
+            == pd.Timedelta(days=1)
         ).all()
         assert len(df) > 0
 
@@ -2225,3 +2228,50 @@ class TestNYISO(BaseTestISO):
             & (df["Time"] <= pd.Timestamp("2025-11-02 02:01", tz="US/Eastern"))
         ]
         assert repeat["Time"].apply(lambda t: t.utcoffset()).nunique() == 2
+
+
+def test_generation_outages_forecast_ends_at_the_next_midnight_on_a_23_hour_day() -> (
+    None
+):
+    iso = NYISO()
+    with patch("gridstatus.nyiso.requests.get") as get:
+        get.return_value.content = (
+            b"Date,Forecasted Generation Outage (MW)\n03/08/2026,100\n03/09/2026,200\n"
+        )
+        get.return_value.headers = {"Last-Modified": "Sat, 07 Mar 2026 12:00:00 GMT"}
+        df = iso.get_generation_outages_forecast("latest")
+
+    assert df["Interval Start"].tolist() == [
+        pd.Timestamp("2026-03-08", tz=iso.default_timezone),
+        pd.Timestamp("2026-03-09", tz=iso.default_timezone),
+    ]
+    assert df["Interval End"].tolist() == [
+        pd.Timestamp("2026-03-09", tz=iso.default_timezone),
+        pd.Timestamp("2026-03-10", tz=iso.default_timezone),
+    ]
+
+
+def test_btm_installed_capacity_ends_at_the_next_midnight_on_a_25_hour_day() -> None:
+    iso = NYISO()
+    day = pd.Timestamp("2026-11-01", tz=iso.default_timezone)
+    archive = pd.DataFrame(
+        {
+            "Time": [day],
+            "Interval Start": [day],
+            "Interval End": [day + pd.Timedelta(hours=24)],
+            "Zone Name": ["CAPITL"],
+            "MW Value": [600.5],
+        },
+    )
+
+    with patch.object(iso, "_download_nyiso_archive", return_value=archive):
+        df = iso.get_btm_installed_capacity("2026-11-01")
+
+    assert df.to_dict("records") == [
+        {
+            "Interval Start": day,
+            "Interval End": pd.Timestamp("2026-11-02", tz=iso.default_timezone),
+            "Zone": "CAPITL",
+            "MW": 600.5,
+        },
+    ]

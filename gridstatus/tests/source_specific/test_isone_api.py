@@ -1624,6 +1624,56 @@ HISTORICAL_OFFER_DATASETS = [
 ]
 
 
+def test_capacity_forecast_7_day_ends_at_the_next_midnight_on_a_25_hour_day() -> None:
+    iso = ISONEAPI(sleep_seconds=0.1, max_retries=2)
+    market_day = {
+        "MarketDate": "2026-11-01T00:00:00.000-04:00",
+        "Weather": {"CityWeather": []},
+    }
+    for field in [
+        "TotAvailGenMw",
+        "CsoMw",
+        "ColdWeatherOutagesMw",
+        "OtherGenOutagesMw",
+        "DelistMw",
+        "PeakImportMw",
+        "TotAvailGenImportMw",
+        "PeakLoadMw",
+        "ReplReserveReqMw",
+        "ReqdReserveMw",
+        "ReqdReserveInclReplMw",
+        "TotLoadPlusReqdReserveMw",
+        "SurplusDeficiencyMw",
+        "DrrMw",
+        "PowerWatch",
+        "PowerWarn",
+        "ColdWeatherWatch",
+        "ColdWeatherWarn",
+        "ColdWeatherEvent",
+    ]:
+        market_day[field] = 1
+    response = {
+        "SevenDayForecasts": {
+            "SevenDayForecast": [
+                {
+                    "CreationDate": "2026-10-31T10:00:00.000-04:00",
+                    "MarketDay": [market_day],
+                },
+            ],
+        },
+    }
+
+    with patch.object(iso, "make_api_call", return_value=response):
+        df = iso.get_capacity_forecast_7_day("2026-10-31")
+
+    assert df["Interval Start"].tolist() == [
+        pd.Timestamp("2026-11-01", tz=iso.default_timezone),
+    ]
+    assert df["Interval End"].tolist() == [
+        pd.Timestamp("2026-11-02", tz=iso.default_timezone),
+    ]
+
+
 class TestISONEHistoricalOffersAPI:
     def setup_method(self):
         self.iso = ISONEAPI(sleep_seconds=0.1, max_retries=2)
