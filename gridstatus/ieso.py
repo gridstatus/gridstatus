@@ -3750,10 +3750,12 @@ class IESO(ISOBase):
                 # and IESO removes the old year's 5-minute file in the new year. The
                 # other years' files still hold their part of the range.
                 logger.info(f"IESO doesn't serve the {report} file for {year}")
+            except NoDataFoundException:
+                logger.info(f"IESO's {report} file for {year} has no rows yet")
 
         if not years:
             raise NoDataFoundException(
-                f"IESO doesn't serve a {report} file for {date.year} to {last_year}",
+                f"IESO has no {report} data for {date.year} to {last_year}",
             )
 
         df = pd.concat(years)
@@ -3762,6 +3764,9 @@ class IESO(ISOBase):
 
     def _read_load_zonal_file(self, url: str) -> pd.DataFrame:
         df = self._read_csv(url, skiprows=3, parse_dates=["Date"])
+        if df.empty:
+            # On January 1, IESO posts the new year's 5-minute file with only headers
+            raise NoDataFoundException(f"No rows in {url}")
 
         interval_start = df["Date"] + pd.to_timedelta(df["Hour"] - 1, unit="h")
         interval_length = pd.Timedelta(hours=1)
