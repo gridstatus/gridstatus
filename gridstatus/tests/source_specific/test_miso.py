@@ -1048,6 +1048,57 @@ class TestMISO(BaseTestISO):
         data.insert(0, "Date", pd.Timestamp("2026-10-16", tz="EST").as_unit("ns"))
         pd.testing.assert_frame_equal(result, data)
 
+    def test_get_binding_constraints_supplemental_blank_report(self):
+        columns = [
+            "Constraint ID",
+            "Constraint Name",
+            "Contingency Name",
+            "Constraint Type",
+            "Flowgate Name",
+            "Device Type",
+            "Key1",
+            "Key2",
+            "Key3",
+            "Direction",
+            "From Area",
+            "To Area",
+            "From Station",
+            "To Station",
+            "From KV",
+            "To KV",
+        ]
+        disclaimer = ["MISO MAKES NO REPRESENTATIONS OR WARRANTIES"]
+
+        def workbook(market_date, publish_date, rows):
+            content = BytesIO()
+            pd.DataFrame(
+                [
+                    ["Binding Constraints Supplemental"],
+                    [f"Market Date: {market_date}"],
+                    [f"Publish Date: {publish_date}"],
+                    columns,
+                    *rows,
+                    disclaimer,
+                ],
+            ).to_excel(content, header=False, index=False, engine="openpyxl")
+            return pd.ExcelFile(content)
+
+        # MISO posted January 1, 2027 with blank dates, a blank row and the disclaimer
+        blank = workbook("", "", [[None] * len(columns)])
+        row = [123, *["Name"] * 8, 1, *["Name"] * 4, 138, 138]
+        full = workbook("01/02/2027", "01/01/2027", [row])
+
+        with patch("gridstatus.miso.pd.ExcelFile", side_effect=[blank, full]):
+            result = self.iso.get_binding_constraints_supplemental(
+                "2027-01-01",
+                end="2027-01-03",
+                error="raise",
+            )
+        assert result.columns.tolist() == ["Date", *columns]
+        assert isinstance(result["Date"].dtype, pd.DatetimeTZDtype)
+        assert result["Date"].tolist() == [pd.Timestamp("2027-01-02", tz="EST")]
+        assert result["Constraint ID"].tolist() == [123]
+
     @pytest.mark.parametrize("codes", [(404, 404), (403,), (500,)])
     def test_get_binding_constraints_supplemental_http_errors(self, codes):
         url = "https://docs.misoenergy.org/marketreports/20261015_da_bcsf.xls"

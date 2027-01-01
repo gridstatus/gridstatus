@@ -1313,9 +1313,17 @@ class MISO(ISOBase):
             .astype(str)
             .str.startswith("MISO MAKES NO REPRESENTATIONS")
         ].copy()
+        # A report MISO posts without constraints has one blank row and no market
+        # date. It returns no rows rather than raising, so the other days of a range
+        # still load.
+        data = data.dropna(how="all")
         for column in ["Constraint ID", "Direction"]:
             data[column] = pd.to_numeric(data[column], errors="raise").astype("int64")
-        data["Date"] = market_date
+        # Keeps the time zone when there are no rows, unlike assigning the date
+        data["Date"] = pd.DatetimeIndex(
+            [market_date],
+            tz=self.default_timezone,
+        ).repeat(len(data))
 
         return data[
             [
