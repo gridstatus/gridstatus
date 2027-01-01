@@ -61,8 +61,22 @@ class TestPJM(BaseTestISO):
 
     @mock.patch.dict(os.environ, {"PJM_API_KEY": ""})
     def test_api_key_raises_if_missing(self):
-        with pytest.raises(ValueError):
-            _ = PJM(api_key=None)
+        """The key is needed by the methods that read api.pjm.com, not to build the
+        class: the interconnection queue is public."""
+        pjm = PJM(api_key=None)
+        with (
+            mock.patch.object(pjm, "_make_api_call") as make_api_call,
+            pytest.raises(ValueError, match="PJM_API_KEY"),
+        ):
+            pjm.get_fuel_mix("2026-06-01")
+        make_api_call.assert_not_called()
+
+        with (
+            mock.patch.object(pjm, "_get_json") as get_json,
+            pytest.raises(ValueError, match="PJM_API_KEY"),
+        ):
+            pjm.get_cleared_virtuals_daily("2026-06-01")
+        get_json.assert_not_called()
 
     """get_fuel_mix"""
 

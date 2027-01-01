@@ -132,14 +132,19 @@ class PJM(ISOBase):
         Arguments:
             api_key (str, optional): PJM API key. Alternatively, can be set
                 in PJM_API_KEY environment variable. Register for an API key
-                at https://www.pjm.com/
+                at https://www.pjm.com/. Methods that read api.pjm.com raise
+                ValueError without one.
         """
         super().__init__()
         self.retries = retries
         self.api_key = api_key or os.getenv("PJM_API_KEY")
 
+    def _api_headers(self) -> dict[str, str]:
+        """Headers for api.pjm.com. The interconnection queue needs no key, so the key
+        is checked here and not when the class is built."""
         if not self.api_key:
             raise ValueError("api_key must be provided or set in PJM_API_KEY env var")
+        return {"Ocp-Apim-Subscription-Key": self.api_key}
 
     @support_date_range(frequency="365D")
     def get_fuel_mix(
@@ -1202,7 +1207,7 @@ class PJM(ISOBase):
         r = self._make_api_call(
             DATA_MINER_URL + endpoint,
             params=page_params,
-            headers={"Ocp-Apim-Subscription-Key": self.api_key},
+            headers=self._api_headers(),
         )
         if "errors" in r:
             raise RuntimeError(r["errors"])
@@ -4007,7 +4012,7 @@ class PJM(ISOBase):
             verbose=verbose,
             retries=self.retries,
             params=params,
-            headers={"Ocp-Apim-Subscription-Key": self.api_key},
+            headers=self._api_headers(),
         )
 
         if "errors" in r:

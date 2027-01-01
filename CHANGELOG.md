@@ -160,6 +160,7 @@
 * `get_wind_generation_by_area` returns numeric `SOUTH` and `OTHER` columns when PJM has no values for them.
 * `get_load_forecast` raises `NotSupported` for a range that does not start today, instead of `ValueError: No objects to concatenate`.
 * `get_projected_peak_tie_flow` ends each day at the next local midnight, so `Interval End` is right on the days the clocks change.
+* `PJM()` can be created without an API key, so `get_interconnection_queue` and `gridstatus.get_interconnection_queues()` work without one. Methods that read `api.pjm.com` raise the same `ValueError` without a key.
 
 #### SPP
 * `SPP.get_load_forecast_short_term` and `SPP.get_solar_and_wind_forecast_short_term` read the forecasts published from 01:00 to 01:55 on the day daylight saving time starts. SPP files them in folder `03`, and the methods looked in `02`.
