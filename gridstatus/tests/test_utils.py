@@ -4,10 +4,13 @@ import zipfile
 
 import pandas as pd
 import pytest
+import requests
 import time_machine
 
 import gridstatus
+from gridstatus.base import NoDataFoundException
 from gridstatus.utils import (
+    get_zip_folder,
     is_dst_end,
     is_today,
     is_yesterday,
@@ -231,3 +234,30 @@ def test_read_zip_member_with_local_header_fallback_corrupt_data_still_raises():
     zip_file = zipfile.ZipFile(io.BytesIO(bytes(zip_bytes)))
     with pytest.raises(zipfile.BadZipFile):
         read_zip_member_with_local_header_fallback(zip_file, ZIP_MEMBER_NAME)
+
+
+@pytest.mark.parametrize(
+    "status_code, error",
+    [(404, NoDataFoundException), (503, requests.HTTPError)],
+)
+def test_get_zip_folder_raises_for_an_error_status(monkeypatch, status_code, error):
+    response = requests.Response()
+    response.status_code = status_code
+    response._content = b"<html>Error page</html>"
+    monkeypatch.setattr(requests, "get", lambda url, **kwargs: response)
+
+    with pytest.raises(error):
+        get_zip_folder("https://example.com/2005.zip")
+
+
+def test_get_zip_folder_opens_a_zip_file(monkeypatch):
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as zip_file:
+        zip_file.writestr(ZIP_MEMBER_NAME, ZIP_MEMBER_CONTENT)
+    response = requests.Response()
+    response.status_code = 200
+    response._content = buffer.getvalue()
+    monkeypatch.setattr(requests, "get", lambda url, **kwargs: response)
+
+    zip_file = get_zip_folder("https://example.com/2026.zip")
+    assert zip_file.read(ZIP_MEMBER_NAME) == ZIP_MEMBER_CONTENT

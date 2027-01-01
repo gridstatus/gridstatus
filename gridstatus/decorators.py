@@ -7,7 +7,7 @@ import pandas as pd
 import tqdm
 
 from gridstatus import utils
-from gridstatus.base import Markets
+from gridstatus.base import Markets, NoDataFoundException
 
 P = ParamSpec("P")
 T = TypeVar("T")
@@ -150,6 +150,7 @@ class support_date_range:
 
             error = self.default_error
             errors = []
+            last_failure: Exception | None = None
             if "error" in args_dict:
                 error = args_dict.pop("error")
 
@@ -174,7 +175,7 @@ class support_date_range:
                 del args_dict["start"]
 
             if args_dict["date"] == "latest":
-                return inner_f(*args, **kwargs)
+                return inner_f(**args_dict)
 
             default_timezone = args_dict["self"].default_timezone
 
@@ -182,6 +183,7 @@ class support_date_range:
             if (
                 self.frequency in ["HOUR_START", "5_MIN"]
                 and args_dict.get("date") == "today"
+                and "end" not in args_dict
             ):
                 args_dict["date"] = pd.Timestamp.now(tz=default_timezone).floor("D")
                 # A calendar day, so DST days span 23 or 25 hours.
@@ -302,6 +304,8 @@ class support_date_range:
                         elif error == "ignore":
                             df = None
                             errors += [args_dict.copy()]
+                            if not isinstance(e, NoDataFoundException):
+                                last_failure = e
                             print(f"Error: {e}")
                             print(f"Args: {args_dict}\n")
                         else:
@@ -322,6 +326,14 @@ class support_date_range:
 
             if self.return_raw:
                 return all_df
+
+            if not all_df:
+                # A failure other than missing data must not be reported as no data
+                if last_failure is not None:
+                    raise last_failure
+                raise NoDataFoundException(
+                    f"No data found between {dates[0]} and {dates[-1]}",
+                )
 
             # if first item is a dict, then we need to concat by key
             if all_df and isinstance(all_df[0], dict):
@@ -424,17 +436,20 @@ def pjm_update_dates(
     for i, date in enumerate(new_dates[:-1]):
         next_date = new_dates[i + 1]
         # check if archive date is between date and next_date
-        if None not in [date, next_date] and date < archive_date < next_date:
-            day_before_archive = archive_date - pd.Timedelta(days=1)
-            add_before = pd.Timestamp(
-                year=day_before_archive.year,
-                month=day_before_archive.month,
-                day=day_before_archive.day,
-                hour=23,
-                minute=59,
-                tz=args_dict["self"].default_timezone,
-            )
+        if None in [date, next_date] or not date < archive_date <= next_date:
+            continue
 
+        day_before_archive = archive_date - pd.DateOffset(days=1)
+        add_before = pd.Timestamp(
+            year=day_before_archive.year,
+            month=day_before_archive.month,
+            day=day_before_archive.day,
+            hour=23,
+            minute=59,
+            tz=args_dict["self"].default_timezone,
+        )
+
+        if archive_date < next_date:
             new_dates = (
                 new_dates[: i + 1]
                 + [
@@ -444,6 +459,12 @@ def pjm_update_dates(
                 ]
                 + new_dates[i + 1 :]
             )
+        elif i + 2 == len(new_dates):
+            # The range ends at the archive date, which PJM counts as standard data
+            new_dates[i + 1] = add_before
+        else:
+            new_dates = new_dates[: i + 1] + [add_before, None] + new_dates[i + 1 :]
+        break
 
     return new_dates
 

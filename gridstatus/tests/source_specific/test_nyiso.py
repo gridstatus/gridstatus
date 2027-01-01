@@ -9,7 +9,7 @@ import pandas as pd
 import pytest
 import requests
 import time_machine
-from openpyxl import Workbook
+from openpyxl import Workbook, load_workbook
 
 import gridstatus
 from gridstatus import NYISO, Markets
@@ -62,8 +62,17 @@ class TestNYISO(BaseTestISO):
     @pytest.mark.parametrize(
         "method, arguments",
         [
+            ("get_area_control_error", {}),
+            ("get_as_prices_day_ahead_hourly", {}),
+            ("get_as_prices_real_time_5_min", {}),
             ("get_btm_installed_capacity", {}),
+            ("get_btm_solar", {}),
+            ("get_btm_solar_forecast", {}),
+            ("get_fuel_mix", {}),
             ("get_interface_limits_and_flows_5_min", {}),
+            ("get_lake_erie_circulation_day_ahead", {}),
+            ("get_lake_erie_circulation_real_time", {}),
+            ("get_limiting_constraints_day_ahead", {}),
             ("get_limiting_constraints_real_time", {}),
             ("get_lmp", {"market": Markets.DAY_AHEAD_HOURLY}),
             ("get_lmp", {"market": Markets.REAL_TIME_15_MIN}),
@@ -71,6 +80,14 @@ class TestNYISO(BaseTestISO):
             ("get_lmp_day_ahead_hourly", {}),
             ("get_lmp_real_time_15_min", {}),
             ("get_lmp_real_time_hourly", {}),
+            ("get_load", {}),
+            ("get_load_forecast", {}),
+            ("get_status", {}),
+            ("get_transmission_outages_day_ahead_scheduled", {}),
+            ("get_transmission_outages_real_time_actual", {}),
+            ("get_transmission_outages_real_time_scheduled", {}),
+            ("get_zonal_load_forecast", {}),
+            ("get_zonal_load_hourly", {}),
         ],
     )
     def test_latest_not_supported(self, method, arguments):
@@ -925,6 +942,80 @@ class TestNYISO(BaseTestISO):
             # There are a few missing values, but a small percentage
             assert df["Interconnection Location"].isna().sum() < 0.01 * df.shape[0]
 
+    def test_get_interconnection_queue_active_sheet_columns(self):
+        with serve_nyiso_document("NYISO-Interconnection-Queue.xlsx"):
+            df = self.iso.get_interconnection_queue()
+
+        active = df[df["Status"] == "Active"]
+        assert (
+            active[["Interconnecting Entity", "Z", "S", "Generation Type"]]
+            .notna()
+            .all()
+            .all()
+        )
+        for column in [
+            "Proposed In-Service Date",
+            "Proposed Initial-Sync Date",
+            "SGIA Tender Date",
+        ]:
+            assert active[column].notna().any(), column
+
+    def test_get_interconnection_queue_unknown_capacity_is_missing(self, monkeypatch):
+        workbook = load_workbook(self._interconnection_queue_workbook())
+        sheet = workbook["Interconnection Queue"]
+        # Row 2 has no capacity yet, and row 3 only has one for the winter
+        sheet["D2"], sheet["E2"] = "TBD", "TBD"
+        sheet["D3"], sheet["E3"] = "TBD", 25
+        buffer = io.BytesIO()
+        workbook.save(buffer)
+        buffer.seek(0)
+        monkeypatch.setattr(self.iso, "get_raw_interconnection_queue", lambda: buffer)
+
+        df = self.iso.get_interconnection_queue()
+
+        capacity_columns = [
+            "Capacity (MW)",
+            "Summer Capacity (MW)",
+            "Winter Capacity (MW)",
+        ]
+        assert (df[capacity_columns].dtypes == "float64").all()
+        capacities = df.set_index("Project Name")[capacity_columns]
+        assert capacities.loc["Active"].iloc[0].isna().all()
+        assert capacities.loc["Torne Phase 2", "Capacity (MW)"] == 25
+        assert np.isnan(capacities.loc["Torne Phase 2", "Summer Capacity (MW)"])
+
+    @pytest.mark.parametrize(
+        "code,generation_type",
+        [
+            ("C", "Coal"),
+            ("CR", "Energy Storage + Solar"),
+            ("CS", "Steam Turbine & Combustion Turbine"),
+            ("CW", "Energy Storage + Wind"),
+            ("O", "Oil"),
+            ("OSW", "Offshore Wind"),
+            ("S ", "Solar"),
+            ("SW", "Solid Waste"),
+            ("Solar", "Solar"),
+        ],
+    )
+    def test_get_interconnection_queue_fuel_codes(
+        self,
+        monkeypatch,
+        code,
+        generation_type,
+    ):
+        workbook = load_workbook(self._interconnection_queue_workbook())
+        workbook["Interconnection Queue"]["F2"] = code
+        buffer = io.BytesIO()
+        workbook.save(buffer)
+        buffer.seek(0)
+        monkeypatch.setattr(self.iso, "get_raw_interconnection_queue", lambda: buffer)
+
+        df = self.iso.get_interconnection_queue()
+
+        project = df[df["Queue ID"].astype(str) == "1000"].iloc[0]
+        assert project["Generation Type"] == generation_type
+
     """get_loads"""
 
     def test_get_loads(self):
@@ -1645,8 +1736,11 @@ class TestNYISO(BaseTestISO):
             "Generation Outage",
         ]
         assert df["Publish Time"].nunique() == 1
+        # A day is 23 or 25 hours long when the clocks change
         assert (
-            (df["Interval End"] - df["Interval Start"]) == pd.Timedelta(days=1)
+            df["Interval End"].dt.tz_localize(None)
+            - df["Interval Start"].dt.tz_localize(None)
+            == pd.Timedelta(days=1)
         ).all()
         assert len(df) > 0
 
@@ -1915,6 +2009,36 @@ class TestNYISO(BaseTestISO):
             df = self.iso.get_as_prices_real_time_5_min(start=start, end=end)
             self._check_as_prices(df, rt_or_dam="rt", start=start, end=end)
 
+    def test_get_as_prices_regional_columns(self):
+        # A row of the June 1, 2016 day-ahead file, with a price changed per product
+        products = [
+            "10 Min Spinning Reserve ($/MWHr)",
+            "10 Min Non-Synchronous Reserve ($/MWHr)",
+            "30 Min Operating Reserve ($/MWHr)",
+            "Regulation ($/MWHr)",
+        ]
+        header = [f"SENY {product}" for product in products[:3]]
+        header += [
+            f"{region} {name}" for region in ("East", "West") for name in products
+        ]
+        csv = ",".join(["Time Stamp", "Time Zone", *header])
+        csv += "\n06/01/2016 00:00,EDT,1,2,3,4,5,6,7,8,9,10,11\n"
+        archive = io.BytesIO()
+        with ZipFile(archive, "w") as zip_file:
+            zip_file.writestr("20160601damasp.csv", csv)
+
+        with patch("gridstatus.nyiso.requests.get") as get:
+            get.return_value = Mock(status_code=200, content=archive.getvalue())
+            df = self.iso.get_as_prices_day_ahead_hourly("2016-06-01")
+
+        self._check_as_prices(df, rt_or_dam="dam")
+        assert (df["Interval Start"] == pd.Timestamp("2016-06-01 00:00-04:00")).all()
+        prices = df.set_index("Zone")[df.columns[3:]]
+        assert prices.loc["East"].tolist() == [4, 5, 6, 7]
+        assert prices.loc["West"].tolist() == [8, 9, 10, 11]
+        assert prices.loc["SENY"].tolist()[:3] == [1, 2, 3]
+        assert np.isnan(prices.loc["SENY", "Regulation Capacity"])
+
     """get_limiting_constraints_real_time"""
 
     def _check_limiting_constraints(
@@ -2004,6 +2128,25 @@ class TestNYISO(BaseTestISO):
 
     """get_area_control_error"""
 
+    @pytest.mark.parametrize(
+        "method",
+        ["get_btm_solar", "get_area_control_error", "get_lmp_real_time_5_min"],
+    )
+    def test_missing_archive_raises_no_data_found(self, method):
+        with patch("gridstatus.nyiso.requests.get") as get:
+            get.return_value = Mock(status_code=404, content=b"<html></html>")
+            with pytest.raises(NoDataFoundException):
+                getattr(self.iso, method)("2012-06-15")
+
+    def test_archive_without_requested_day_raises_no_data_found(self):
+        archive = io.BytesIO()
+        with ZipFile(archive, "w") as zip_file:
+            zip_file.writestr("20120601damasp.csv", "")
+        with patch("gridstatus.nyiso.requests.get") as get:
+            get.return_value = Mock(status_code=200, content=archive.getvalue())
+            with pytest.raises(NoDataFoundException):
+                self.iso.get_as_prices_day_ahead_hourly("2012-06-15")
+
     expected_area_control_error_cols = [
         "Time",
         "Area Control Error",
@@ -2085,3 +2228,50 @@ class TestNYISO(BaseTestISO):
             & (df["Time"] <= pd.Timestamp("2025-11-02 02:01", tz="US/Eastern"))
         ]
         assert repeat["Time"].apply(lambda t: t.utcoffset()).nunique() == 2
+
+
+def test_generation_outages_forecast_ends_at_the_next_midnight_on_a_23_hour_day() -> (
+    None
+):
+    iso = NYISO()
+    with patch("gridstatus.nyiso.requests.get") as get:
+        get.return_value.content = (
+            b"Date,Forecasted Generation Outage (MW)\n03/08/2026,100\n03/09/2026,200\n"
+        )
+        get.return_value.headers = {"Last-Modified": "Sat, 07 Mar 2026 12:00:00 GMT"}
+        df = iso.get_generation_outages_forecast("latest")
+
+    assert df["Interval Start"].tolist() == [
+        pd.Timestamp("2026-03-08", tz=iso.default_timezone),
+        pd.Timestamp("2026-03-09", tz=iso.default_timezone),
+    ]
+    assert df["Interval End"].tolist() == [
+        pd.Timestamp("2026-03-09", tz=iso.default_timezone),
+        pd.Timestamp("2026-03-10", tz=iso.default_timezone),
+    ]
+
+
+def test_btm_installed_capacity_ends_at_the_next_midnight_on_a_25_hour_day() -> None:
+    iso = NYISO()
+    day = pd.Timestamp("2026-11-01", tz=iso.default_timezone)
+    archive = pd.DataFrame(
+        {
+            "Time": [day],
+            "Interval Start": [day],
+            "Interval End": [day + pd.Timedelta(hours=24)],
+            "Zone Name": ["CAPITL"],
+            "MW Value": [600.5],
+        },
+    )
+
+    with patch.object(iso, "_download_nyiso_archive", return_value=archive):
+        df = iso.get_btm_installed_capacity("2026-11-01")
+
+    assert df.to_dict("records") == [
+        {
+            "Interval Start": day,
+            "Interval End": pd.Timestamp("2026-11-02", tz=iso.default_timezone),
+            "Zone": "CAPITL",
+            "MW": 600.5,
+        },
+    ]

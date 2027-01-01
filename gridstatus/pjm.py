@@ -116,6 +116,8 @@ class PJM(ISOBase):
     # First date AS market results data is available
     AS_MARKET_RESULTS_START_DATE = "2013-06-14"
     REGULATION_PRICES_CUTOVER = pd.Timestamp("2026-12-01", tz=default_timezone)
+    # Date when the regulation market changed from hourly to 30-minute intervals
+    REGULATION_MARKET_30_MINUTE_START = pd.Timestamp("2025-10-01", tz=default_timezone)
 
     load_forecast_endpoint_name = "load_frcstd_7_day"
     load_forecast_historical_endpoint_name = "load_frcstd_hist"
@@ -130,14 +132,19 @@ class PJM(ISOBase):
         Arguments:
             api_key (str, optional): PJM API key. Alternatively, can be set
                 in PJM_API_KEY environment variable. Register for an API key
-                at https://www.pjm.com/
+                at https://www.pjm.com/. Methods that read api.pjm.com raise
+                ValueError without one.
         """
         super().__init__()
         self.retries = retries
         self.api_key = api_key or os.getenv("PJM_API_KEY")
 
+    def _api_headers(self) -> dict[str, str]:
+        """Headers for api.pjm.com. The interconnection queue needs no key, so the key
+        is checked here and not when the class is built."""
         if not self.api_key:
             raise ValueError("api_key must be provided or set in PJM_API_KEY env var")
+        return {"Ocp-Apim-Subscription-Key": self.api_key}
 
     @support_date_range(frequency="365D")
     def get_fuel_mix(
@@ -244,7 +251,7 @@ class PJM(ISOBase):
 
         return load
 
-    @support_date_range(frequency=None)
+    @support_date_range(frequency=None, default_error="raise")
     def get_load_forecast(
         self,
         date: str | pd.Timestamp,
@@ -256,6 +263,9 @@ class PJM(ISOBase):
 
         Today's forecast updates every every half hour on the quarter E.g. 1:15 and 1:45
         """
+
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
 
         if not utils.is_today(date, tz=self.default_timezone):
             raise NotSupported(
@@ -293,6 +303,9 @@ class PJM(ISOBase):
         Historical load forecast in hourly intervals. Historical forecasts include all
         vintages of the forecast but has fewer regions than the current forecast.
         """
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         # Historical data uses a different endpoint with slightly different fields.
         params = {
             "fields": (
@@ -348,9 +361,13 @@ class PJM(ISOBase):
             filter_timestamp_name=filter_timestamp_name,
         )
 
-        return self._handle_load_forecast(data)
+        return self._handle_load_forecast(data, interval_duration_min=5)
 
-    def _handle_load_forecast(self, data: pd.DataFrame) -> pd.DataFrame:
+    def _handle_load_forecast(
+        self,
+        data: pd.DataFrame,
+        interval_duration_min: int = 60,
+    ) -> pd.DataFrame:
         data = data.rename(
             columns={
                 "evaluated_at_utc": "Publish Time",
@@ -386,16 +403,9 @@ class PJM(ISOBase):
             self.default_timezone,
         )
 
-        # Only real-time data has Interval End
-        if "Interval End" in data.columns:
-            data["Interval End"] = pd.to_datetime(
-                data["Interval End"],
-                utc=True,
-            ).dt.tz_convert(
-                self.default_timezone,
-            )
-        else:
-            data["Interval End"] = data["Interval Start"] + pd.Timedelta(hours=1)
+        data["Interval End"] = data["Interval Start"] + pd.Timedelta(
+            minutes=interval_duration_min,
+        )
 
         if "RTO" in data.columns:
             data["Load Forecast"] = data["RTO"]
@@ -927,22 +937,19 @@ class PJM(ISOBase):
             interval_duration_min=60,
             verbose=verbose,
         )
-        if locations == "hubs":
-            locations = self.hub_node_ids
-        elif locations == "zones":
-            locations = self.zone_node_ids
-        if locations is not None and locations != "ALL":
-            data["Location"] = data["pnode_name"]
-            data = utils.filter_lmp_locations(
-                data,
-                map(int, locations),
-            )
-
         data["system_energy_price_rt"] = (
             data["total_lmp_rt"]
             - data["congestion_price_rt"]
             - data["marginal_loss_price_rt"]
         )
+
+        # This feed identifies nodes by name only, without pnode ids.
+        if locations == "hubs":
+            data = data[data["type"] == "HUB"]
+        elif locations == "zones":
+            data = data[data["type"] == "ZONE"]
+        elif locations is not None and locations != "ALL":
+            data = data[data["pnode_name"].isin(locations)]
 
         df = data.rename(
             columns={
@@ -1200,7 +1207,7 @@ class PJM(ISOBase):
         r = self._make_api_call(
             DATA_MINER_URL + endpoint,
             params=page_params,
-            headers={"Ocp-Apim-Subscription-Key": self.api_key},
+            headers=self._api_headers(),
         )
         if "errors" in r:
             raise RuntimeError(r["errors"])
@@ -1346,8 +1353,7 @@ class PJM(ISOBase):
                 end = start + pd.DateOffset(days=1)
                 # the end is inclusive, pulls records
                 # for next day without below adjustment
-                end = end - pd.DateOffset(seconds=1)
-                last_filter_time = end
+                last_filter_time = end - pd.DateOffset(seconds=1)
 
             # Data Miner reads an EPT wall time in the repeated fall-back hour
             # as standard time, so an EPT filter cannot select the daylight
@@ -1367,10 +1373,16 @@ class PJM(ISOBase):
                     and start.year == local_end.year
                 ):
                     filter_suffix, filter_start, filter_end = "ept", start, local_end
+            # Without seconds, a day ending at 23:59 loses the rows in its last minute.
+            end_format = (
+                "%m/%d/%Y %H:%M:%S"
+                if filter_timestamp_name == "datetime_beginning" and filter_end.second
+                else "%m/%d/%Y %H:%M"
+            )
             final_params[f"{filter_timestamp_name}_{filter_suffix}"] = (
                 filter_start.strftime("%m/%d/%Y %H:%M")
                 + "to"
-                + filter_end.strftime("%m/%d/%Y %H:%M")
+                + filter_end.strftime(end_format)
             )
 
         window_is_live = (
@@ -1414,13 +1426,14 @@ class PJM(ISOBase):
             # PJM API is inclusive of end,
             # so we need to drop where end timestamp is included.
             # Compare in UTC so the other copy of a repeated hour is kept.
-            if end is not None:
+            # A filter on publish time does not bound the interval start.
+            if end is not None and filter_timestamp_name == "datetime_beginning":
                 interval_start_utc = df["Interval Start"].dt.tz_convert("UTC")
-                end_utc = end.tz_convert("UTC")
-                if filter_timestamp_name == "datetime_beginning":
-                    df = df[interval_start_utc < end_utc]
-                else:
-                    df = df[interval_start_utc.dt.floor("min") != end_utc.floor("min")]
+                df = df[interval_start_utc < end.tz_convert("UTC")]
+                if df.empty:
+                    raise NoDataFoundException(
+                        f"No data found for {endpoint} before {end}",
+                    )
 
             if "datetime_ending_utc" in df.columns:
                 df["Interval End"] = (
@@ -1952,6 +1965,16 @@ class PJM(ISOBase):
             },
         )
 
+        # Some timestamps are a second or two off the minute, like
+        # 2026-12-26 11:00:01 and 2025-03-30 04:34:58.955.
+        for column in ["Interval Start", "Interval End"]:
+            df[column] = (
+                df[column]
+                .dt.tz_convert("UTC")
+                .dt.round("min")
+                .dt.tz_convert(self.default_timezone)
+            )
+
         df = df[
             [
                 "Interval Start",
@@ -2259,6 +2282,10 @@ class PJM(ISOBase):
             aggfunc="first",
         ).reset_index()
 
+        # On some days, such as May 22 to July 5, 2019, PJM has no values for OTHER.
+        if "OTHER" not in df.columns:
+            df["OTHER"] = float("nan")
+
         df = df[
             [
                 "Interval Start",
@@ -2324,7 +2351,7 @@ class PJM(ISOBase):
         cols = ["SOUTH", "OTHER"]
         for col in cols:
             if col not in df.columns:
-                df[col] = pd.NA
+                df[col] = float("nan")
 
         df = df[
             [
@@ -2600,7 +2627,7 @@ class PJM(ISOBase):
 
         return df.sort_values("Interval Start").reset_index(drop=True)
 
-    @support_date_range(frequency=None)
+    @support_date_range(frequency=None, default_error="raise")
     def get_as_market_results_real_time_hourly(
         self,
         date: str | pd.Timestamp,
@@ -2623,6 +2650,9 @@ class PJM(ISOBase):
             DataFrame with hourly AS market results.
         """
 
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         # Validate date range
         start_date = pd.Timestamp(self.AS_MARKET_RESULTS_START_DATE).tz_localize(
             self.default_timezone,
@@ -2636,6 +2666,11 @@ class PJM(ISOBase):
         if date >= cutoff_date:
             raise ValueError(
                 f"Date must be before {cutoff_date}. "
+                "Use get_real_time_as_market_results() for later dates.",
+            )
+        if end is not None and end > cutoff_date:
+            raise ValueError(
+                f"End must be on or before {cutoff_date}. "
                 "Use get_real_time_as_market_results() for later dates.",
             )
 
@@ -3094,7 +3129,12 @@ class PJM(ISOBase):
             interval_duration_min=60,
             verbose=verbose,
         )
-        df["Interval End"] = df["Interval Start"] + pd.Timedelta(minutes=60)
+        has_30_minute_intervals = (
+            df["Interval Start"] >= self.REGULATION_MARKET_30_MINUTE_START
+        )
+        df["Interval End"] = df["Interval Start"] + has_30_minute_intervals.map(
+            {True: pd.Timedelta(minutes=30), False: pd.Timedelta(minutes=60)},
+        )
         df = df.rename(
             columns={
                 "datetime_beginning_utc": "Interval Start",
@@ -3560,7 +3600,7 @@ class PJM(ISOBase):
         )
 
         df["Interval Start"] = df["Projected Peak Time"].dt.floor("D")
-        df["Interval End"] = df["Interval Start"] + pd.Timedelta(days=1)
+        df["Interval End"] = df["Interval Start"] + pd.DateOffset(days=1)
         df = df.rename(
             columns={
                 "interface": "Interface",
@@ -3668,11 +3708,11 @@ class PJM(ISOBase):
         Retrieves the pricing nodes data from:
         https://dataminer2.pjm.com/feed/pnode/definition
         """
-        as_of = utils._handle_date(as_of, tz=self.default_timezone)
         if as_of == "now":
             return self.get_pricing_nodes(
                 as_of=pd.Timestamp.now(tz=self.default_timezone),
             )
+        as_of = utils._handle_date(as_of, tz=self.default_timezone)
 
         df = self._get_pjm_json(
             "pnode",
@@ -3725,12 +3765,12 @@ class PJM(ISOBase):
         Retrieves the reserve subzone resources data from:
         https://dataminer2.pjm.com/feed/sync_pri_reserves_resources_list/definition
         """
-        as_of = utils._handle_date(as_of, tz=self.default_timezone)
         if as_of == "now":
             return self.get_reserve_subzone_resources(
                 as_of=pd.Timestamp.now(tz=self.default_timezone),
                 verbose=verbose,
             )
+        as_of = utils._handle_date(as_of, tz=self.default_timezone)
 
         df = self._get_pjm_json(
             "sync_pri_reserves_resources_list",
@@ -3780,12 +3820,12 @@ class PJM(ISOBase):
         Retrieves the reserve subzone buses data from:
         https://dataminer2.pjm.com/feed/sync_pri_reserves_buses_list/definition
         """
-        as_of = utils._handle_date(as_of, tz=self.default_timezone)
         if as_of == "now":
             return self.get_reserve_subzone_buses(
                 as_of=pd.Timestamp.now(tz=self.default_timezone),
                 verbose=verbose,
             )
+        as_of = utils._handle_date(as_of, tz=self.default_timezone)
 
         df = self._get_pjm_json(
             "sync_pri_reserves_buses_list",
@@ -3832,12 +3872,12 @@ class PJM(ISOBase):
         Retrieves the weight average aggregation definition data from:
         https://dataminer2.pjm.com/feed/agg_definitions/definition
         """
-        as_of = utils._handle_date(as_of, tz=self.default_timezone)
         if as_of == "now":
             return self.get_weight_average_aggregation_definition(
                 as_of=pd.Timestamp.now(tz=self.default_timezone),
                 verbose=verbose,
             )
+        as_of = utils._handle_date(as_of, tz=self.default_timezone)
 
         df = self._get_pjm_json(
             "agg_definitions",
@@ -3909,6 +3949,12 @@ class PJM(ISOBase):
         )
         df["Interval End"] = df["Interval Start"] + pd.Timedelta(hours=1)
 
+        # Data Miner includes the hour that starts at end
+        if end is not None:
+            df = df[df["Interval Start"] < end]
+            if df.empty:
+                raise NoDataFoundException(f"No data found between {date} and {end}")
+
         df = df.rename(
             columns={
                 "eco_max": "Economic Max MW",
@@ -3942,6 +3988,9 @@ class PJM(ISOBase):
         Retrieves the daily cleared virtual transactions data from:
         https://dataminer2.pjm.com/feed/day_inc_dec_utc/definition
         """
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         if end is None:
             end = date + pd.DateOffset(days=1)
             end = end - pd.DateOffset(seconds=1)
@@ -3963,7 +4012,7 @@ class PJM(ISOBase):
             verbose=verbose,
             retries=self.retries,
             params=params,
-            headers={"Ocp-Apim-Subscription-Key": self.api_key},
+            headers=self._api_headers(),
         )
 
         if "errors" in r:
@@ -3982,6 +4031,9 @@ class PJM(ISOBase):
             nonexistent="shift_forward",
         )
         df["Interval End"] = df["Interval Start"] + pd.DateOffset(days=1)
+
+        # Data Miner includes the day that starts at end
+        df = df[df["Interval Start"] < end]
 
         df = df.rename(
             columns={
@@ -4036,6 +4088,12 @@ class PJM(ISOBase):
             .dt.tz_convert(self.default_timezone)
         )
         df["Interval End"] = df["Interval Start"] + pd.Timedelta(hours=1)
+
+        # Data Miner includes the hour that starts at end
+        if end is not None:
+            df = df[df["Interval Start"] < end]
+            if df.empty:
+                raise NoDataFoundException(f"No data found between {date} and {end}")
 
         df = df.rename(
             columns={
@@ -4156,7 +4214,7 @@ class PJM(ISOBase):
             EMERGENCY_POSTINGS_PUBLIC_REST_URL,
             params={
                 "start": date.strftime("%m-%d-%Y"),
-                "stop": (end + pd.Timedelta(days=1)).strftime("%m-%d-%Y"),
+                "stop": (end + pd.DateOffset(days=1)).strftime("%m-%d-%Y"),
             },
             headers={"User-Agent": "Mozilla/5.0 (compatible; gridstatus)"},
             timeout=REQUEST_TIMEOUT,
@@ -4305,7 +4363,14 @@ class PJM(ISOBase):
 
         return df.sort_values("Interval Start").reset_index(drop=True)
 
-    @support_date_range(frequency=None)
+    # The feed has the same archive date and range limits as the 5-minute LMPs.
+    @support_date_range(
+        frequency=None,
+        update_dates=lambda dates, args_dict: pjm_update_dates(
+            dates,
+            {**args_dict, "market": Markets.REAL_TIME_5_MIN},
+        ),
+    )
     def get_marginal_emission_rates_5_min(
         self,
         date: str | pd.Timestamp,
@@ -4332,6 +4397,9 @@ class PJM(ISOBase):
         Returns:
             pandas.DataFrame: A DataFrame with 5-minute marginal emission rates data.
         """
+
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
 
         date_ts = utils._handle_date(date)
         archive_date = _get_pjm_archive_date(Markets.REAL_TIME_5_MIN)

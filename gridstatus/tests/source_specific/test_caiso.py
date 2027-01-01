@@ -3,6 +3,7 @@ import io
 import math
 import tempfile
 import time
+from itertools import pairwise
 from pathlib import Path
 
 # The tests replace time.sleep, so keep the real one.
@@ -18,7 +19,7 @@ import requests
 import time_machine
 import urllib3
 
-from gridstatus import CAISO, Markets
+from gridstatus import CAISO, Markets, utils
 from gridstatus.base import NoDataFoundException, NotSupported
 from gridstatus.caiso import caiso, daily_energy_storage
 from gridstatus.caiso.caiso import (
@@ -106,10 +107,24 @@ class TestCAISO(BaseTestISO):
     @pytest.mark.parametrize(
         ("method", "arguments"),
         [
+            ("get_aggregated_generation_outages", {}),
+            ("get_as_prices", {}),
+            ("get_as_prices_real_time_15_min", {}),
+            ("get_as_procurement", {}),
+            ("get_caiso_renewables_report", {}),
+            ("get_curtailed_non_operational_generator_report", {}),
             ("get_curtailment", {}),
+            ("get_curtailment_legacy", {}),
+            ("get_edam_wind_solar_forecast", {}),
             ("get_fuel_mix", {}),
+            ("get_gas_prices", {}),
+            ("get_ghg_allowance", {}),
             ("get_intertie_constraint_shadow_prices_real_time_5_min", {}),
             ("get_interval_nomogram_branch_shadow_prices_real_time_5_min", {}),
+            ("get_ir_rc_prices", {}),
+            ("get_ir_rc_requirements_awards_2da", {}),
+            ("get_ir_rc_requirements_awards_3da", {}),
+            ("get_ir_rc_requirements_awards_dam", {}),
             ("get_lmp", {"market": Markets.DAY_AHEAD_HOURLY}),
             ("get_lmp", {"market": Markets.REAL_TIME_15_MIN}),
             ("get_lmp", {"market": Markets.REAL_TIME_5_MIN}),
@@ -122,9 +137,16 @@ class TestCAISO(BaseTestISO):
             ("get_lmp_scheduling_point_tie_real_time_5_min", {}),
             ("get_load", {}),
             ("get_load_forecast", {}),
+            ("get_load_forecast_15_min", {}),
+            ("get_load_forecast_5_min", {}),
+            ("get_load_forecast_day_ahead", {}),
+            ("get_load_forecast_seven_day_ahead", {}),
+            ("get_load_forecast_two_day_ahead", {}),
+            ("get_load_hourly", {}),
             ("get_nomogram_branch_shadow_price_forecast_15_min", {}),
             ("get_nomogram_branch_shadow_prices_day_ahead_hourly", {}),
             ("get_nomogram_branch_shadow_prices_hasp_hourly", {}),
+            ("get_price_corrections", {}),
             ("get_renewables_forecast_dam", {}),
             ("get_renewables_forecast_hasp", {}),
             ("get_renewables_forecast_rtd", {}),
@@ -414,6 +436,44 @@ class TestCAISO(BaseTestISO):
                 self.iso.get_price_corrections(date="2030-07-01")
 
         assert "OASIS error" in caplog.text
+
+    @pytest.mark.parametrize(
+        "file_name,contents,rows",
+        [
+            # A data file whose bytes happen to contain ".xml" is still data
+            ("20261223_PRC_HASP_LMP.csv", b"NODE,MW\nA.xml,1.5\nB,2.5\n", 2),
+            # OASIS answers a request it has no data for with an XML document
+            ("INVALID_REQUEST.xml", b"<m:ERR_CODE>1000</m:ERR_CODE>", None),
+        ],
+    )
+    def test_oasis_error_document_is_told_by_its_file_name(
+        self,
+        monkeypatch,
+        file_name,
+        contents,
+        rows,
+    ):
+        archive = io.BytesIO()
+        with ZipFile(archive, "w") as report:
+            report.writestr(file_name, contents)
+        response = Mock(
+            status_code=200,
+            content=archive.getvalue(),
+            headers={"Content-Disposition": "attachment; filename=report.zip;"},
+        )
+        monkeypatch.setattr(requests, "get", Mock(return_value=response))
+
+        df = self.iso._get_oasis(
+            config={"path": "SingleZip", "queryname": "PRC_HASP_LMP"},
+            start=pd.Timestamp("2026-12-23", tz=self.iso.default_timezone),
+            end=pd.Timestamp("2026-12-24", tz=self.iso.default_timezone),
+            sleep=0,
+        )
+
+        if rows is None:
+            assert df is None
+        else:
+            assert len(df) == rows
 
     def test_oasis_error_message(self):
         # As OASIS served a PRC_CORR_GRP request for a summary still being built.
@@ -1476,7 +1536,6 @@ class TestCAISO(BaseTestISO):
         assert np.allclose(df["LMP"], components, atol=0.01)
 
     def test_get_lmp_day_ahead_hourly_of_all_nodes_historical(self):
-        # OASIS leaves the GHG component out of the all-node file for older days
         start = pd.Timestamp(HISTORICAL_START, tz=self.iso.default_timezone)
         end = start + pd.Timedelta(hours=1)
         with caiso_vcr.use_cassette(
@@ -1487,7 +1546,6 @@ class TestCAISO(BaseTestISO):
         assert df.columns.tolist() == self.lmp_cols
         assert df["Interval Start"].min() == start
         assert df["Location"].nunique() > 8_000
-        assert df["GHG"].isna().all()
         assert df[["LMP", "Energy", "Congestion", "Loss"]].notna().all().all()
 
     # all nodes having problems
@@ -2979,3 +3037,753 @@ class TestDailyFilesAfterMidnight:
         with time_machine.travel(self.day + pd.Timedelta(minutes=2), tick=False):
             with pytest.raises(NoDataFoundException):
                 self.iso.get_seven_day_resource_adequacy_outlook("today")
+
+
+def _pacific(*times: str) -> list[pd.Timestamp]:
+    return [pd.Timestamp(time).tz_convert(CAISO.default_timezone) for time in times]
+
+
+class TestOasisParsing:
+    """Parsing of OASIS responses, served from constructed frames."""
+
+    @pytest.fixture
+    def iso(self) -> CAISO:
+        return CAISO()
+
+    def _serve(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        iso: CAISO,
+        df: pd.DataFrame,
+    ) -> Mock:
+        get_oasis_dataset = Mock(side_effect=lambda **kwargs: df.copy())
+        monkeypatch.setattr(iso, "get_oasis_dataset", get_oasis_dataset)
+        return get_oasis_dataset
+
+    @pytest.mark.parametrize(
+        "method",
+        [
+            "get_load_forecast_5_min",
+            "get_load_forecast_15_min",
+            "get_load_forecast_day_ahead",
+            "get_load_forecast_two_day_ahead",
+            "get_load_forecast_seven_day_ahead",
+            "get_load_hourly",
+            "get_renewables_hourly",
+            "get_renewables_forecast_dam",
+            "get_renewables_forecast_hasp",
+            "get_renewables_forecast_rtd",
+            "get_renewables_forecast_rtpd",
+            "get_gas_prices",
+            "get_ghg_allowance",
+            "get_ir_rc_prices",
+            "get_ir_rc_requirements_awards_dam",
+            "get_ir_rc_requirements_awards_2da",
+            "get_ir_rc_requirements_awards_3da",
+            "get_aggregated_generation_outages",
+            "get_as_prices",
+            "get_as_procurement",
+            "get_as_prices_real_time_15_min",
+            "get_tie_flows_real_time",
+            "get_tie_flows_real_time_15_min",
+            "get_nomogram_branch_shadow_prices_day_ahead_hourly",
+            "get_nomogram_branch_shadow_prices_hasp_hourly",
+            "get_nomogram_branch_shadow_price_forecast_15_min",
+            "get_interval_nomogram_branch_shadow_prices_real_time_5_min",
+            "get_intertie_constraint_shadow_prices_real_time_5_min",
+            "get_system_load_and_resource_schedules_day_ahead",
+            "get_system_load_and_resource_schedules_hasp",
+            "get_system_load_and_resource_schedules_real_time_5_min",
+            "get_system_load_and_resource_schedules_ruc",
+        ],
+    )
+    def test_no_data_raises_no_data_found(
+        self,
+        iso: CAISO,
+        method: str,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.setattr(iso, "_get_oasis", lambda *args, **kwargs: None)
+        with pytest.raises(NoDataFoundException):
+            getattr(iso, method)("2026-06-01")
+
+    def test_edam_wind_solar_forecast_no_data_raises_no_data_found(
+        self,
+        iso: CAISO,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        archive = io.BytesIO()
+        with ZipFile(archive, "w") as zip_file:
+            zip_file.writestr(
+                "forecast.xml",
+                "<m:OASISReport xmlns:m='http://www.caiso.com/soa/OASISReport_v1.xsd'>"
+                "<m:ERROR><m:ERR_CODE>1000</m:ERR_CODE>"
+                "<m:ERR_DESC>No data returned for the specified selection</m:ERR_DESC>"
+                "</m:ERROR></m:OASISReport>",
+            )
+        response = Mock(status_code=200, content=archive.getvalue(), headers={})
+        monkeypatch.setattr(requests, "get", Mock(return_value=response))
+
+        with pytest.raises(NoDataFoundException):
+            iso.get_edam_wind_solar_forecast("2026-06-01")
+
+    @pytest.mark.parametrize(
+        "method, date, expected",
+        [
+            ("get_load_forecast_day_ahead", "2026-03-09", "2026-03-08 09:10"),
+            ("get_load_forecast_two_day_ahead", "2026-03-10", "2026-03-08 09:10"),
+            ("get_load_forecast_seven_day_ahead", "2026-03-15", "2026-03-08 09:10"),
+            ("get_load_forecast_day_ahead", "2026-11-02", "2026-11-01 09:10"),
+        ],
+    )
+    def test_load_forecast_publish_time_around_dst_change(
+        self,
+        iso: CAISO,
+        method: str,
+        date: str,
+        expected: str,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        start = pd.Timestamp(date, tz=iso.default_timezone)
+        self._serve(
+            monkeypatch,
+            iso,
+            pd.DataFrame(
+                {
+                    "Interval Start": [start],
+                    "Interval End": [start + pd.Timedelta(hours=1)],
+                    "TAC_AREA_NAME": ["CA ISO-TAC"],
+                    "MW": [20000.0],
+                },
+            ),
+        )
+        df = getattr(iso, method)(date)
+        assert df["Publish Time"].tolist() == [
+            pd.Timestamp(expected, tz=iso.default_timezone),
+        ]
+
+    @pytest.mark.parametrize(
+        "date, oasis_end",
+        [
+            ("2026-03-08", "2026-03-09 06:00Z"),
+            ("2026-11-01", "2026-11-02 09:00Z"),
+            ("2026-11-02", "2026-11-03 08:00Z"),
+        ],
+    )
+    def test_ghg_allowance_day_ends_at_midnight_on_dst_change(
+        self,
+        iso: CAISO,
+        date: str,
+        oasis_end: str,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        # The ends are the ones OASIS reports
+        start = pd.Timestamp(date, tz=iso.default_timezone)
+        self._serve(
+            monkeypatch,
+            iso,
+            pd.DataFrame(
+                {
+                    "Time": [start],
+                    "Interval Start": [start],
+                    "Interval End": _pacific(oasis_end),
+                    "GHG_PRC_IDX": [32.71],
+                },
+            ),
+        )
+        df = iso.get_ghg_allowance(date)
+        assert df["Interval End"].tolist() == [start + pd.DateOffset(days=1)]
+
+    def _renewables(self, start: pd.Timestamp, hubs: list[str]) -> pd.DataFrame:
+        return pd.DataFrame(
+            {
+                "Interval Start": start,
+                "Interval End": start + pd.Timedelta(hours=1),
+                "TRADING_HUB": hubs,
+                "RENEWABLE_TYPE": "Solar",
+                "MW": 100.0,
+            },
+        )
+
+    @pytest.mark.parametrize("date", ["2026-03-08", "2026-11-01"])
+    def test_renewables_forecast_dam_publish_time_on_dst_change(
+        self,
+        iso: CAISO,
+        date: str,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        start = pd.Timestamp(f"{date} 12:00", tz=iso.default_timezone)
+        self._serve(monkeypatch, iso, self._renewables(start, ["NP15"]))
+        with time_machine.travel(start + pd.DateOffset(days=5), tick=False):
+            df = iso.get_renewables_forecast_dam(date)
+
+        publish_day = pd.Timestamp(date) - pd.Timedelta(days=1)
+        assert (
+            df["Publish Time"]
+            == (publish_day + pd.Timedelta(hours=7)).tz_localize(iso.default_timezone)
+        ).all()
+
+    def test_renewables_caiso_total_leaves_out_other_balancing_areas(
+        self,
+        iso: CAISO,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        start = pd.Timestamp("2026-11-01 12:00", tz=iso.default_timezone)
+        self._serve(
+            monkeypatch,
+            iso,
+            self._renewables(start, ["NP15", "SP15", "ZP26", "AVA_"]),
+        )
+        df = iso.get_renewables_hourly("2026-11-01").set_index("Location")
+        assert df.loc["CAISO", "Solar"] == 300
+        assert df.loc["AVA_", "Solar"] == 100
+
+    @pytest.mark.parametrize(
+        "dataset",
+        ["schedule_by_tie", "tie_schedule_day_ahead_hourly"],
+    )
+    @pytest.mark.parametrize(
+        "date, end, days",
+        [
+            ("2026-10-31", "2026-11-04", 4),
+            ("2026-03-07", "2026-03-10", 3),
+            ("2026-12-25 06:00", "2026-12-26 09:00", 2),
+        ],
+    )
+    def test_group_dataset_returns_each_operating_day_once(
+        self,
+        iso: CAISO,
+        dataset: str,
+        date: str,
+        end: str,
+        days: int,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        # OASIS answers a group request with the operating day that holds its start
+        def serve(url: str, **kwargs: Any) -> requests.Response:
+            start = pd.Timestamp(url.split("startdatetime=")[1].split("&")[0])
+            day = start.tz_convert(iso.default_timezone).normalize()
+            starts = pd.date_range(
+                day,
+                day + pd.DateOffset(days=1),
+                freq="h",
+                inclusive="left",
+            ).tz_convert("UTC")
+            rows = pd.DataFrame(
+                {
+                    "INTERVALSTARTTIME_GMT": starts,
+                    "INTERVALENDTIME_GMT": starts + pd.Timedelta(hours=1),
+                },
+            )
+            contents = io.BytesIO()
+            with ZipFile(contents, "w") as archive:
+                archive.writestr("rows.csv", rows.to_csv(index=False))
+            response = requests.Response()
+            response.status_code = 200
+            response.headers["Content-Disposition"] = "inline; filename=rows.zip;"
+            response._content = contents.getvalue()
+            return response
+
+        monkeypatch.setattr(caiso.requests, "get", serve)
+        df = iso.get_oasis_dataset(dataset, date, end=end, raw_data=False, sleep=0)
+        first = pd.Timestamp(date, tz=iso.default_timezone).normalize()
+        assert df["Interval Start"].tolist() == list(
+            pd.date_range(
+                first,
+                first + pd.DateOffset(days=days),
+                freq="h",
+                inclusive="left",
+            ),
+        )
+
+    def test_public_bids_interval_end(
+        self,
+        iso: CAISO,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        contents = io.BytesIO()
+        with ZipFile(contents, "w") as archive:
+            archive.writestr(
+                "20260810_20260810_PUB_BID_DAM_v3.csv",
+                "STARTTIME_GMT,STOPTIME_GMT,MARKETPRODUCTTYPE\n"
+                "2026-08-10T07:00:00-00:00,2026-08-11T07:00:00-00:00,IRD\n",
+            )
+        response = requests.Response()
+        response.status_code = 200
+        response.headers["Content-Disposition"] = "inline; filename=bids.zip;"
+        response._content = contents.getvalue()
+        monkeypatch.setattr(caiso.requests, "get", lambda url, **kwargs: response)
+        df = iso.get_oasis_dataset("public_bids", "2026-08-10", raw_data=False, sleep=0)
+        assert df["Interval Start"].tolist() == [
+            pd.Timestamp("2026-08-10", tz=iso.default_timezone),
+        ]
+        assert df["Interval End"].tolist() == [
+            pd.Timestamp("2026-08-11", tz=iso.default_timezone),
+        ]
+
+    @pytest.mark.parametrize("hours_late", [0, 1])
+    @pytest.mark.parametrize(
+        "date, end, expected_hours",
+        [
+            ("2025-11-24", None, 24),
+            ("2026-11-01", None, 25),
+            ("2025-11-24", "2026-01-26", 63 * 24),
+            ("2025-11-24 06:00", "2025-11-24 09:00", 3),
+        ],
+    )
+    def test_renewables_hourly_covers_the_requested_window(
+        self,
+        iso: CAISO,
+        date: str,
+        end: str | None,
+        expected_hours: int,
+        hours_late: int,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        # For some days OASIS reads the window an hour late, within the days asked for
+        def serve(
+            dataset: str,
+            date: str | pd.Timestamp,
+            end: str | pd.Timestamp | None,
+            **kwargs: Any,
+        ) -> pd.DataFrame:
+            date = utils._handle_date(date, iso.default_timezone)
+            end = utils._handle_date(end, iso.default_timezone)
+            end = end or date + pd.DateOffset(days=1)
+            late = pd.Timedelta(hours=hours_late)
+            last_midnight = (end - pd.Timedelta(hours=1)).normalize()
+            starts = pd.date_range(date + late, end + late, freq="h", inclusive="left")
+            starts = starts[starts < last_midnight + pd.DateOffset(days=1)]
+            return pd.concat([self._renewables(start, ["NP15"]) for start in starts])
+
+        monkeypatch.setattr(iso, "get_oasis_dataset", serve)
+        df = iso.get_renewables_hourly(date, end=end)
+        starts = df.loc[df["Location"] == "NP15", "Interval Start"]
+        assert starts.tolist() == list(
+            pd.date_range(
+                pd.Timestamp(date, tz=iso.default_timezone),
+                periods=expected_hours,
+                freq="h",
+            ),
+        )
+
+    @pytest.mark.parametrize(
+        "start, end, midnights",
+        [
+            ("2026-10-31", "2026-11-03", ["2026-11-01", "2026-11-02"]),
+            ("2026-03-07", "2026-03-10", ["2026-03-08", "2026-03-09"]),
+        ],
+    )
+    def test_all_node_day_ahead_lmp_splits_at_local_midnight(
+        self,
+        iso: CAISO,
+        start: str,
+        end: str,
+        midnights: list[str],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        interval_start = pd.Timestamp(start, tz=iso.default_timezone)
+        prices = pd.DataFrame(
+            {
+                "Time": interval_start,
+                "Interval Start": interval_start,
+                "Interval End": interval_start + pd.Timedelta(hours=1),
+                "NODE": "NODE_1",
+                "LMP_TYPE": ["LMP", "MCE", "MCC", "MCL", "MGHG"],
+                "MW": 1.0,
+            },
+        )
+        get_oasis_dataset = self._serve(monkeypatch, iso, prices)
+        iso.get_lmp_day_ahead_hourly(start, end=end)
+
+        edges = [
+            pd.Timestamp(day, tz=iso.default_timezone)
+            for day in [start, *midnights, end]
+        ]
+        windows = [
+            (call.kwargs["start"], call.kwargs["end"])
+            for call in get_oasis_dataset.call_args_list
+        ]
+        assert windows == list(pairwise(edges))
+
+    def test_all_node_day_ahead_lmp_without_a_ghg_component(
+        self,
+        iso: CAISO,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        # OASIS leaves the GHG component out of the all-node file for some older days
+        interval_start = pd.Timestamp("2025-01-15 06:00", tz=iso.default_timezone)
+        prices = pd.DataFrame(
+            {
+                "Time": interval_start,
+                "Interval Start": interval_start,
+                "Interval End": interval_start + pd.Timedelta(hours=1),
+                "NODE": "NODE_1",
+                "LMP_TYPE": ["LMP", "MCE", "MCC", "MCL"],
+                "MW": [45.0, 46.0, 0.5, -1.5],
+            },
+        )
+        self._serve(monkeypatch, iso, prices)
+        df = iso.get_lmp_day_ahead_hourly(
+            interval_start,
+            end=interval_start + pd.Timedelta(hours=1),
+        )
+        assert df.columns.tolist() == TestCAISO.lmp_cols
+        assert df["LMP"].tolist() == [45.0]
+        assert df["GHG"].isna().tolist() == [True]
+
+    def test_tie_flows_real_time_stops_at_the_requested_end(
+        self,
+        iso: CAISO,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        interval_start = pd.Timestamp("2026-06-01 06:00", tz=iso.default_timezone)
+        flows = pd.DataFrame(
+            {
+                "Interval Start": [interval_start],
+                "Interval End": [interval_start + pd.Timedelta(minutes=5)],
+                "TIE_NAME": ["MALIN500"],
+                "FROM_BAA": ["BPAT"],
+                "TO_BAA": ["CISO"],
+                "MARKET_TYPE": ["RTD"],
+                "DIRECTION": ["I"],
+                "VALUE": [100.0],
+            },
+        )
+        unused_columns = [
+            "Time",
+            "DATA_ITEM",
+            "OPR_DT",
+            "OPR_HR",
+            "OPR_INTERVAL",
+            "OASIS_REC_STAT",
+            "UPD_DATE",
+            "UPD_BY",
+            "GROUP",
+            "BAA_GRP_ID",
+        ]
+        flows[unused_columns] = 1
+        get_oasis_dataset = self._serve(monkeypatch, iso, flows)
+        iso.get_tie_flows_real_time("2026-06-01 06:00", end="2026-06-02 06:00")
+
+        windows = [
+            (call.kwargs["date"], call.kwargs["end"])
+            for call in get_oasis_dataset.call_args_list
+        ]
+        midnight = pd.Timestamp("2026-06-02", tz=iso.default_timezone)
+        assert windows == [
+            (interval_start, midnight),
+            (midnight, midnight + pd.Timedelta(hours=6)),
+        ]
+
+    @pytest.mark.parametrize(
+        "method",
+        [
+            "get_lmp_hasp_15_min",
+            "get_lmp_scheduling_point_tie_real_time_5_min",
+            "get_lmp_scheduling_point_tie_real_time_15_min",
+        ],
+    )
+    def test_single_day_of_hourly_limited_report_requests_every_hour(
+        self,
+        iso: CAISO,
+        method: str,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        get_oasis = Mock(return_value=None)
+        monkeypatch.setattr(iso, "_get_oasis", get_oasis)
+        with pytest.raises(NoDataFoundException):
+            getattr(iso, method)("2026-11-01")
+        assert get_oasis.call_count == 25
+
+
+class TestReportParsing:
+    """Parsing of the reports outside OASIS, served from constructed files."""
+
+    @pytest.fixture
+    def iso(self) -> CAISO:
+        return CAISO()
+
+    @pytest.mark.parametrize(
+        "method",
+        [
+            "get_curtailment",
+            "get_caiso_renewables_report",
+            "get_curtailment_legacy",
+            "get_curtailed_non_operational_generator_report",
+        ],
+    )
+    def test_missing_report_raises_no_data_found(
+        self,
+        iso: CAISO,
+        method: str,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        response = Mock(status_code=404, content=b"<html>Page not found</html>")
+        monkeypatch.setattr(requests, "get", Mock(return_value=response))
+        with pytest.raises(NoDataFoundException):
+            getattr(iso, method)(pd.Timestamp("2025-05-01", tz=iso.default_timezone))
+
+    @pytest.mark.parametrize(
+        "method",
+        [
+            "get_load",
+            "get_fuel_mix",
+            "get_storage",
+            "get_seven_day_resource_adequacy_outlook",
+        ],
+    )
+    def test_missing_outlook_file_raises_no_data_found(
+        self,
+        iso: CAISO,
+        method: str,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        response = requests.Response()
+        response.status_code = 404
+        monkeypatch.setattr(requests, "get", Mock(return_value=response))
+        with pytest.raises(NoDataFoundException):
+            getattr(iso, method)("2015-01-05")
+
+    def test_load_file_with_values_in_the_hour_that_does_not_exist(
+        self,
+        iso: CAISO,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        # Rows of the file for 2020-03-08
+        text = (
+            "Time,Day ahead forecast,Hour ahead forecast,Current demand\n"
+            "01:55,19834,19573,19622\n"
+            "02:00,,0,\n"
+            "02:55,,0,\n"
+            "03:00,19834,19573,19568\n"
+        )
+        response = Mock(status_code=200, text=text)
+        monkeypatch.setattr(requests, "get", Mock(return_value=response))
+        df = iso.get_load("2020-03-08")
+        assert df["Interval Start"].tolist() == _pacific(
+            "2020-03-08 01:55-08:00",
+            "2020-03-08 03:00-07:00",
+        )
+        assert df["Load"].tolist() == [19622, 19568]
+
+    def _serve_renewables_report(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        date: pd.Timestamp,
+    ) -> None:
+        arrays = []
+        for (
+            _,
+            timestamps,
+            _,
+            _,
+            column_mapping,
+        ) in caiso.get_dataframe_config_for_renewables_report(date, str(date.tz)):
+            for variable_name in column_mapping.values():
+                values = ", ".join(
+                    # The report holds the year-to-date values as strings
+                    f'"{value}.5"' if "monthly_ytd" in variable_name else f"{value}.5"
+                    for value in range(len(timestamps))
+                )
+                arrays.append(f"{variable_name} = [{values}],")
+        response = Mock(status_code=200, content="\n".join(arrays).encode())
+        monkeypatch.setattr(requests, "get", Mock(return_value=response))
+
+    @pytest.mark.parametrize("date", ["2026-12-01", "2026-12-20"])
+    def test_renewables_report_rolling_months_end_at_the_report_month(
+        self,
+        iso: CAISO,
+        date: str,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        day = pd.Timestamp(date, tz=iso.default_timezone)
+        self._serve_renewables_report(monkeypatch, day)
+        df = iso.get_caiso_renewables_report(day)["curtailment_percentage_monthly"]
+        assert df["Interval Start"].tolist() == list(
+            pd.date_range("2025-12-01", "2026-12-01", freq="MS", tz=day.tz),
+        )
+
+    def test_renewables_report_takes_a_date_string(
+        self,
+        iso: CAISO,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        day = pd.Timestamp("2026-12-20", tz=iso.default_timezone)
+        self._serve_renewables_report(monkeypatch, day)
+        reports = iso.get_caiso_renewables_report("2026-12-20")
+        for name, df in iso.get_caiso_renewables_report(day).items():
+            pd.testing.assert_frame_equal(reports[name], df)
+
+    def test_renewables_report_year_to_date_values_are_numbers(
+        self,
+        iso: CAISO,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        day = pd.Timestamp("2026-12-20", tz=iso.default_timezone)
+        self._serve_renewables_report(monkeypatch, day)
+        for name, df in iso.get_caiso_renewables_report(day).items():
+            values = df.drop(columns=["Interval Start", "Interval End"])
+            assert (values.dtypes == "float64").all(), name
+
+    @pytest.mark.parametrize("date", ["2026-03-08", "2026-11-01"])
+    def test_renewables_report_days_end_at_midnight_on_dst_change(
+        self,
+        iso: CAISO,
+        date: str,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        day = pd.Timestamp(date, tz=iso.default_timezone)
+        self._serve_renewables_report(monkeypatch, day)
+        reports = iso.get_caiso_renewables_report(day)
+        daily = [df for name, df in reports.items() if name.endswith("_daily")]
+        assert daily
+        for df in daily:
+            assert df["Interval End"].iloc[-1] == day + pd.DateOffset(days=1)
+
+    @pytest.mark.parametrize(
+        "date, expected_start",
+        [
+            ("2025-03-09", "2025-03-09 08:00-07:00"),
+            ("2024-11-03", "2024-11-03 08:00-08:00"),
+            ("2025-03-10", "2025-03-10 08:00-07:00"),
+        ],
+    )
+    def test_curtailment_legacy_hours_and_numbers(
+        self,
+        iso: CAISO,
+        date: str,
+        expected_start: str,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        table = [
+            [
+                "DATE",
+                "HOUR",
+                "CURT TYPE",
+                "REASON",
+                "FUEL TYPE",
+                "CURTAILED MWH",
+                "CURTAILED MW",
+            ],
+            [date, "9", "Economic", "Local", "SOLR", "12.5", ""],
+        ]
+        document = Mock()
+        document.__enter__ = lambda _: document
+        document.__exit__ = lambda *_: None
+        document.pages = [Mock(extract_tables=lambda: [table])]
+        monkeypatch.setattr(caiso.pdfplumber, "open", lambda _: document)
+        response = Mock(status_code=200, content=b"")
+        monkeypatch.setattr(requests, "get", Mock(return_value=response))
+
+        df = iso.get_curtailment_legacy(date)
+        assert df["Interval Start"].tolist() == [pd.Timestamp(expected_start)]
+        assert (df["Interval End"] - df["Interval Start"]).tolist() == [
+            pd.Timedelta(hours=1),
+        ]
+        assert df["Curtailment (MWh)"].tolist() == [12.5]
+        assert df["Curtailment (MW)"].dtype == "float64"
+
+    def test_storage_file_with_only_the_total(
+        self,
+        iso: CAISO,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        # Files from before the stand-alone and hybrid columns
+        text = "Time,Batteries\n00:00,-20\n00:05,15\n"
+        monkeypatch.setattr(requests, "get", Mock(return_value=Mock(text=text)))
+        df = iso.get_storage("2020-08-15")
+        assert df["Supply"].tolist() == [-20, 15]
+        assert df[["Stand-alone Batteries", "Hybrid Batteries"]].isna().all(axis=None)
+
+    @pytest.mark.parametrize("market", ["fmm", "ifm"])
+    def test_storage_energy_bids_above_zero_are_discharge(self, market: str) -> None:
+        # The report titles its positive bids "Discharge" and its negative bids "Charge"
+        name, periods = ("rtpd", 96) if market == "fmm" else ("ifm", 24)
+        arrays = []
+        for sign, value in [("pos", 10), ("neg", -10)]:
+            values = ", ".join([str(value)] * periods)
+            for hybrid in ["", "hybrid_"]:
+                for segment in ["ss", *range(1, 12)]:
+                    arrays.append(f"bid_{name}_{sign}_{hybrid}{segment} = [{values}],")
+        build = getattr(daily_energy_storage, f"build_storage_energy_bids_{market}")
+        day = pd.Timestamp("2026-12-20", tz=CAISO.default_timezone)
+        df = build("\n".join(arrays), day)
+
+        assert set(df["Type"]) == {"Standalone", "Hybrid"}
+        assert (df.loc[df["Operation"] == "Discharge", "MW"] > 0).all()
+        assert (df.loc[df["Operation"] == "Charge", "MW"] < 0).all()
+
+    def test_curtailed_generator_report_repeated_hour(
+        self,
+        iso: CAISO,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        # Clock times of three outages in the reports for 2023-11-05 and 2025-11-02
+        curtailments = [
+            (14561364, "00:32", "01:00"),
+            (14561364, "01:00", "01:30"),
+            (14561364, "01:00", "02:00"),
+            (14561364, "01:30", "01:00"),
+            (14572696, "00:00", "01:00"),
+            (14572696, "01:00", "02:00"),
+            (14572696, "01:00", "01:00"),
+            (18999095, "00:00", "01:11"),
+            (18999095, "01:00", "01:18"),
+            (18999095, "01:11", "01:00"),
+            (18999095, "01:18", "02:00"),
+        ]
+        report = pd.DataFrame(
+            {
+                "OUTAGE MRID": [row[0] for row in curtailments],
+                "OUTAGE STATUS": "OUT",
+                "RESOURCE NAME": "Generator",
+                "RESOURCE ID": "GENERATOR_1",
+                "OUTAGE TYPE": "FORCED",
+                "NATURE OF WORK": "AMBIENT",
+                "CURTAILMENT START DATE TIME": [
+                    pd.Timestamp(f"2023-11-05 {row[1]}") for row in curtailments
+                ],
+                "CURTAILMENT END DATE TIME": [
+                    pd.Timestamp(f"2023-11-05 {row[2]}") for row in curtailments
+                ],
+                "CURTAILMENT MW": 21.0,
+                "RESOURCE PMAX MW": 47.0,
+                "NET QUALIFYING CAPACITY MW": 5.0,
+                " ": None,
+            },
+        )
+        workbook = io.BytesIO()
+        report.to_excel(
+            workbook,
+            sheet_name="PREV_DAY_OUTAGES",
+            startrow=2,
+            startcol=1,
+            index=False,
+        )
+        response = Mock(status_code=200, content=workbook.getvalue())
+        monkeypatch.setattr(requests, "get", Mock(return_value=response))
+
+        df = iso.get_curtailed_non_operational_generator_report("2023-11-05")
+        times = list(zip(df["Curtailment Start Time"], df["Curtailment End Time"]))
+        first, second = _pacific(
+            "2023-11-05 01:00-07:00",
+            "2023-11-05 01:00-08:00",
+        )
+
+        def minutes(count: int) -> pd.Timedelta:
+            return pd.Timedelta(minutes=count)
+
+        assert times == [
+            (first - minutes(28), first),
+            (first, first + minutes(30)),
+            (second, second + minutes(60)),
+            (first + minutes(30), second),
+            (first - minutes(60), first),
+            (second, second + minutes(60)),
+            (first, second),
+            (first - minutes(60), first + minutes(11)),
+            (second, second + minutes(18)),
+            (first + minutes(11), second),
+            (second + minutes(18), second + minutes(60)),
+        ]

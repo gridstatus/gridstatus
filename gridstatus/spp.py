@@ -41,6 +41,8 @@ BAA_LOAD_THRESHOLD_MW = 5000
 # on April 1, 2026
 SWPW_FUEL_MIX_START = pd.Timestamp("2026-04-01 06:05", tz="UTC")
 
+TIE_FLOW_WINDOW_TOLERANCE = pd.Timedelta(minutes=15)
+
 MARKETPLACE_BASE_URL = "https://portal.spp.org"
 FILE_BROWSER_API_URL = "https://portal.spp.org/file-browser-api/"
 FILE_BROWSER_DOWNLOAD_URL = "https://portal.spp.org/file-browser-api/download"
@@ -212,6 +214,18 @@ def _binding_constraints_real_time_5_min_frequency(args_dict: dict) -> str:
     if not utils.is_within_last_days(start, 1, iso.default_timezone):
         return "DAY_START"
     return "5_MIN"
+
+
+def _interchange_real_time_frequency(args_dict: dict) -> pd.DateOffset | None:
+    """support_date_range frequency for SPP tie flows.
+
+    Splits at the start of each month's last day, where one monthly file ends and the
+    next begins. A recent range comes from the real-time endpoint, so it is not split.
+    """
+    iso = args_dict["self"]
+    if utils.is_within_last_days(args_dict["date"], 2, iso.default_timezone):
+        return None
+    return pd.offsets.MonthEnd(normalize=True)
 
 
 class SPP(ISOBase):
@@ -640,6 +654,15 @@ class SPP(ISOBase):
             ["Interval Start", "Interval End", "Publish Time", "BAA", "MTLF"]
         ].rename(columns={"MTLF": "Load Forecast"})
 
+    def _read_csv(self, url: str) -> pd.DataFrame:
+        """Read a file from the portal, which answers 404 when it has no such file."""
+        try:
+            return pd.read_csv(url)
+        except urllib.error.HTTPError as error:
+            if error.code == 404:
+                raise NoDataFoundException(f"No data found for {url}") from error
+            raise
+
     def _handle_dst_floor_date(
         self,
         date: pd.Timestamp,
@@ -690,7 +713,11 @@ class SPP(ISOBase):
 
         hour = floored_date.hour
         padded_hour = str(hour).zfill(2)
-        padded_hour_plus_one = str((hour + 1) % 24).zfill(2)
+        # A file is in the folder of the next clock hour. When DST starts that is 03 for
+        # the 1am files. When DST ends both 1am hours use 02.
+        next_hour = (floored_date + pd.Timedelta(hours=1)).hour
+        folder_hour = next_hour if next_hour != hour else hour + 1
+        padded_hour_plus_one = str(folder_hour).zfill(2)
 
         # Files published in the second 1am hour when DST ends have a "d" suffix,
         # 0100d through 0155d. In the 2025 archive only these "d" files remain.
@@ -702,7 +729,7 @@ class SPP(ISOBase):
         )
 
         logger.info(f"Downloading {url}")
-        df = pd.read_csv(url)
+        df = self._read_csv(url)
 
         return df, floored_date
 
@@ -1090,6 +1117,10 @@ class SPP(ISOBase):
             },
         )
 
+        # Files have the BAA since SPP's expansion into the west in spring 2026
+        if "BAA" not in df.columns:
+            df["BAA"] = BAAEnum.SPP.value
+
         df = (
             utils.move_cols_to_front(
                 df,
@@ -1217,7 +1248,7 @@ class SPP(ISOBase):
             df.groupby(["Interval Start", "Interval End"], as_index=False)[
                 self._ver_curtailment_numerical_cols
             ]
-            .sum()
+            .sum(min_count=1)
             .sort_values("Interval Start")
             .reset_index(drop=True)
         )
@@ -1240,11 +1271,14 @@ class SPP(ISOBase):
 
 
         """
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         url = f"{FILE_BROWSER_DOWNLOAD_URL}/capacity-of-generation-on-outage?path=/{date.strftime('%Y')}/{date.strftime('%m')}/Capacity-Gen-Outage-{date.strftime('%Y%m%d')}.csv"
 
         logger.info(f"Downloading {url}")
 
-        df = pd.read_csv(url)
+        df = self._read_csv(url)
 
         return self._process_capacity_of_generation_on_outage(df, publish_time=date)
 
@@ -1320,7 +1354,7 @@ class SPP(ISOBase):
         """Fetch and process a single day's VER curtailments CSV."""
         url = f"{FILE_BROWSER_DOWNLOAD_URL}/ver-curtailments?path=/{date.strftime('%Y')}/{date.strftime('%m')}/VER-Curtailments-{date.strftime('%Y%m%d')}.csv"
         logger.info(f"Downloading {url}")
-        df = pd.read_csv(url)
+        df = self._read_csv(url)
         return self._process_ver_curtailments(df)
 
     def _fetch_ver_curtailments_annual(
@@ -1331,7 +1365,12 @@ class SPP(ISOBase):
         """Fetch and process a full year's VER curtailments zip."""
         url = f"{FILE_BROWSER_DOWNLOAD_URL}/ver-curtailments?path=/{year}/{year}.zip"
         df = utils.download_csvs_from_zip_url(url, verbose=verbose)
-        return self._process_ver_curtailments(df)
+        df = self._process_ver_curtailments(df)
+
+        # Since 2022 the zip also has monthly files, which repeat the daily files
+        return df.drop_duplicates(
+            subset=["Interval Start", "Interval End", "BAA"],
+        ).reset_index(drop=True)
 
     @support_date_range("DAY_START")
     def get_ver_curtailments(
@@ -1350,6 +1389,9 @@ class SPP(ISOBase):
             date: start date
             end: end date
         """
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         df = self._fetch_ver_curtailments_daily(date)
         return self._aggregate_ver_curtailments(df)
 
@@ -1389,6 +1431,9 @@ class SPP(ISOBase):
             date: start date
             end: end date
         """
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         return self._fetch_ver_curtailments_daily(date)
 
     def get_ver_curtailments_by_baa_annual(
@@ -1458,7 +1503,9 @@ class SPP(ISOBase):
             pandas.DataFrame: Interconnection queue
         """
         raw_data = self.get_raw_interconnection_queue(verbose)
-        queue = pd.read_csv(raw_data, skiprows=1)
+        # Without the converter, the status "None" is read as a missing value
+        queue = pd.read_csv(raw_data, skiprows=1, converters={"Status": str})
+        queue["Status"] = queue["Status"].replace("", None)
 
         queue["Status (Original)"] = queue["Status"]
         completed_val = InterconnectionQueueStatus.COMPLETED.value
@@ -1471,7 +1518,12 @@ class SPP(ISOBase):
                 "IA FULLY EXECUTED/ON SUSPENSION": completed_val,
                 "IA PENDING": active_val,
                 "DISIS STAGE": active_val,
+                "DISIS PHASE TWO": active_val,
+                "FACILITY STUDY STAGE": active_val,
+                "SPECIAL STUDY": active_val,
+                "ICS": active_val,
                 "None": active_val,
+                "TERMINATED": withdrawn_val,
                 "WITHDRAWN": withdrawn_val,
             },
         )
@@ -1582,6 +1634,7 @@ class SPP(ISOBase):
         date: str | pd.Timestamp | tuple[pd.Timestamp, pd.Timestamp],
         end: str | pd.Timestamp | tuple[pd.Timestamp, pd.Timestamp] | None = None,
         verbose: bool = False,
+        use_daily_files: bool = False,
     ) -> pd.DataFrame:
         """Get LMP data by bus for the Real-Time 5 Minute Market
 
@@ -1589,17 +1642,37 @@ class SPP(ISOBase):
             date: date to get data for
             end: end date
             verbose: print url
+            use_daily_files: if True, use daily files instead of 5 minute files. SPP
+                posts a day's file about five days later. It has the intervals SPP
+                never posts as 5 minute files.
 
         NOTE: does not take a location_type argument because it always returns
         LOCATION_TYPE_BUS.
         """
-        return self._finalize_spp_df(
-            self._get_real_time_5_min_data(
+        if use_daily_files:
+            df = self._get_real_time_5_min_data_from_daily_files(
                 date,
                 end=end,
                 location_type=LOCATION_TYPE_BUS,
                 verbose=verbose,
-            ),
+            )
+            df.columns = df.columns.str.strip()
+            df = df.rename(
+                columns={
+                    "GMT Interval End": "GMTIntervalEnd",
+                    "PNODE Name": "Pnode",
+                },
+                # Interval End is the same time in Central, without an offset.
+            ).drop(columns=["Interval End"])
+        else:
+            df = self._get_real_time_5_min_data(
+                date,
+                end=end,
+                location_type=LOCATION_TYPE_BUS,
+                verbose=verbose,
+            )
+        return self._finalize_spp_df(
+            df,
             market=Markets.REAL_TIME_5_MIN,
             location_type=LOCATION_TYPE_BUS,
             verbose=verbose,
@@ -1651,12 +1724,15 @@ class SPP(ISOBase):
         Internal function that consolidates logic for getting LMP data for the
         Real-Time 5 Minute Market
         """
+        if date == "latest":
+            raise NotSupported("Latest not supported with daily files")
+
         if location_type not in self.location_types:
             raise NotSupported(f"Location type {location_type} not supported")
 
         if location_type == LOCATION_TYPE_BUS:
             endpoint = RTBM_LMP_BY_BUS
-            file_prefix = "RTBM-LMP-DAILY-B"
+            file_prefix = "RTBM-LMP-DAILY-BUS"
         else:
             endpoint = FS_RTBM_LMP_BY_LOCATION
             file_prefix = "RTBM-LMP-DAILY-SL"
@@ -1665,7 +1741,7 @@ class SPP(ISOBase):
 
         logger.info(f"Getting data for {date} from {url} (daily file)")
 
-        df = pd.read_csv(url)
+        df = self._read_csv(url)
 
         return df
 
@@ -1761,7 +1837,7 @@ class SPP(ISOBase):
 
         url = f"{FILE_BROWSER_DOWNLOAD_URL}/{endpoint}?path=/{date.strftime('%Y')}/{date.strftime('%m')}/By_Day/{file_prefix}-{date.strftime('%Y%m%d')}0100.csv"
         logger.info(f"Downloading {url}")
-        df = pd.read_csv(url)
+        df = self._read_csv(url)
         return df
 
     def _finalize_spp_df(
@@ -1976,7 +2052,7 @@ class SPP(ISOBase):
 
         url = self._format_daily_mcp_url(date, end)
         logger.info(f"Downloading {url}")
-        df = pd.read_csv(url)
+        df = self._read_csv(url)
 
         df.columns = df.columns.str.strip()
 
@@ -2083,14 +2159,12 @@ class SPP(ISOBase):
             pd.DataFrame: Day Ahead Marginal Clearing Prices
         """
         if date == "latest":
-            raise ValueError(
-                "Latest not supported for Day Ahead Marginal Clearing Prices",
-            )
+            raise NotSupported(LATEST_NOT_SUPPORTED)
 
         url = f"{FILE_BROWSER_DOWNLOAD_URL}/da-mcp?path=/{date.strftime('%Y')}/{date.strftime('%m')}/DA-MCP-{date.strftime('%Y%m%d')}0100.csv"
 
         logger.info(f"Downloading {url}")
-        df = pd.read_csv(url)
+        df = self._read_csv(url)
 
         return self._process_day_ahead_operating_reserve_prices(df)
 
@@ -2360,7 +2434,7 @@ class SPP(ISOBase):
 
         url = f"{FILE_BROWSER_DOWNLOAD_URL}/hourly-load?path=/{date.strftime('%Y')}/DAILY_HOURLY_LOAD-{date.strftime('%Y%m%d')}.csv"
         logger.info(f"Downloading {url}")
-        df = pd.read_csv(url)
+        df = self._read_csv(url)
 
         return self._process_hourly_load(df)
 
@@ -2396,7 +2470,7 @@ class SPP(ISOBase):
 
         url = f"{FILE_BROWSER_DOWNLOAD_URL}/hourly-load?path=/{date.strftime('%Y')}/DAILY_HOURLY_LOAD-{date.strftime('%Y%m%d')}.csv"
         logger.info(f"Downloading {url}")
-        df = pd.read_csv(url)
+        df = self._read_csv(url)
 
         return self._process_hourly_load_long(df)
 
@@ -2567,7 +2641,7 @@ class SPP(ISOBase):
         url = f"{FILE_BROWSER_DOWNLOAD_URL}/market-clearing-rtbm?path=/{date.strftime('%Y')}/{date.strftime('%m')}/RTBM-MC-{date.strftime('%Y%m%d')}.csv"
 
         logger.info(f"Downloading {url}")
-        df = pd.read_csv(url)
+        df = self._read_csv(url)
 
         return self._process_market_clearing(df, 5)
 
@@ -2593,7 +2667,7 @@ class SPP(ISOBase):
         url = f"{FILE_BROWSER_DOWNLOAD_URL}/market-clearing?path=/{date.strftime('%Y')}/{date.strftime('%m')}/DA-MC-{date.strftime('%Y%m%d')}0100.csv"
 
         logger.info(f"Downloading {url}")
-        df = pd.read_csv(url)
+        df = self._read_csv(url)
 
         return self._process_market_clearing(df, 60)
 
@@ -2643,12 +2717,7 @@ class SPP(ISOBase):
 
     def _process_binding_constraints_day_ahead_hourly(self, url: str) -> pd.DataFrame:
         logger.info(f"Downloading {url}...")
-        try:
-            df = pd.read_csv(url)
-        except urllib.error.HTTPError as e:
-            if e.code == 404:
-                raise NoDataFoundException(f"No data found for {url}")
-            raise
+        df = self._read_csv(url)
 
         df.columns = df.columns.str.strip()
 
@@ -2689,6 +2758,7 @@ class SPP(ISOBase):
     # files for today/yesterday and daily files for older history. Daily files
     # always return the whole local day; this method slices the result to the
     # caller's [date, end) window.
+    @support_date_range(frequency=None)
     def get_binding_constraints_real_time_5_min(
         self,
         date: str | pd.Timestamp | tuple[pd.Timestamp, pd.Timestamp],
@@ -2794,7 +2864,7 @@ class SPP(ISOBase):
         url = f"{FILE_BROWSER_DOWNLOAD_URL}/{RTBM_BINDING_CONSTRAINTS}?path=/{folder_year}/{folder_month}/By_Day/RTBM-DAILY-BC-{date.strftime('%Y%m%d')}.csv"
 
         logger.info(f"Downloading {url} (daily file)...")
-        df = pd.read_csv(url)
+        df = self._read_csv(url)
         df.columns = df.columns.str.strip()
         return self._process_binding_constraints_real_time(df)
 
@@ -2886,7 +2956,7 @@ class SPP(ISOBase):
         response.raise_for_status()
         return pd.read_csv(BytesIO(response.content))
 
-    @support_date_range("MONTH_START")
+    @support_date_range(_interchange_real_time_frequency)
     def get_interchange_real_time(
         self,
         date: str | pd.Timestamp | tuple[pd.Timestamp, pd.Timestamp],
@@ -2899,7 +2969,9 @@ class SPP(ISOBase):
         from the real-time endpoint.
 
         For historical dates, downloads monthly CSV files from the historical
-        tie flow archive.
+        tie flow archive. A single date returns the whole file that holds it, and
+        a date range returns only that range. A range that starts up to 15 minutes
+        before the real-time endpoint's window begins at the window.
 
         Data from:
         - Real-time: https://portal.spp.org/pages/integrated-marketplace-interchange-trend
@@ -2922,22 +2994,40 @@ class SPP(ISOBase):
             tz=self.default_timezone,
         )
 
+        if end is not None:
+            return self._get_tie_flow_range(
+                start,
+                end,
+                "interchange-trend",
+                self._get_historical_tie_flow,
+            )
+
         if utils.is_within_last_days(start, days=2, tz=self.default_timezone):
             df = self._read_interchange_trend("interchange-trend")
             return self._process_interchange_real_time(df)
 
-        # Historical data: download monthly CSV
-        month_str = start.strftime("%b%Y")  # e.g., "Apr2015"
-        # Starting March 2026, files use "TieFlows_SPP_" prefix
-        if start >= pd.Timestamp("2026-03-01", tz=self.default_timezone):
-            filename = f"TieFlows_SPP_{month_str}.csv"
-        else:
-            filename = f"TieFlows_{month_str}.csv"
-        url = f"{FILE_BROWSER_DOWNLOAD_URL}/historical-tie-flow?path=/{filename}"
+        return self._get_historical_tie_flow(start)
 
-        logger.info(f"Downloading {url}")
+    def _get_historical_tie_flow(self, start: pd.Timestamp) -> pd.DataFrame:
+        """The whole monthly tie flow file that holds the start date."""
+        file_month = self._tie_flow_file_month(start)
+        month_str = file_month.strftime("%b%Y")  # e.g., "Apr2015"
+        # Starting March 2026, files use "TieFlows_SPP_" prefix
+        if file_month >= pd.Timestamp("2026-03-01", tz=self.default_timezone):
+            filenames = [f"TieFlows_SPP_{month_str}.csv"]
+        else:
+            filenames = [f"TieFlows_{month_str}.csv"]
+        # The prefix changed on March 25, 2026, so that month is in two files
+        if month_str == "Mar2026":
+            filenames.insert(0, f"TieFlows_{month_str}.csv")
+        urls = [
+            f"{FILE_BROWSER_DOWNLOAD_URL}/historical-tie-flow?path=/{filename}"
+            for filename in filenames
+        ]
+
+        logger.info(f"Downloading {urls}")
         try:
-            df = pd.read_csv(url)
+            df = pd.concat([pd.read_csv(url) for url in urls], ignore_index=True)
         except urllib.error.HTTPError as e:
             if e.code == 404:
                 raise NoDataFoundException(
@@ -2959,7 +3049,7 @@ class SPP(ISOBase):
 
         return self._process_interchange_real_time(df)
 
-    @support_date_range("MONTH_START")
+    @support_date_range(_interchange_real_time_frequency)
     def get_west_interchange_real_time(
         self,
         date: str | pd.Timestamp | tuple[pd.Timestamp, pd.Timestamp],
@@ -2972,7 +3062,9 @@ class SPP(ISOBase):
         from the real-time endpoint.
 
         For historical dates, downloads monthly CSV files from the historical
-        tie flow archive.
+        tie flow archive. A single date returns the whole file that holds it, and
+        a date range returns only that range. A range that starts up to 15 minutes
+        before the real-time endpoint's window begins at the window.
 
         Data from:
         - Real-time: https://portal.spp.org/pages/integrated-marketplace-interchange-trend
@@ -2995,12 +3087,24 @@ class SPP(ISOBase):
             tz=self.default_timezone,
         )
 
+        if end is not None:
+            return self._get_tie_flow_range(
+                start,
+                end,
+                "interchange-trend-swpw",
+                self._get_west_historical_tie_flow,
+            )
+
         if utils.is_within_last_days(start, days=2, tz=self.default_timezone):
             df = self._read_interchange_trend("interchange-trend-swpw")
             return self._process_interchange_real_time(df)
 
-        # Historical data: download monthly CSV
-        month_str = start.strftime("%b%Y")  # e.g., "Apr2026"
+        return self._get_west_historical_tie_flow(start)
+
+    def _get_west_historical_tie_flow(self, start: pd.Timestamp) -> pd.DataFrame:
+        """The whole monthly tie flow file that holds the start date."""
+        file_month = self._tie_flow_file_month(start)
+        month_str = file_month.strftime("%b%Y")  # e.g., "Apr2026"
         url = (
             f"{FILE_BROWSER_DOWNLOAD_URL}/historical-tie-flow"
             f"?path=/TieFlows_SWPW_{month_str}.csv"
@@ -3030,6 +3134,60 @@ class SPP(ISOBase):
 
         return self._process_interchange_real_time(df)
 
+    def _tie_flow_file_month(self, start: pd.Timestamp) -> pd.Timestamp:
+        """First day of the month whose tie flow file holds the start date.
+
+        SPP last writes a month's file early on the month's last day, so that day is
+        in the next month's file.
+        """
+        return (start.normalize() + pd.DateOffset(days=1)).replace(day=1)
+
+    def _get_tie_flow_range(
+        self,
+        start: pd.Timestamp,
+        end: pd.Timestamp,
+        trend_chart: str,
+        get_historical_tie_flow: Callable[[pd.Timestamp], pd.DataFrame],
+    ) -> pd.DataFrame:
+        """Tie flows in [start, end): from the real-time endpoint where it has them, and
+        from the monthly files for the time before its window."""
+        tie_flows = []
+        window_start = end
+
+        # The endpoint's window starts 24 hours ago
+        if end > self.now() - pd.Timedelta(days=1):
+            window = self._process_interchange_real_time(
+                self._read_interchange_trend(trend_chart),
+            )
+            window_start = window["Time"].min()
+            tie_flows.append(window)
+
+        # The window moves every minute. A start just before it, as when polling for the
+        # last 24 hours, is not worth the download of a whole month.
+        if start < window_start - TIE_FLOW_WINDOW_TOLERANCE:
+            file_dates = [start]
+            last_date = window_start - pd.Timedelta(minutes=1)
+            if self._tie_flow_file_month(last_date) != self._tie_flow_file_month(start):
+                file_dates.append(last_date)
+            for file_date in file_dates:
+                try:
+                    historical = get_historical_tie_flow(file_date)
+                except NoDataFoundException as error:
+                    # SPP adds each day to the monthly file on the next day
+                    if not tie_flows:
+                        raise
+                    logger.warning(error)
+                else:
+                    tie_flows.append(historical[historical["Time"] < window_start])
+
+        df = pd.concat(tie_flows, ignore_index=True)
+        df = df[(df["Time"] >= start) & (df["Time"] < end)]
+        if df.empty:
+            raise NoDataFoundException(
+                f"No tie flow data found between {start} and {end}",
+            )
+        return df.sort_values(["Time", "Region"]).reset_index(drop=True)
+
     def _process_interchange_real_time(self, df: pd.DataFrame) -> pd.DataFrame:
         df["Time"] = pd.to_datetime(
             df["GMTTime"],
@@ -3041,6 +3199,9 @@ class SPP(ISOBase):
 
         # Drop rows with null timestamps (bad data in some historical files)
         df = df.dropna(subset=["Time"])
+
+        # Some historical files hold the same day twice
+        df = df.drop_duplicates()
 
         # Drop rows where all data columns are null (future forecast rows)
         data_cols = [c for c in df.columns if c != "Time"]

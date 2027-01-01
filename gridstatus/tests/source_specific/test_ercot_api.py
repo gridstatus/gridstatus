@@ -1,7 +1,9 @@
 import datetime
+import io
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
 from unittest import mock
+from zipfile import ZipFile
 
 import pandas as pd
 import pytest
@@ -21,13 +23,16 @@ from gridstatus.ercot_60d_utils import (
     DAM_LOAD_RESOURCE_AS_OFFERS_KEY,
     DAM_LOAD_RESOURCE_KEY,
     DAM_RESOURCE_AS_OFFERS_COLUMNS,
+    SCED_ESR_KEY,
     SCED_GEN_RESOURCE_KEY,
     SCED_LOAD_RESOURCE_KEY,
     SCED_SMNE_KEY,
 )
 from gridstatus.ercot_api.api_parser import VALID_VALUE_TYPES
 from gridstatus.ercot_api.ercot_api import (
+    ESR_ENDPOINT,
     HISTORICAL_DAYS_THRESHOLD,
+    APITypeEnum,
     ErcotAPI,
 )
 from gridstatus.ercot_constants import (
@@ -68,15 +73,28 @@ class TestErcotAPI(TestHelperMixin):
     @pytest.mark.parametrize(
         "method",
         [
+            "get_60_day_dam_disclosure",
+            "get_60_day_sced_disclosure",
+            "get_aggregate_gen_summary_2_day",
+            "get_aggregate_load_summary_2_day",
+            "get_aggregate_output_schedule_2_day",
             "get_as_plan",
             "get_as_prices",
+            "get_as_reports",
             "get_as_reports_dam",
             "get_as_reports_sced",
+            "get_cop_adjustment_period_snapshot_60_day",
             "get_dam_asdc_aggregated",
             "get_hourly_resource_outage_capacity",
+            "get_indicative_lmp_by_settlement_point",
             "get_lmp_by_bus",
             "get_lmp_by_bus_dam",
             "get_lmp_by_settlement_point",
+            "get_load_by_forecast_zone",
+            "get_load_by_weather_zone",
+            "get_load_distribution_factors",
+            "get_load_forecast_by_model",
+            "get_load_forecast_by_weather_zone_5_min",
             "get_mcpc_dam",
             "get_mcpc_data",
             "get_shadow_prices_dam",
@@ -199,6 +217,391 @@ class TestErcotAPI(TestHelperMixin):
             end=dst_end,
             days_to_add_if_no_end=1,
         ) == self.local_start_of_day(datetime.date(2021, 11, 7))
+
+        # 8 PM Central is already the next day in UTC
+        assert self.iso._handle_end_date(
+            date=pd.Timestamp("2025-06-01 20:00", tz=self.iso.default_timezone),
+            end=None,
+            days_to_add_if_no_end=1,
+        ) == self.local_start_of_day(datetime.date(2025, 6, 2))
+
+    # ERCOT posted one report in each of the two 1 AM hours of November 2, 2025, both
+    # at 01:55:11 local time
+    REPEATED_HOUR_PUBLISH_TIMES = [
+        pd.Timestamp("2025-11-02 06:55:11", tz="UTC"),
+        pd.Timestamp("2025-11-02 07:55:11", tz="UTC"),
+    ]
+
+    def _repeated_hour_reports(self, report: pd.DataFrame) -> pd.DataFrame:
+        report = report.assign(postDatetime="2025-11-02T01:55:11.000")
+        return pd.concat(
+            [
+                report.assign(_source_filename="1.20251102.015511.REPORT_csv.zip"),
+                report.assign(_source_filename="2.20251102.015511.REPORT_xhr_csv.zip"),
+            ],
+        )
+
+    @pytest.mark.parametrize("kind", ["wind", "solar"])
+    def test_wind_and_solar_publish_times_in_repeated_hour(self, kind):
+        columns = ["Interval Start", "Interval End", "Publish Time"]
+        report = pd.DataFrame(
+            {"DELIVERY_DATE": ["11/02/2025"], "HOUR_ENDING": [5], "DSTFlag": ["N"]},
+        )
+
+        df = getattr(self.iso, f"_handle_{kind}_actual_and_forecast_hourly")(
+            self._repeated_hour_reports(report),
+            columns=columns,
+        )
+
+        assert df["Publish Time"].tolist() == self.REPEATED_HOUR_PUBLISH_TIMES
+
+    def test_get_load_forecast_by_model_publish_times_in_repeated_hour(self):
+        zones = ["Coast", "East", "FarWest", "North", "NorthCentral"]
+        zones += ["SouthCentral", "Southern", "West", "SystemTotal"]
+        report = pd.DataFrame(
+            {
+                "DeliveryDate": ["11/02/2025"],
+                "HourEnding": ["05:00"],
+                **{zone: [1.0] for zone in zones},
+                "Model": ["E"],
+                "InUseFlag": ["Y"],
+                "DSTFlag": ["N"],
+            },
+        )
+
+        with mock.patch.object(
+            self.iso,
+            "get_historical_data",
+            return_value=self._repeated_hour_reports(report),
+        ):
+            df = self.iso.get_load_forecast_by_model("2025-11-02")
+
+        assert df["Publish Time"].tolist() == self.REPEATED_HOUR_PUBLISH_TIMES
+
+    def test_get_hourly_resource_outage_capacity_keeps_repeated_hour_reports(self):
+        report = pd.DataFrame(
+            {
+                "Date": ["11/02/2025"],
+                "HourEnding": [5],
+                "TotalResourceMW": [1],
+                "TotalIRRMW": [2],
+                "TotalNewEquipResourceMW": [3],
+            },
+        )
+
+        with mock.patch.object(
+            self.iso,
+            "get_historical_data",
+            return_value=self._repeated_hour_reports(report),
+        ):
+            df = self.iso.get_hourly_resource_outage_capacity("2025-11-02")
+
+        assert df["Publish Time"].tolist() == self.REPEATED_HOUR_PUBLISH_TIMES
+        self._check_hourly_resource_outage_capacity(df)
+
+    def test_individually_downloaded_documents_stay_with_their_post_times(self):
+        """A document the archive can't serve, which answers 400, doesn't shift or
+        stop the ones after it."""
+        documents = {}
+        for number in [1, 3]:
+            buffer = io.BytesIO()
+            with ZipFile(buffer, "w") as zip_file:
+                zip_file.writestr("report.csv", f"document\n{number}\n")
+            documents[f"https://localhost/?download={number}"] = buffer.getvalue()
+
+        def make_api_call(url, **kwargs):
+            if url not in documents:
+                raise requests.HTTPError(
+                    "400 Client Error",
+                    response=mock.Mock(status_code=400),
+                )
+            return documents[url]
+
+        iso = ErcotAPI(sleep_seconds=0)
+        links = [
+            (f"https://localhost/?download={number}", f"2026-01-0{number}T00:00:00")
+            for number in [1, 2, 3]
+        ]
+        arguments = {
+            "endpoint": "/np4-33-cd/dam_as_plan",
+            "start_date": pd.Timestamp("2026-01-01"),
+            "end_date": pd.Timestamp("2026-01-04"),
+            "bulk_download": False,
+        }
+        with (
+            mock.patch.object(iso, "_get_historical_data_links", return_value=links),
+            mock.patch.object(iso, "make_api_call", side_effect=make_api_call),
+        ):
+            df = iso.get_historical_data(**arguments, add_post_datetime=True)
+            files = iso.get_historical_data(**arguments, read_as_csv=False)
+
+        assert df["document"].tolist() == [1, 3]
+        assert df["postDatetime"].tolist() == [
+            "2026-01-01T00:00:00",
+            "2026-01-03T00:00:00",
+        ]
+        assert [file.getvalue() for file in files] == list(documents.values())
+
+    def test_hit_ercot_api_uses_the_same_api_for_every_page(self):
+        page = {
+            "_meta": {"totalPages": 2},
+            "fields": [{"name": "systemDemand"}],
+            "data": [[1.0]],
+        }
+        with mock.patch.object(
+            self.iso,
+            "make_api_call",
+            return_value=page,
+        ) as make_api_call:
+            self.iso.hit_ercot_api(ESR_ENDPOINT, api=APITypeEnum.ESR_API)
+
+        assert [call.kwargs["api"] for call in make_api_call.call_args_list] == [
+            APITypeEnum.ESR_API,
+            APITypeEnum.ESR_API,
+        ]
+
+    @pytest.mark.parametrize(
+        "method",
+        ["get_as_reports", "get_as_reports_dam", "get_as_reports_sced"],
+    )
+    def test_as_reports_without_archives_raise_no_data(self, method):
+        with (
+            mock.patch.object(self.iso, "_get_historical_data_links", return_value=[]),
+            pytest.raises(NoDataFoundException),
+        ):
+            getattr(self.iso, method)("2025-10-01")
+
+    def test_get_as_prices_without_data_raises_no_data(self):
+        columns = ["DeliveryDate", "HourEnding", "AncillaryType", "MCPC", "DSTFlag"]
+        with (
+            mock.patch.object(
+                self.iso,
+                "hit_ercot_api",
+                return_value=pd.DataFrame(columns=columns),
+            ),
+            pytest.raises(NoDataFoundException),
+        ):
+            self.iso.get_as_prices(self.local_start_of_today() + pd.DateOffset(days=20))
+
+    def test_recent_queries_without_end_ask_for_one_day(self):
+        date = self.local_start_of_today() - pd.DateOffset(days=5)
+
+        with mock.patch.object(
+            self.iso,
+            "hit_ercot_api",
+            side_effect=NoDataFoundException,
+        ) as hit_ercot_api:
+            with pytest.raises(NoDataFoundException):
+                self.iso.get_lmp_by_bus(date)
+            with pytest.raises(NoDataFoundException):
+                self.iso.get_shadow_prices_dam(date)
+
+            with pytest.raises(NoDataFoundException):
+                self.iso.get_system_load_charging_4_seconds(date)
+
+        lmp_call, shadow_prices_call, charging_call = hit_ercot_api.call_args_list
+        assert lmp_call.kwargs["SCEDTimestampTo"] == date + pd.DateOffset(days=1)
+        # The API includes the last delivery date
+        assert shadow_prices_call.kwargs["deliveryDateTo"].date() == date.date()
+        assert charging_call.kwargs["AGCExecTimeTo"] == date + pd.DateOffset(days=1)
+
+    @pytest.mark.parametrize(
+        "method, days_until_posted",
+        [
+            ("get_as_prices", -1),
+            ("get_dam_asdc_aggregated", -1),
+            ("get_lmp_by_bus_dam", -1),
+            ("get_mcpc_dam", -1),
+            ("get_shadow_prices_dam", -1),
+            ("get_spp_day_ahead_hourly", -1),
+            ("get_load_by_forecast_zone", 1),
+            ("get_load_by_weather_zone", 1),
+            ("get_aggregate_gen_summary_2_day", 2),
+            ("get_aggregate_load_summary_2_day", 2),
+            ("get_aggregate_output_schedule_2_day", 2),
+            ("get_as_reports", 2),
+            ("get_as_reports_dam", 2),
+            ("get_as_reports_sced", 2),
+            ("get_60_day_dam_disclosure", 60),
+            ("get_60_day_sced_disclosure", 60),
+            ("get_cop_adjustment_period_snapshot_60_day", 60),
+        ],
+    )
+    @pytest.mark.parametrize(
+        "date, end, first_day, last_day",
+        [
+            ("2025-11-24 00:00", "2025-11-24 02:00", "2025-11-24", "2025-11-24"),
+            ("2025-11-24 15:00", "2025-11-24 18:00", "2025-11-24", "2025-11-24"),
+            ("2025-11-24 15:00", None, "2025-11-24", "2025-11-24"),
+            ("2025-11-24 20:00", "2025-11-25 04:00", "2025-11-24", "2025-11-25"),
+            ("2025-11-24", "2025-11-26", "2025-11-24", "2025-11-25"),
+            ("2025-03-09", None, "2025-03-09", "2025-03-09"),
+        ],
+    )
+    def test_daily_reports_are_found_for_part_of_a_day(
+        self,
+        method,
+        days_until_posted,
+        date,
+        end,
+        first_day,
+        last_day,
+    ):
+        """The hour ERCOT posts a daily report has nothing to do with the hours the
+        report covers, so any part of a day finds that day's report."""
+        with (
+            mock.patch.object(
+                self.iso,
+                "_get_historical_data_links",
+                return_value=[],
+            ) as get_links,
+            pytest.raises(NoDataFoundException),
+        ):
+            getattr(self.iso, method)(date, end)
+
+        call = get_links.call_args
+        posted_from, posted_to = (
+            call.args[1:3]
+            if call.args
+            else (call.kwargs["start_date"], call.kwargs["end_date"])
+        )
+        assert posted_from == self.local_start_of_day(
+            pd.Timestamp(first_day) + pd.DateOffset(days=days_until_posted),
+        )
+        assert posted_to == self.local_start_of_day(
+            pd.Timestamp(last_day) + pd.DateOffset(days=days_until_posted + 1),
+        )
+
+    @pytest.mark.parametrize(
+        "method",
+        [
+            "get_lmp_by_bus",
+            "get_load_by_forecast_zone",
+            "get_load_by_weather_zone",
+            "get_mcpc_data",
+            "get_shadow_prices_sced",
+        ],
+    )
+    def test_answer_without_rows_raises_no_data(self, method):
+        answer = {
+            "_meta": {"totalPages": 0},
+            "fields": [{"name": "SCEDTimestamp"}, {"name": "repeatHourFlag"}],
+            "data": [],
+        }
+        with (
+            mock.patch.object(self.iso, "make_api_call", return_value=answer),
+            pytest.raises(NoDataFoundException),
+        ):
+            getattr(self.iso, method)(self.local_start_of_today())
+
+    @pytest.mark.parametrize("as_string", [True, False])
+    def test_get_historical_data_without_end_asks_for_one_day(self, as_string):
+        date = self.local_start_of_day("2026-12-24")
+        with (
+            mock.patch.object(
+                self.iso,
+                "make_api_call",
+                return_value={"_meta": {"totalPages": 1}, "archives": []},
+            ) as make_api_call,
+            pytest.raises(NoDataFoundException),
+        ):
+            self.iso.get_historical_data(
+                endpoint="/np4-33-cd/dam_as_plan",
+                start_date="2026-12-24" if as_string else date,
+            )
+
+        api_params = make_api_call.call_args.kwargs["api_params"]
+        assert api_params["postDatetimeFrom"].startswith("2026-12-24")
+        assert api_params["postDatetimeTo"].startswith("2026-12-25")
+
+    # The two 1 AM hours of November 1, 2026
+    REPEATED_HOUR_RANGES = [
+        ("2026-11-01 01:00-05:00", "2026-11-01 01:00-06:00", [0, 1]),
+        ("2026-11-01 01:00-06:00", "2026-11-01 02:00-06:00", [2, 3]),
+        ("2026-11-01 01:30-05:00", "2026-11-01 01:10-06:00", [1, 2]),
+        ("2026-11-01 00:00-05:00", "2026-11-01 01:30-05:00", [0]),
+        ("2026-11-01 00:00-05:00", "2026-11-02 00:00-06:00", [0, 1, 2, 3]),
+    ]
+
+    @pytest.mark.parametrize("date, end, expected", REPEATED_HOUR_RANGES)
+    def test_archive_documents_posted_in_the_repeated_hour(self, date, end, expected):
+        posts = [
+            ("01:05:00", "REPORT_csv"),
+            ("01:55:00", "REPORT_csv"),
+            ("01:05:00", "REPORT_xhr_csv"),
+            ("01:55:00", "REPORT_xhr_csv"),
+        ]
+
+        def make_api_call(url, api_params):
+            archives = [
+                {
+                    "friendlyName": name,
+                    "postDatetime": f"2026-11-01T{posted}.000",
+                    "_links": {"endpoint": {"href": str(number)}},
+                }
+                for number, (posted, name) in enumerate(posts)
+                if api_params["postDatetimeFrom"]
+                <= f"2026-11-01T{posted}"
+                <= api_params["postDatetimeTo"]
+            ]
+            return {"_meta": {"totalPages": 1}, "archives": archives}
+
+        time_zone = self.iso.default_timezone
+        with mock.patch.object(self.iso, "make_api_call", side_effect=make_api_call):
+            links = self.iso._get_historical_data_links(
+                "np4-732-cd",
+                pd.Timestamp(date).tz_convert(time_zone),
+                pd.Timestamp(end).tz_convert(time_zone),
+            )
+
+        assert [int(link) for link, _ in links] == expected
+
+    def test_individual_download_that_keeps_failing_raises(self):
+        def make_api_call(link, parse_json):
+            if link == "times_out":
+                raise RuntimeError("Error: Failed after 3 retries")
+            return b"content"
+
+        # Skipping the document would return the other one as if the range were
+        # complete
+        with (
+            mock.patch.object(self.iso, "make_api_call", side_effect=make_api_call),
+            mock.patch("gridstatus.ercot_api.ercot_api.time.sleep"),
+            pytest.raises(RuntimeError, match="Failed after 3 retries"),
+        ):
+            self.iso._individually_download_documents(["served", "times_out"])
+
+    @pytest.mark.parametrize("date, end, expected", REPEATED_HOUR_RANGES)
+    def test_sced_runs_in_the_repeated_hour(self, date, end, expected):
+        runs = pd.DataFrame(
+            {
+                "SCEDTimestamp": ["2026-11-01T01:05:00", "2026-11-01T01:55:00"] * 2,
+                "RepeatedHourFlag": [False, False, True, True],
+                "ElectricalBus": ["BUS"] * 4,
+                "LMP": [0.0, 1.0, 2.0, 3.0],
+            },
+        )
+
+        def hit_ercot_api(SCEDTimestampFrom, SCEDTimestampTo, **kwargs):
+            wall_clock_format = "%Y-%m-%dT%H:%M:%S"
+            return runs[
+                runs["SCEDTimestamp"].between(
+                    SCEDTimestampFrom.strftime(wall_clock_format),
+                    SCEDTimestampTo.strftime(wall_clock_format),
+                )
+            ].copy()
+
+        time_zone = self.iso.default_timezone
+        with (
+            mock.patch.object(self.iso, "_should_use_historical", return_value=False),
+            mock.patch.object(self.iso, "hit_ercot_api", side_effect=hit_ercot_api),
+        ):
+            df = self.iso.get_lmp_by_bus(
+                pd.Timestamp(date).tz_convert(time_zone),
+                pd.Timestamp(end).tz_convert(time_zone),
+            )
+
+        assert df["LMP"].tolist() == expected
 
     """get_wind_actual_and_forecast_hourly"""
 
@@ -992,6 +1395,7 @@ class TestErcotAPI(TestHelperMixin):
             "RRS",
             "ECRS",
         ]
+        assert df.dtypes["Publish Time"] == "datetime64[ns, US/Central]"
 
     @pytest.mark.integration
     def test_get_as_plan_today(self):
@@ -1369,15 +1773,9 @@ class TestErcotAPI(TestHelperMixin):
         self._check_shadow_prices_dam(df)
 
         assert df["Interval Start"].min() == self.local_start_of_today()
-        # The end date will depend on when this runs, so check if it's end of today
-        # or end of tomorrow
-        assert df["Interval End"].max() in [
-            self.local_start_of_today()
-            + pd.DateOffset(
-                days=d,
-            )
-            for d in [1, 2]
-        ]
+        assert df["Interval End"].max() == self.local_start_of_today() + pd.DateOffset(
+            days=1,
+        )
 
     @pytest.mark.integration
     def test_get_shadow_prices_dam_historical_range(self):
@@ -1463,17 +1861,52 @@ class TestErcotAPI(TestHelperMixin):
 
         self._check_shadow_prices_sced(df)
 
-        assert df["SCED Timestamp"].min() < self.local_start_of_day(past_date.date())
+        # SCED runs about every five minutes
+        first_run = df["SCED Timestamp"].min()
+        last_run = df["SCED Timestamp"].max()
+        assert past_date <= first_run < past_date + pd.Timedelta(minutes=10)
+        assert past_end_date - pd.Timedelta(minutes=10) < last_run < past_end_date
 
-        max_timestamp = df["SCED Timestamp"].max()
+    def test_get_shadow_prices_sced_historical_covers_the_requested_hours(self):
+        # ERCOT posts each hour's SCED runs five minutes after the hour ends
+        runs = pd.date_range("2025-11-23 20:00:10", "2025-11-25 04:00:10", freq="5min")
 
-        assert (
-            self.local_start_of_day(past_end_date.date())
-            - pd.DateOffset(days=1)
-            + pd.Timedelta(hours=22)
-            < max_timestamp
-            < self.local_start_of_day(past_end_date.date())
-        )
+        def get_historical_data(start_date, end_date, **kwargs):
+            posted = runs.floor("h") + pd.Timedelta(minutes=65)
+            in_window = (posted >= start_date.tz_localize(None)) & (
+                posted < end_date.tz_localize(None)
+            )
+            return pd.DataFrame(
+                {
+                    "SCEDTimeStamp": runs[in_window].strftime("%m/%d/%Y %H:%M:%S"),
+                    "RepeatedHourFlag": "N",
+                    "ConstraintID": 1,
+                    "ConstraintName": "HAINE__LA_PAL1_1",
+                    "ContingencyName": "MHARNED5",
+                    "FromStation": "LA_PALMA",
+                    "ToStation": "HAINE_DR",
+                    "FromStationkV": 138.0,
+                    "ToStationkV": 138.0,
+                },
+            )
+
+        date = self.local_start_of_day("2025-11-24")
+        with mock.patch.object(
+            self.iso,
+            "get_historical_data",
+            side_effect=get_historical_data,
+        ):
+            day = self.iso.get_shadow_prices_sced(date)
+            half_hour = self.iso.get_shadow_prices_sced(
+                date + pd.Timedelta(minutes=375),
+                date + pd.Timedelta(minutes=405),
+            )
+
+        assert len(day) == 288
+        assert day["Interval Start"].min() == date
+        assert day["Interval End"].max() == date + pd.DateOffset(days=1)
+        assert len(half_hour) == 6
+        assert half_hour["Interval Start"].min() == date + pd.Timedelta(minutes=375)
 
     @pytest.mark.parametrize(
         "first_hour_flag, repeated_hour_flag",
@@ -1781,6 +2214,68 @@ class TestErcotAPI(TestHelperMixin):
             dates = df_dict[key][column].dt.date.unique().tolist()
             assert dates == [start_date.date()]
 
+    def _sced_disclosure_document(self, names: list[str]) -> io.BytesIO:
+        buffer = io.BytesIO()
+        with ZipFile(buffer, "w") as zip_file:
+            for name in names:
+                zip_file.writestr(name, "")
+        return buffer
+
+    def _get_60_day_sced_disclosure(self, documents, parsed) -> dict[str, pd.DataFrame]:
+        with (
+            mock.patch.object(self.iso, "get_historical_data", return_value=documents),
+            mock.patch(
+                "gridstatus.ercot_api.ercot_api.Ercot._handle_60_day_sced_disclosure",
+                side_effect=parsed,
+            ),
+        ):
+            return self.iso.get_60_day_sced_disclosure("2025-12-05")
+
+    SCED_DISCLOSURE_FILES = [
+        "60d_Load_Resource_Data_in_SCED-05-FEB-26.csv",
+        "60d_SCED_Gen_Resource_Data-05-FEB-26.csv",
+        "60d_SCED_SMNE_GEN_RES-05-FEB-26.csv",
+    ]
+
+    def test_get_60_day_sced_disclosure_skips_supplemental_documents(self):
+        """ERCOT posted a document with only corrected ESR files on 2026-02-05, the
+        day it posted the disclosure for 2025-12-07."""
+        df_dict = self._get_60_day_sced_disclosure(
+            documents=[
+                self._sced_disclosure_document(
+                    [
+                        "60d_ESR_Data_in_SCED-03-FEB-26_SUPPLEMENTAL_CORRECTION.csv",
+                        "60d_ESR_Data_in_SCED-04-FEB-26_SUPPLEMENTAL_CORRECTION.csv",
+                    ],
+                ),
+                self._sced_disclosure_document(self.SCED_DISCLOSURE_FILES),
+            ],
+            parsed=[{SCED_SMNE_KEY: pd.DataFrame({"Interval Value": [1.0]})}],
+        )
+
+        assert df_dict[SCED_SMNE_KEY]["Interval Value"].tolist() == [1.0]
+
+    @pytest.mark.parametrize("newest_first", [True, False])
+    def test_get_60_day_sced_disclosure_with_different_files(self, newest_first):
+        """ERCOT added files to the disclosures over time, such as the ESR file."""
+        parsed = [
+            {
+                SCED_SMNE_KEY: pd.DataFrame({"Interval Value": [2.0]}),
+                SCED_ESR_KEY: pd.DataFrame({"SOC": [3.0]}),
+            },
+            {SCED_SMNE_KEY: pd.DataFrame({"Interval Value": [1.0]})},
+        ]
+        df_dict = self._get_60_day_sced_disclosure(
+            documents=[
+                self._sced_disclosure_document(self.SCED_DISCLOSURE_FILES)
+                for _ in parsed
+            ],
+            parsed=parsed if newest_first else parsed[::-1],
+        )
+
+        assert sorted(df_dict[SCED_SMNE_KEY]["Interval Value"]) == [1.0, 2.0]
+        assert df_dict[SCED_ESR_KEY]["SOC"].tolist() == [3.0]
+
     """get_historical_data"""
 
     @pytest.mark.integration
@@ -2084,7 +2579,7 @@ class TestErcotAPI(TestHelperMixin):
 
         assert df["Interval Start"].max() == self.local_start_of_day(
             date,
-        ) + pd.Timedelta(hours=23)
+        ) + pd.DateOffset(days=1) - pd.Timedelta(hours=1)
 
         assert df["RRS"].isnull().all()
 
@@ -2147,7 +2642,7 @@ class TestErcotAPI(TestHelperMixin):
         assert df["Interval Start"].min() == self.local_start_of_day(date)
         assert df["Interval Start"].max() == self.local_start_of_day(
             date,
-        ) + pd.Timedelta(hours=23)
+        ) + pd.DateOffset(days=1) - pd.Timedelta(hours=1)
 
     """get_system_load_charging_4_seconds"""
 

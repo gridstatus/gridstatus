@@ -1,6 +1,7 @@
 import io
 import warnings
 from typing import BinaryIO
+from urllib.error import HTTPError
 
 import numpy as np
 import pandas as pd
@@ -236,6 +237,9 @@ class ISONE(ISOBase):
     @support_date_range(frequency="DAY_START")
     def get_btm_solar(self, date, end=None, verbose=False):
         """Return BTM solar at a previous date in 5 minute intervals"""
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         df = self._get_system_load(
             date,
             end=date,
@@ -250,16 +254,42 @@ class ISONE(ISOBase):
 
         return df[["Time", "Interval Start", "Interval End", "BTM Solar"]]
 
-    @support_date_range(frequency="DAY_START")
+    @support_date_range(frequency=None)
     def get_load_forecast(self, date, end=None, verbose=False):
-        """Return forecast at a previous date"""
+        """Return forecast at a previous date
 
-        df = self._get_system_load(
-            date,
-            end=date + pd.Timedelta(days=1),
-            series="forecast",
-            verbose=verbose,
-        )
+        A single date returns that day and the next. A range excludes its end date.
+        """
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
+        if end is None:
+            requests_by_day = [(date, date + pd.DateOffset(days=1))]
+        else:
+            # The source only returns the first and last day of a longer request
+            requests_by_day = [
+                (day, day)
+                for day in pd.date_range(date.normalize(), end, inclusive="left")
+            ]
+
+        forecasts = []
+        for first_day, last_day in requests_by_day:
+            try:
+                forecasts.append(
+                    self._get_system_load(
+                        first_day,
+                        end=last_day,
+                        series="forecast",
+                        verbose=verbose,
+                    ),
+                )
+            except NoDataFoundException as error:
+                log(str(error), verbose=verbose)
+
+        if not forecasts:
+            raise NoDataFoundException(f"No load forecast found for {date.date()}")
+
+        df = pd.concat(forecasts, ignore_index=True)
 
         df["Interval Start"] = df["Time"]
         df["Interval End"] = df["Time"] + pd.Timedelta(hours=1)
@@ -427,8 +457,9 @@ class ISONE(ISOBase):
                 msg = f"Loading interval {interval}"
                 log(msg, verbose=verbose)
                 u = f"https://www.iso-ne.com/static-transform/csv/histRpts/5min-rt-prelim/lmp_5min_{date_str}_{interval}.csv"
-                # Use a try and except in case the data for previous intervals is not
-                # published yet.
+                # A four-hour file that is not published yet answers 404. Any other
+                # failure is raised, because skipping the file would return the day
+                # with four hours missing.
                 try:
                     dfs.append(
                         pd.read_csv(
@@ -438,8 +469,10 @@ class ISONE(ISOBase):
                             engine="python",
                         ),
                     )
-                except Exception as e:
-                    log(f"Failed to load {u} with {e}", verbose=verbose)
+                except HTTPError as error:
+                    if error.code != 404:
+                        raise
+                    log(f"{u} is not published yet", verbose=verbose)
 
             data_intervals = None
 
@@ -988,6 +1021,11 @@ class ISONE(ISOBase):
 
         df = _make_request(url, skiprows=[0, 1, 2, 3, 5], verbose=verbose)
 
+        if df.empty:
+            raise NoDataFoundException(
+                f"No final reserve zone prices found for {date.date()}",
+            )
+
         # Clean up column names - remove leading spaces and quotes
         df.columns = df.columns.str.strip().str.replace('"', "")
 
@@ -1084,13 +1122,16 @@ def _make_request(url, skiprows, verbose):
                 try again later",
         )
 
-    df = pd.read_csv(
-        io.StringIO(response.content.decode("utf8")),
-        skiprows=skiprows,
-        skipfooter=1,
-        engine="python",
-    ).drop_duplicates()
-    return df
+    try:
+        return pd.read_csv(
+            io.StringIO(response.content.decode("utf8")),
+            skiprows=skiprows,
+            skipfooter=1,
+            engine="python",
+        ).drop_duplicates()
+    except pd.errors.EmptyDataError as error:
+        # ISO-NE serves an empty file for a report it has not published
+        raise NoDataFoundException(f"No data found at {url}") from error
 
 
 def _make_wsclient_request(url, data, verbose=False):

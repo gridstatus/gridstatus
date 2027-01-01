@@ -13,7 +13,7 @@ def make_timestamp(time_str: str, today: pd.Timestamp, timezone: str = "US/Pacif
         hour=hour,
         minute=minute,
     )
-    ts = ts.tz_localize(timezone, ambiguous=True)
+    ts = ts.tz_localize(timezone, ambiguous=True, nonexistent="NaT")
     return ts
 
 

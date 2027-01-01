@@ -18,10 +18,18 @@ class lmp_config:
 
         @functools.wraps(func)
         def wrapper(*args, **kwargs):
+            # support_date_range accepts error, which is not in the method's signature
+            date_range_options = (
+                {"error": kwargs.pop("error")} if "error" in kwargs else {}
+            )
             bound_args = self._get_bound_args(func, args, kwargs)
             if len(args) > 0 and isinstance(args[0], ISOBase):
                 bound_args = self._verify_bound_args(bound_args)
-                return self._class_method_wrapper(func, bound_args)
+                return self._class_method_wrapper(
+                    func,
+                    bound_args,
+                    date_range_options,
+                )
             else:
                 # This is a runtime check after method is called.
                 # Possible improvement: move this to "compile"-time.
@@ -52,10 +60,10 @@ class lmp_config:
             )
 
     @staticmethod
-    def _class_method_wrapper(func, bound_args):
+    def _class_method_wrapper(func, bound_args, date_range_options):
         instance_args = bound_args.args
         instance_kwargs = bound_args.kwargs
-        return func(*instance_args, **instance_kwargs)
+        return func(*instance_args, **instance_kwargs, **date_range_options)
 
     def _verify_bound_args(self, bound_args: inspect.BoundArguments):
         """Verify date/start and market args/kwargs. Transform values and injects

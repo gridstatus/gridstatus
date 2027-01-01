@@ -8,7 +8,6 @@ from enum import StrEnum
 from zipfile import ZipFile
 
 import pandas as pd
-import pytz
 import requests
 from requests import status_codes
 from tqdm import tqdm
@@ -210,6 +209,20 @@ def is_60_day_dam_disclosure(zip_file: ZipFile) -> bool:
     )
 
 
+def is_60_day_sced_disclosure(zip_file: ZipFile) -> bool:
+    """Whether the archive document holds every file that all 60-day SCED disclosures
+    have."""
+    names = [name.replace(" ", "_") for name in zip_file.namelist()]
+    return all(
+        any(prefix in name for name in names)
+        for prefix in [
+            "60d_Load_Resource_Data_in_SCED",
+            "60d_SCED_Gen_Resource_Data",
+            "60d_SCED_SMNE_GEN_RES",
+        ]
+    )
+
+
 class ErcotAPI:
     """
     Class to authenticate with and make requests to the ERCOT Data API (api.ercot.com)
@@ -281,16 +294,75 @@ class ErcotAPI:
         if end:
             end = utils._handle_date(end, tz=self.default_timezone)
         else:
-            # Have to convert to UTC to do addition, then convert back to local time
-            # to avoid DST issues
-            end = (
-                (date.tz_convert("UTC") + pd.DateOffset(days=days_to_add_if_no_end))
-                .normalize()
-                .tz_localize(None)
-                .tz_localize(self.default_timezone)
-            )
+            end = date.normalize() + pd.DateOffset(days=days_to_add_if_no_end)
 
         return end
+
+    def _daily_report_window(
+        self,
+        date: pd.Timestamp,
+        end: pd.Timestamp | None,
+        days_until_posted: int,
+    ) -> tuple[pd.Timestamp, pd.Timestamp]:
+        """The range of post times that holds the reports for every operating day from
+        date up to end, for a report posted once a day the given number of days after
+        the operating day. Only the days matter, since the hour of the post has nothing
+        to do with the hours that the report covers."""
+        end = self._handle_end_date(date, end, days_to_add_if_no_end=1)
+        last_day = (end - pd.Timedelta(seconds=1)).normalize()
+        return (
+            date.normalize() + pd.DateOffset(days=days_until_posted),
+            last_day + pd.DateOffset(days=days_until_posted + 1),
+        )
+
+    def _is_in_repeated_hour(self, timestamp: str | pd.Timestamp) -> bool:
+        """Whether the clock shows this time twice, on the day clocks fall back."""
+        if not isinstance(timestamp, pd.Timestamp) or timestamp.tz is None:
+            return False
+        wall_clock = timestamp.tz_convert(self.default_timezone).tz_localize(None)
+        return pd.isna(wall_clock.tz_localize(self.default_timezone, ambiguous="NaT"))
+
+    def _wall_clock_range(
+        self,
+        start: str | pd.Timestamp,
+        end: str | pd.Timestamp,
+    ) -> tuple[str | pd.Timestamp, str | pd.Timestamp]:
+        """The range to ask ERCOT for, which filters on the wall clock without an
+        offset. A range that covers part of both 1 AM hours has to ask for the whole
+        hour. The answer then has rows outside of the range, which callers drop."""
+        if self._is_in_repeated_hour(start) and start.dst():
+            start = start.tz_convert("UTC").floor("h").tz_convert(start.tz)
+        if self._is_in_repeated_hour(end) and not end.dst():
+            end = end.tz_convert("UTC").floor("h").tz_convert(end.tz)
+            end += pd.Timedelta(hours=1)
+        return start, end
+
+    def _get_by_sced_timestamp(
+        self,
+        endpoint: str,
+        date: pd.Timestamp,
+        end: pd.Timestamp,
+        verbose: bool = False,
+    ) -> pd.DataFrame:
+        sced_timestamp_from, sced_timestamp_to = self._wall_clock_range(date, end)
+        return self.hit_ercot_api(
+            endpoint=endpoint,
+            page_size=DEFAULT_PAGE_SIZE,
+            verbose=verbose,
+            SCEDTimestampFrom=sced_timestamp_from,
+            SCEDTimestampTo=sced_timestamp_to,
+        )
+
+    def _keep_sced_timestamps(
+        self,
+        data: pd.DataFrame,
+        date: pd.Timestamp,
+        end: pd.Timestamp,
+    ) -> pd.DataFrame:
+        in_range = (data["SCED Timestamp"] >= date) & (data["SCED Timestamp"] < end)
+        if not in_range.any():
+            raise NoDataFoundException(f"No SCED runs from {date} to {end}")
+        return data[in_range].reset_index(drop=True)
 
     def get_token(self):
         payload = {
@@ -498,80 +570,33 @@ class ErcotAPI:
             verbose=verbose,
         )
 
-    def _determine_ambiguous_timezone_for_publish_time(
+    def _localize_publish_time(
         self,
-        post_datetime_series: pd.Series,
-        raw_data: pd.DataFrame = None,
+        post_datetimes: pd.Series,
+        source_filenames: pd.Series,
     ) -> pd.Series:
-        """
-        Determines which ambiguous timestamps should be CDT vs CST for postDatetime values.
-
-        Rule: Find all unique ambiguous timestamps (1:xx AM).
-        - Timestamps associated with rows containing "xhr" in filename/source are CST
-        - All other ambiguous timestamps are CDT
-
-        Returns a boolean Series where True means CDT and False means CST for ambiguous times.
-        """
-        post_datetime_str = post_datetime_series.astype(str)
-        ambiguous_posts = sorted(
-            [p for p in post_datetime_str.unique() if "T01:" in str(p)],
+        """Localize posted datetimes. In the repeated hour after clocks fall back, ERCOT
+        posts a second file with "xhr" in its name, sometimes at the same second. Those
+        are in standard time."""
+        posted_in_standard_time = source_filenames.astype(str).str.contains(
+            "xhr",
+            case=False,
+            regex=False,
         )
-
-        if len(ambiguous_posts) == 0:
-            return pd.Series(
-                [True] * len(post_datetime_series),
-                index=post_datetime_series.index,
-            )
-
-        result = pd.Series(
-            [True] * len(post_datetime_series),
-            index=post_datetime_series.index,
+        return pd.to_datetime(post_datetimes).dt.tz_localize(
+            self.default_timezone,
+            ambiguous=~posted_in_standard_time.to_numpy(),
         )
-
-        # Find CST timestamps by checking for "xhr" in filename
-        if (
-            raw_data is not None
-            and "postDatetime" in raw_data.columns
-            and "_source_filename" in raw_data.columns
-        ):
-            xhr_mask = (
-                raw_data["_source_filename"]
-                .astype(str)
-                .str.contains("xhr", case=False, na=False)
-            )
-            if xhr_mask.any():
-                raw_post_datetime_str = (
-                    raw_data.loc[xhr_mask, "postDatetime"].astype(str).unique()
-                )
-                # Mark rows in result that match these postDatetime values as CST
-                for xhr_post in raw_post_datetime_str:
-                    if "T01:" in str(xhr_post):
-                        result[post_datetime_str == xhr_post] = False
-
-        return result
 
     def _handle_wind_actual_and_forecast_hourly(self, data, columns, verbose=False):
-        # Store raw data before parse_doc to check for xhr in filename
-        raw_data = data.copy()
         data = Ercot().parse_doc(data, verbose=verbose)
 
-        data.columns = data.columns.str.replace("_", " ")
+        data["Publish Time"] = self._localize_publish_time(
+            data["postDatetime"],
+            data["_source_filename"],
+        )
 
-        try:
-            data["Publish Time"] = pd.to_datetime(data["postDatetime"]).dt.tz_localize(
-                self.default_timezone,
-            )
-        # NOTE: ERCOT gives ambiguous Publish Times for the DST transition
-        # Timestamps with "xhr" in filename are CST, all other ambiguous timestamps are CDT
-        except pytz.exceptions.AmbiguousTimeError:
-            ambiguous_array = self._determine_ambiguous_timezone_for_publish_time(
-                data["postDatetime"],
-                raw_data=raw_data,
-            )
-            data["Publish Time"] = pd.to_datetime(data["postDatetime"]).dt.tz_localize(
-                self.default_timezone,
-                ambiguous=ambiguous_array,
-            )
+        data.columns = data.columns.str.replace("_", " ")
 
         data = (
             utils.move_cols_to_front(
@@ -663,27 +688,14 @@ class ErcotAPI:
         )
 
     def _handle_solar_actual_and_forecast_hourly(self, data, columns, verbose=False):
-        # Store raw data before parse_doc to check for xhr in filename
-        raw_data = data.copy()
         data = Ercot().parse_doc(data, verbose=verbose)
 
-        data.columns = data.columns.str.replace("_", " ")
+        data["Publish Time"] = self._localize_publish_time(
+            data["postDatetime"],
+            data["_source_filename"],
+        )
 
-        try:
-            data["Publish Time"] = pd.to_datetime(data["postDatetime"]).dt.tz_localize(
-                self.default_timezone,
-            )
-        # NOTE: ERCOT gives ambiguous Publish Times for the DST transition
-        # Timestamps with "xhr" in filename are CST, all other ambiguous timestamps are CDT
-        except pytz.exceptions.AmbiguousTimeError:
-            ambiguous_array = self._determine_ambiguous_timezone_for_publish_time(
-                data["postDatetime"],
-                raw_data=raw_data,
-            )
-            data["Publish Time"] = pd.to_datetime(data["postDatetime"]).dt.tz_localize(
-                self.default_timezone,
-                ambiguous=ambiguous_array,
-            )
+        data.columns = data.columns.str.replace("_", " ")
 
         data = (
             utils.move_cols_to_front(
@@ -725,6 +737,9 @@ class ErcotAPI:
         Source:
             https://www.ercot.com/mp/data-products/data-product-details?id=NP4-159-CD
         """
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         end = self._handle_end_date(date, end, days_to_add_if_no_end=1)
 
         data = self.get_historical_data(
@@ -819,6 +834,9 @@ class ErcotAPI:
         Source:
             https://www.ercot.com/mp/data-products/data-product-details?id=NP3-565-CD
         """
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         end = self._handle_end_date(date, end, days_to_add_if_no_end=1)
 
         data = self.get_historical_data(
@@ -827,22 +845,15 @@ class ErcotAPI:
             end_date=end,
             verbose=verbose,
             add_post_datetime=True,
+            include_source_filename=True,
         )
 
         data = Ercot().parse_doc(data, verbose=verbose)
 
-        try:
-            publish_time = pd.to_datetime(data["postDatetime"]).dt.tz_localize(
-                self.default_timezone,
-            )
-        # The DSTFlag only applies to the Interval Start so we have to assume one way or the other in this situation.
-        except pytz.exceptions.AmbiguousTimeError:
-            publish_time = pd.to_datetime(data["postDatetime"]).dt.tz_localize(
-                self.default_timezone,
-                ambiguous=True,
-            )
-
-        data["Publish Time"] = publish_time
+        data["Publish Time"] = self._localize_publish_time(
+            data["postDatetime"],
+            data["_source_filename"],
+        )
         data = Ercot()._handle_load_forecast_by_model(data)
 
         return (
@@ -880,6 +891,9 @@ class ErcotAPI:
         Source:
             https://www.ercot.com/mp/data-products/data-product-details?id=NP3-562-CD
         """
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         end = self._handle_end_date(date, end, days_to_add_if_no_end=1)
 
         data = self.get_historical_data(
@@ -892,16 +906,9 @@ class ErcotAPI:
             bulk_download_limit=INTRA_HOUR_LOAD_FORECAST_BY_WEATHER_ZONE_DOWNLOAD_LIMIT,
         )
 
-        # In the repeated hour after clocks fall back, ERCOT posts a second file
-        # with "xhr" in its name at each wall-clock time. Those are in standard time.
-        posted_in_standard_time = (
-            data["_source_filename"]
-            .astype(str)
-            .str.contains("xhr", case=False, regex=False)
-        )
-        data["Publish Time"] = pd.to_datetime(data["postDatetime"]).dt.tz_localize(
-            self.default_timezone,
-            ambiguous=~posted_in_standard_time,
+        data["Publish Time"] = self._localize_publish_time(
+            data["postDatetime"],
+            data["_source_filename"],
         )
 
         return self.ercot._handle_load_forecast_by_weather_zone_5_min(
@@ -931,15 +938,23 @@ class ErcotAPI:
         Source:
             https://www.ercot.com/mp/data-products/data-product-details?id=NP6-345-CD
         """
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         end = self._handle_end_date(date, end, days_to_add_if_no_end=1)
 
         if self._should_use_historical(date):
+            # The archive is filtered by posted date, which runs the day after the
+            # operating day
+            posted_from, posted_to = self._daily_report_window(
+                date,
+                end,
+                days_until_posted=1,
+            )
             data = self.get_historical_data(
                 endpoint=ACTUAL_SYSTEM_LOAD_BY_WEATHER_ZONE_ENDPOINT,
-                # The archive is filtered by posted date, which runs the day
-                # after the operating day, so shift the window forward by 1 day.
-                start_date=date + pd.Timedelta(days=1),
-                end_date=end + pd.Timedelta(days=1),
+                start_date=posted_from,
+                end_date=posted_to,
                 verbose=verbose,
             )
         else:
@@ -1020,15 +1035,23 @@ class ErcotAPI:
         Source:
             https://www.ercot.com/mp/data-products/data-product-details?id=NP6-346-CD
         """
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         end = self._handle_end_date(date, end, days_to_add_if_no_end=1)
 
         if self._should_use_historical(date):
+            # The archive is filtered by posted date, which runs the day after the
+            # operating day
+            posted_from, posted_to = self._daily_report_window(
+                date,
+                end,
+                days_until_posted=1,
+            )
             data = self.get_historical_data(
                 endpoint=ACTUAL_SYSTEM_LOAD_BY_FORECAST_ZONE_ENDPOINT,
-                # The archive is filtered by posted date, which runs the day
-                # after the operating day, so shift the window forward by 1 day.
-                start_date=date + pd.Timedelta(days=1),
-                end_date=end + pd.Timedelta(days=1),
+                start_date=posted_from,
+                end_date=posted_to,
                 verbose=verbose,
             )
         else:
@@ -1111,12 +1134,16 @@ class ErcotAPI:
         end = self._handle_end_date(date, end, days_to_add_if_no_end=1)
 
         if self._should_use_historical(date):
+            # The historical API filters by posted date and this data is day-ahead
+            posted_from, posted_to = self._daily_report_window(
+                date,
+                end,
+                days_until_posted=-1,
+            )
             data = self.get_historical_data(
                 endpoint=AS_PRICES_ENDPOINT,
-                # Need to subtract 1 day because we filter by posted date in thie
-                # historical api and this data is day-ahead
-                start_date=date - pd.Timedelta(days=1),
-                end_date=end - pd.Timedelta(days=1),
+                start_date=posted_from,
+                end_date=posted_to,
                 verbose=verbose,
             )
         else:
@@ -1142,6 +1169,9 @@ class ErcotAPI:
         data: pd.DataFrame,
         verbose: bool = False,
     ) -> pd.DataFrame:
+        if data.empty:
+            raise NoDataFoundException("No ancillary services prices found")
+
         data = self.ercot.parse_doc(data, verbose=verbose)
         data = self.ercot._finalize_as_price_df(data, pivot=True)
 
@@ -1214,11 +1244,16 @@ class ErcotAPI:
         end = self._handle_end_date(date, end, days_to_add_if_no_end=1)
 
         # The archive filters by posted datetime, which is the day before the
-        # delivery date (DAM runs the day before), so shift back by one day.
+        # delivery date (DAM runs the day before).
+        posted_from, posted_to = self._daily_report_window(
+            date,
+            end,
+            days_until_posted=-1,
+        )
         data = self.get_historical_data(
             endpoint=DAM_ASDC_AGGREGATED_ENDPOINT,
-            start_date=date - pd.Timedelta(days=1),
-            end_date=end - pd.Timedelta(days=1),
+            start_date=posted_from,
+            end_date=posted_to,
             verbose=verbose,
         )
 
@@ -1236,22 +1271,18 @@ class ErcotAPI:
         Returns:
             pandas.DataFrame: A DataFrame with ancillary services reports
         """
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         # This method is not supported starting with the file published on 2025-12-08
         # (with data for 2025-12-06)
         if date >= pd.Timestamp("2025-12-06", tz=self.default_timezone):
             raise ValueError(
-                "This method is not supported starting with the file published on 2025-12-08 (with data for 2025-12-06) because the data significantly changed with the launch of ERCOT RTC+B. Please use get_reports_as_dam on or after this date.",
+                "This method is not supported starting with the file published on 2025-12-08 (with data for 2025-12-06) because the data significantly changed with the launch of ERCOT RTC+B. Please use get_as_reports_dam on or after this date.",
             )
 
-        offset = pd.DateOffset(days=2)
-
         # Published with a 2-day delay
-        report_date = date.normalize() + offset
-
-        if end:
-            end = end + offset
-        else:
-            end = self._handle_end_date(report_date, end, days_to_add_if_no_end=1)
+        report_date, end = self._daily_report_window(date, end, days_until_posted=2)
 
         links_and_posted_datetimes = self._get_historical_data_links(
             emil_id=AS_REPORTS_DAM_EMIL_ID,
@@ -1269,6 +1300,11 @@ class ErcotAPI:
             )
             for url in urls
         ]
+
+        if not dfs:
+            raise NoDataFoundException(
+                f"No {AS_REPORTS_DAM_EMIL_ID} archives found for {report_date} to {end}",
+            )
 
         return (
             pd.concat(dfs)
@@ -1296,15 +1332,8 @@ class ErcotAPI:
         if date == "latest":
             raise NotSupported(LATEST_NOT_SUPPORTED)
 
-        offset = pd.DateOffset(days=2)
-
         # Published with a 2-day delay
-        report_date = date.normalize() + offset
-
-        if end:
-            end = end + offset
-        else:
-            end = self._handle_end_date(report_date, end, days_to_add_if_no_end=1)
+        report_date, end = self._daily_report_window(date, end, days_until_posted=2)
 
         links_and_posted_datetimes = self._get_historical_data_links(
             emil_id=AS_REPORTS_DAM_EMIL_ID,
@@ -1322,6 +1351,11 @@ class ErcotAPI:
             )
             for url in urls
         ]
+
+        if not dfs:
+            raise NoDataFoundException(
+                f"No {AS_REPORTS_DAM_EMIL_ID} archives found for {report_date} to {end}",
+            )
 
         return (
             pd.concat(dfs)
@@ -1352,15 +1386,8 @@ class ErcotAPI:
         if date == "latest":
             raise NotSupported(LATEST_NOT_SUPPORTED)
 
-        offset = pd.DateOffset(days=2)
-
         # Published with a 2-day delay
-        report_date = date.normalize() + offset
-
-        if end:
-            end = end + offset
-        else:
-            end = self._handle_end_date(report_date, end, days_to_add_if_no_end=1)
+        report_date, end = self._daily_report_window(date, end, days_until_posted=2)
 
         links_and_posted_datetimes = self._get_historical_data_links(
             emil_id=AS_REPORTS_SCED_EMIL_ID,
@@ -1379,6 +1406,11 @@ class ErcotAPI:
             for url in urls
         ]
 
+        if not dfs:
+            raise NoDataFoundException(
+                f"No {AS_REPORTS_SCED_EMIL_ID} archives found for {report_date} to {end}",
+            )
+
         return pd.concat(dfs).reset_index(drop=True).sort_values("SCED Timestamp")
 
     def _get_2_day_rt_gen_load_reports(
@@ -1388,14 +1420,11 @@ class ErcotAPI:
         product: str = "gen",
         verbose: bool = False,
     ) -> pd.DataFrame:
-        offset = pd.DateOffset(days=2)
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
 
-        report_date = date.normalize() + offset
-
-        if end:
-            end = end + offset
-        else:
-            end = self._handle_end_date(report_date, end, days_to_add_if_no_end=1)
+        # Published with a 2-day delay
+        report_date, end = self._daily_report_window(date, end, days_until_posted=2)
 
         links_and_posted_datetimes = self._get_historical_data_links(
             emil_id=TWO_DAY_RT_GEN_LOAD_REPORTS_EMIL_ID,
@@ -1496,7 +1525,11 @@ class ErcotAPI:
         )
 
         df = Ercot().parse_doc(data)
-        df["Publish Time"] = pd.to_datetime(df["postDatetime"])
+        # Assume daylight time for a plan posted during the repeated hour
+        df["Publish Time"] = pd.to_datetime(df["postDatetime"]).dt.tz_localize(
+            self.default_timezone,
+            ambiguous=True,
+        )
 
         return Ercot()._handle_as_plan(df)
 
@@ -1517,7 +1550,9 @@ class ErcotAPI:
 
         end = self._handle_end_date(date, end, days_to_add_if_no_end=1)
 
-        if self._should_use_historical(date):
+        use_historical = self._should_use_historical(date)
+
+        if use_historical:
             data = self.get_historical_data(
                 endpoint=LMP_BY_SETTLEMENT_POINT_ENDPOINT,
                 start_date=date,
@@ -1525,16 +1560,11 @@ class ErcotAPI:
                 verbose=verbose,
             )
         else:
-            api_params = {
-                "SCEDTimestampFrom": date,
-                "SCEDTimestampTo": end,
-            }
-
-            data = self.hit_ercot_api(
+            data = self._get_by_sced_timestamp(
                 endpoint=LMP_BY_SETTLEMENT_POINT_ENDPOINT,
-                page_size=DEFAULT_PAGE_SIZE,
+                date=date,
+                end=end,
                 verbose=verbose,
-                **api_params,
             )
 
         if data.empty:
@@ -1543,6 +1573,9 @@ class ErcotAPI:
             )
 
         data = self.ercot._handle_lmp_df(df=data, verbose=verbose)
+
+        if not use_historical:
+            data = self._keep_sced_timestamps(data, date, end)
 
         return data.sort_values(["Interval Start", "Location"]).reset_index(drop=True)
 
@@ -1553,6 +1586,9 @@ class ErcotAPI:
         end: str | pd.Timestamp | tuple[pd.Timestamp, pd.Timestamp] | None = None,
         verbose: bool = False,
     ) -> pd.DataFrame:
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         if not end:
             end = self._handle_end_date(date, end, days_to_add_if_no_end=1)
 
@@ -1595,12 +1631,13 @@ class ErcotAPI:
             end_date=end,
             verbose=verbose,
             add_post_datetime=True,
+            include_source_filename=True,
             bulk_download=True,
         )
 
-        data["Publish Time"] = pd.to_datetime(data["postDatetime"]).dt.tz_localize(
-            self.default_timezone,
-            ambiguous="NaT",
+        data["Publish Time"] = self._localize_publish_time(
+            data["postDatetime"],
+            data["_source_filename"],
         )
 
         data = self.ercot.parse_doc(
@@ -1611,7 +1648,7 @@ class ErcotAPI:
             dst_ambiguous_default=True,
             nonexistent="NaT",
             verbose=verbose,
-        ).dropna(subset=["Interval Start", "Publish Time"])
+        ).dropna(subset=["Interval Start"])
 
         data = utils.move_cols_to_front(
             data,
@@ -1622,7 +1659,7 @@ class ErcotAPI:
             self.ercot._handle_hourly_resource_outage_capacity_df(df=data)
             .sort_values(["Interval Start", "Publish Time"])
             .reset_index(drop=True)
-            .drop(columns=["Time", "postDatetime"])
+            .drop(columns=["Time", "postDatetime", "_source_filename"])
         )
 
     @support_date_range(frequency=None)
@@ -1641,8 +1678,11 @@ class ErcotAPI:
         if date == "latest":
             raise NotSupported(LATEST_NOT_SUPPORTED)
 
-        if self._should_use_historical(date):
-            end = self._handle_end_date(date, end, days_to_add_if_no_end=1)
+        end = self._handle_end_date(date, end, days_to_add_if_no_end=1)
+
+        use_historical = self._should_use_historical(date)
+
+        if use_historical:
             data = self.get_historical_data(
                 endpoint=LMP_BY_BUS_ENDPOINT,
                 start_date=date,
@@ -1650,19 +1690,19 @@ class ErcotAPI:
                 verbose=verbose,
             )
         else:
-            api_params = {
-                "SCEDTimestampFrom": date,
-                "SCEDTimestampTo": end,
-            }
-
-            data = self.hit_ercot_api(
+            data = self._get_by_sced_timestamp(
                 endpoint=LMP_BY_BUS_ENDPOINT,
-                page_size=DEFAULT_PAGE_SIZE,
+                date=date,
+                end=end,
                 verbose=verbose,
-                **api_params,
             )
 
-        return self._handle_lmp_by_bus(data, verbose=verbose)
+        data = self._handle_lmp_by_bus(data, verbose=verbose)
+
+        if not use_historical:
+            data = self._keep_sced_timestamps(data, date, end)
+
+        return data
 
     def _handle_lmp_by_bus(self, data, verbose=False):
         data = data.rename(columns=CAPPED_TO_LEGACY_COLUMNS)
@@ -1722,12 +1762,16 @@ class ErcotAPI:
         # date plus one if it is not provided.
         end = self._handle_end_date(date, end, days_to_add_if_no_end=1)
 
-        # For historical data, we need to subtract a day because we filter by
-        # posted date and this is day-ahead data
+        # Historical data is filtered by posted date and this is day-ahead data
+        posted_from, posted_to = self._daily_report_window(
+            date,
+            end,
+            days_until_posted=-1,
+        )
         data = self.get_historical_data(
             endpoint=DAM_LMP_ENDPOINT,
-            start_date=date - pd.Timedelta(days=1),
-            end_date=end - pd.Timedelta(days=1),
+            start_date=posted_from,
+            end_date=posted_to,
             verbose=verbose,
         )
 
@@ -1767,12 +1811,16 @@ class ErcotAPI:
         end = self._handle_end_date(date, end, days_to_add_if_no_end=1)
 
         if self._should_use_historical(date):
-            # For the historical data, we need to subtract a day because we filter by
-            # posted date
+            # The historical data is filtered by posted date, a day ahead
+            posted_from, posted_to = self._daily_report_window(
+                date,
+                end,
+                days_until_posted=-1,
+            )
             data = self.get_historical_data(
                 endpoint=SHADOW_PRICES_DAM_ENDPOINT,
-                start_date=date - pd.Timedelta(days=1),
-                end_date=end - pd.Timedelta(days=1),
+                start_date=posted_from,
+                end_date=posted_to,
                 verbose=verbose,
             )
         else:
@@ -1780,7 +1828,8 @@ class ErcotAPI:
             # by delivery date
             api_params = {
                 "deliveryDateFrom": date,
-                "deliveryDateTo": end,
+                # Subtract off one second to avoid including the end date
+                "deliveryDateTo": end - pd.Timedelta(seconds=1),
             }
 
             data = self.hit_ercot_api(
@@ -1817,26 +1866,25 @@ class ErcotAPI:
         end = self._handle_end_date(date, end, days_to_add_if_no_end=1)
 
         if self._should_use_historical(date):
+            # Each file in the archive has the SCED runs of one hour and is posted
+            # five minutes after that hour ends
+            last_hour_end = end.tz_convert("UTC").ceil("h").tz_convert(end.tz)
             data = self.get_historical_data(
                 endpoint=SHADOW_PRICES_SCED_ENDPOINT,
                 start_date=date,
-                end_date=end,
+                end_date=last_hour_end + pd.Timedelta(hours=1),
                 verbose=verbose,
             )
         else:
-            api_params = {
-                "SCEDTimestampFrom": date,
-                "SCEDTimestampTo": end,
-            }
-
-            data = self.hit_ercot_api(
+            data = self._get_by_sced_timestamp(
                 endpoint=SHADOW_PRICES_SCED_ENDPOINT,
-                page_size=DEFAULT_PAGE_SIZE,
+                date=date,
+                end=end,
                 verbose=verbose,
-                **api_params,
             )
 
-        return self._handle_shadow_prices_sced(data, verbose=verbose)
+        data = self._handle_shadow_prices_sced(data, verbose=verbose)
+        return self._keep_sced_timestamps(data, date, end)
 
     def _handle_shadow_prices_sced(
         self,
@@ -1922,14 +1970,17 @@ class ErcotAPI:
 
         end = self._handle_end_date(date, end, days_to_add_if_no_end=1)
 
-        # Subtract 1 from the dates because this is published day-ahead
-        date = date - pd.Timedelta(days=1)
-        end = end - pd.Timedelta(days=1)
+        # This is published day-ahead
+        posted_from, posted_to = self._daily_report_window(
+            date,
+            end,
+            days_until_posted=-1,
+        )
 
         data = self.get_historical_data(
             endpoint=SPP_DAY_AHEAD_HOURLY,
-            start_date=date,
-            end_date=end,
+            start_date=posted_from,
+            end_date=posted_to,
             verbose=verbose,
         )
 
@@ -1988,14 +2039,11 @@ class ErcotAPI:
         NOTE: because data is delayed by 60 days, requesting data in the past 60 days
         will return no data.
         """
-        # Reports are delayed by 60 days
-        date = date + pd.DateOffset(days=60)
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
 
-        # End is required so set a default end date
-        if end:
-            end = end + pd.DateOffset(days=60)
-        else:
-            end = date + pd.DateOffset(days=1)
+        # Reports are delayed by 60 days
+        date, end = self._daily_report_window(date, end, days_until_posted=60)
 
         df_list = []
 
@@ -2035,8 +2083,21 @@ class ErcotAPI:
                 f"No 60-day DAM disclosure found for {date} to {end}",
             )
 
-        # Take the list of dictionaries and concat the dataframes for each key
-        return {key: pd.concat([d[key] for d in df_list]) for key in df_list[0]}
+        return self._concat_disclosures(df_list)
+
+    def _concat_disclosures(
+        self,
+        disclosures: list[dict[str, pd.DataFrame]],
+    ) -> dict[str, pd.DataFrame]:
+        """Concat the dataframes for each key. ERCOT added files over time, so
+        disclosures in the same range can have different keys."""
+        keys = dict.fromkeys(key for disclosure in disclosures for key in disclosure)
+        return {
+            key: pd.concat(
+                [disclosure[key] for disclosure in disclosures if key in disclosure],
+            )
+            for key in keys
+        }
 
     @support_date_range(frequency=None)
     def get_60_day_sced_disclosure(
@@ -2070,14 +2131,11 @@ class ErcotAPI:
         NOTE: because data is delayed by 60 days, requesting data in the past 60 days
         will return no data.
         """
-        # Reports are delayed by 60 days
-        date = date + pd.DateOffset(days=60)
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
 
-        # End is required so set a default end date
-        if end:
-            end = end + pd.DateOffset(days=60)
-        else:
-            end = date + pd.DateOffset(days=1)
+        # Reports are delayed by 60 days
+        date, end = self._daily_report_window(date, end, days_until_posted=60)
 
         df_list = []
 
@@ -2094,6 +2152,15 @@ class ErcotAPI:
         for bytes in data_bytes:
             zip_file = ZipFile(bytes)
 
+            # The archive also has supplemental documents that repost only some
+            # files, such as the ones posted 2026-02-05 and 2026-02-23.
+            if not is_60_day_sced_disclosure(zip_file):
+                logger.info(
+                    "Skipping a document without every 60-day SCED disclosure file: "
+                    f"{sorted(zip_file.namelist())}",
+                )
+                continue
+
             # Process load resources
             processed_files = Ercot()._handle_60_day_sced_disclosure(
                 z=zip_file,
@@ -2103,8 +2170,12 @@ class ErcotAPI:
             )
             df_list.append(processed_files)
 
-        # Take the list of dictionaries and concat the dataframes for each key
-        return {key: pd.concat([d[key] for d in df_list]) for key in df_list[0]}
+        if not df_list:
+            raise NoDataFoundException(
+                f"No 60-day SCED disclosure found for {date} to {end}",
+            )
+
+        return self._concat_disclosures(df_list)
 
     @support_date_range(frequency=None)
     def get_cop_adjustment_period_snapshot_60_day(
@@ -2113,14 +2184,11 @@ class ErcotAPI:
         end: str | pd.Timestamp = None,
         verbose: bool = False,
     ) -> pd.DataFrame:
-        # Reports are delayed by 60 days
-        date = date + pd.DateOffset(days=60)
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
 
-        # End is required so set a default end date if not provided
-        if end:
-            end = end + pd.DateOffset(days=60)
-        else:
-            end = date + pd.DateOffset(days=1)
+        # Reports are delayed by 60 days
+        date, end = self._daily_report_window(date, end, days_until_posted=60)
 
         raw_data = self.get_historical_data(
             endpoint=COP_ADJUSTMENT_PERIOD_SNAPSHOT_ENDPOINT,
@@ -2145,6 +2213,7 @@ class ErcotAPI:
         if date == "latest":
             raise NotSupported(LATEST_NOT_SUPPORTED)
 
+        end = self._handle_end_date(date, end, days_to_add_if_no_end=1)
         api_params = {"AGCExecTimeFrom": date, "AGCExecTimeTo": end}
 
         data = self.hit_ercot_api(
@@ -2217,7 +2286,7 @@ class ErcotAPI:
             start_date [datetime]: the start datetime for the historical data. Used
                 as the postDatetimeFrom query parameter.
             end_date [datetime]: the end date for the historical data. Used as the
-                postDatetimeTo query parameter.
+                postDatetimeTo query parameter. Defaults to one day after start_date.
             read_as_csv [bool]: if True, will read the data as a csv. Otherwise, will
                 return the bytes.
             add_post_datetime [bool]: if True, will add the postDatetime to the
@@ -2238,6 +2307,10 @@ class ErcotAPI:
             [pandas.DataFrame]: a dataframe of historical data when read_as_csv is
                 True. Otherwise, returns the bytes.
         """
+        if end_date is None:
+            start = utils._handle_date(start_date, tz=self.default_timezone)
+            end_date = self._handle_end_date(start, None, days_to_add_if_no_end=1)
+
         emil_id = endpoint.split("/")[1]
         logger.debug(
             f"Getting historical data for {emil_id} from {start_date} to {end_date}",
@@ -2251,7 +2324,7 @@ class ErcotAPI:
         )
         if not links_and_post_datetimes:
             raise NoDataFoundException(
-                f"No historical data links found for {endpoint} with",
+                f"No historical data links found for {endpoint} with "
                 f"time range {start_date} to {end_date}",
             )
 
@@ -2310,8 +2383,7 @@ class ErcotAPI:
         self,
         links: list[str],
         verbose: bool = False,
-    ) -> list[pd.io.common.BytesIO]:
-        retries = 0
+    ) -> list[tuple[pd.io.common.BytesIO, None] | None]:
         max_retries = 3
         documents = []
         for link in tqdm(
@@ -2321,6 +2393,7 @@ class ErcotAPI:
             disable=not verbose,
             total=len(links),
         ):
+            retries = 0
             while retries < max_retries:
                 try:
                     response = self.make_api_call(
@@ -2330,11 +2403,34 @@ class ErcotAPI:
 
                     bytes = pd.io.common.BytesIO(response)
 
-                    documents.append(bytes)
+                    # The response doesn't give the document's filename
+                    documents.append((bytes, None))
                     time.sleep(self.sleep_seconds)
                     break
 
                 except Exception as e:
+                    if (
+                        isinstance(e, requests.exceptions.HTTPError)
+                        and e.response is not None
+                        and e.response.status_code == status_codes.codes.BAD_REQUEST
+                    ):
+                        # The archive answers 400 for a document it can't serve.
+                        # Keep the documents aligned with the links.
+                        logger.warning(
+                            f"Skipping {link}, which the archive can't serve",
+                        )
+                        documents.append(None)
+                        break
+
+                    retries += 1
+                    if retries == max_retries:
+                        # Skipping the document would return the other documents
+                        # as if the range were complete.
+                        e.add_note(
+                            f"Link: {link} failed after {max_retries} attempts",
+                        )
+                        raise
+
                     if "429 Client Error" in str(e):
                         logger.info(
                             f"Rate limited. Sleeping {self.sleep_seconds * 10} seconds",
@@ -2343,13 +2439,6 @@ class ErcotAPI:
                     else:
                         logger.error(f"Link: {link} failed with error: {e}")
                         time.sleep(self.sleep_seconds)
-
-                    retries += 1
-
-            if retries == max_retries:
-                logger.error(
-                    f"Max retries reached. Link: {link} failed after {max_retries} attempts.",
-                )
 
         return documents
 
@@ -2445,9 +2534,11 @@ class ErcotAPI:
 
         page_num = 1
 
+        posted_from, posted_to = self._wall_clock_range(start_date, end_date)
+
         api_params = {
-            "postDatetimeFrom": _timestamp_parser(start_date),
-            "postDatetimeTo": _timestamp_parser(end_date),
+            "postDatetimeFrom": _timestamp_parser(posted_from),
+            "postDatetimeTo": _timestamp_parser(posted_to),
             "size": DEFAULT_HISTORICAL_SIZE,
             "page": page_num,
         }
@@ -2475,6 +2566,21 @@ class ErcotAPI:
                 archives.extend(response["archives"])
 
                 pbar.update(1)
+
+        if self._is_in_repeated_hour(start_date) or self._is_in_repeated_hour(end_date):
+            start = utils._handle_date(start_date, tz=self.default_timezone)
+            end = utils._handle_date(end_date, tz=self.default_timezone)
+            # ERCOT names documents posted in standard time in this hour "xhr"
+            archives = [
+                archive
+                for archive in archives
+                if start
+                <= pd.Timestamp(archive["postDatetime"]).tz_localize(
+                    self.default_timezone,
+                    ambiguous="xhr" not in archive["friendlyName"].lower(),
+                )
+                < end
+            ]
 
         links_and_post_datetimes = [
             (
@@ -2585,6 +2691,7 @@ class ErcotAPI:
                 response = self.make_api_call(
                     urlstring,
                     api_params=parsed_api_params,
+                    api=api,
                 )
 
                 data_results.extend(response["data"])
@@ -2593,6 +2700,11 @@ class ErcotAPI:
 
         # Capitalize the first letter of each column name but leave the rest alone
         columns = [col[:1].upper() + col[1:] for col in columns]
+
+        if not data_results:
+            raise NoDataFoundException(
+                f"No data found for {endpoint} with params {api_params}",
+            )
 
         # Strip the extra whitespace from the data
         data = pd.DataFrame(data=data_results, columns=columns)

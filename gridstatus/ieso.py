@@ -240,6 +240,10 @@ class IESO(ISOBase):
         today = utils._handle_date("today", tz=self.default_timezone)
         date = utils._handle_date(date, tz=self.default_timezone)
 
+        # An end of today includes today, as in support_date_range
+        if end == "today":
+            end = today + pd.Timedelta(days=1)
+
         if date.date() < today.date() - pd.Timedelta(
             days=MAXIMUM_DAYS_IN_PAST_FOR_COMPLETE_GENERATOR_REPORT,
         ):
@@ -291,10 +295,14 @@ class IESO(ISOBase):
             end = utils._handle_date(end, tz=self.default_timezone)
 
             return data[
-                (data["Interval Start"] >= date) & (data["Interval Start"] <= end)
+                (data["Interval Start"] >= date) & (data["Interval Start"] < end)
             ].reset_index(drop=True)
 
-        return data[data["Interval Start"] >= date].reset_index(drop=True)
+        # The historical file covers the whole year
+        next_day = date.normalize() + pd.Timedelta(days=1)
+        return data[
+            (data["Interval Start"] >= date) & (data["Interval Start"] < next_day)
+        ].reset_index(drop=True)
 
     def get_generator_report_hourly(
         self,
@@ -329,6 +337,10 @@ class IESO(ISOBase):
 
         today = utils._handle_date("today", tz=self.default_timezone)
         date = utils._handle_date(date, tz=self.default_timezone)
+
+        # An end of today includes today, as in support_date_range
+        if end == "today":
+            end = today + pd.Timedelta(days=1)
 
         if date.date() < today.date() - pd.Timedelta(
             days=MAXIMUM_DAYS_IN_PAST_FOR_COMPLETE_GENERATOR_REPORT,
@@ -552,14 +564,10 @@ class IESO(ISOBase):
                 )
 
                 # Initialize fuel type outputs
-                fuel_outputs = {
-                    "NUCLEAR": 0,
-                    "GAS": 0,
-                    "HYDRO": 0,
-                    "WIND": 0,
-                    "SOLAR": 0,
-                    "BIOFUEL": 0,
-                }
+                fuel_outputs = dict.fromkeys(
+                    ["NUCLEAR", "GAS", "HYDRO", "WIND", "SOLAR", "BIOFUEL"],
+                    float("nan"),
+                )
 
                 # Extracting output for each fuel type
                 for fuel_total in hourly_data.findall("FuelTotal", ns):
@@ -568,24 +576,22 @@ class IESO(ISOBase):
                         if fuel_total.find("Fuel", ns) is not None
                         else None
                     )
-                    output = (
-                        fuel_total.find(".//Output", ns).text
-                        if fuel_total.find(".//Output", ns) is not None
-                        else 0
-                    )
 
-                    if fuel_type in fuel_outputs:
-                        fuel_outputs[fuel_type] = float(output)
+                    # Files have had the other fuel type only since April 2025
+                    if fuel_type in fuel_outputs or fuel_type == "OTHER":
+                        fuel_outputs[fuel_type] = _safe_find_float(
+                            fuel_total,
+                            ".//Output",
+                            ns,
+                            default=float("nan"),
+                        )
 
                 # Adding the row to the data list
-                row = [date, hour] + list(fuel_outputs.values())
-                data.append(row)
-
-        columns = ["Date", "Hour"] + list(fuel_outputs.keys())
-        columns = [c.title() for c in columns]
+                data.append({"Date": date, "Hour": hour, **fuel_outputs})
 
         # Creating the DataFrame with the adjusted parsing logic
-        df = pd.DataFrame(data, columns=columns)
+        df = pd.DataFrame(data)
+        df.columns = [c.title() for c in df.columns]
         df["Interval Start"] = (
             pd.to_datetime(df["Date"])
             + pd.to_timedelta(
@@ -663,9 +669,19 @@ class IESO(ISOBase):
         end: datetime.date | datetime.datetime | None = None,
         verbose: bool = False,
     ):
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         url = f"https://reports-public.ieso.ca/public/RealtimeMktPriceYear/PUB_RealtimeMktPriceYear_{date.year}.csv"
 
-        raw_data = self._read_csv(url, skiprows=3, header=[0, 1])
+        raw_data = self._read_csv(url, skiprows=3, header=[0, 1], thousands=",")
+
+        if not isinstance(raw_data.index, pd.RangeIndex):
+            # Rows in the 2015 file end with a comma, so pandas reads the date as the
+            # index and every other column one place to the left
+            columns = raw_data.columns
+            raw_data = raw_data.reset_index().iloc[:, : len(columns)]
+            raw_data.columns = columns
 
         # Columns are multi-level
         data = raw_data.melt(
@@ -685,7 +701,12 @@ class IESO(ISOBase):
             "Price",
         ]
 
-        return self._handle_mcp_data(data)
+        data = self._handle_mcp_data(data)
+        if end is None:
+            return data
+
+        # The file covers the whole year
+        return data[(data["Interval Start"] >= date) & (data["Interval Start"] < end)]
 
     def _handle_mcp_data(self, data: pd.DataFrame) -> pd.DataFrame:
         data["Interval End"] = (
@@ -755,12 +776,10 @@ class IESO(ISOBase):
                 header=None,
                 names=["Hour Ending", "HOEP"],
             )
-        except HTTPError as e:
-            if e.code == 404:
-                raise NotSupported(
-                    f"HOEP data is not available for the requested date {date}. Try using the historical method.",
-                )
-            raise
+        except NoDataFoundException:
+            raise NoDataFoundException(
+                f"HOEP data is not available for the requested date {date}. Try using the historical method.",
+            )
 
         data["Interval End"] = (
             date.normalize().tz_localize(None)
@@ -779,11 +798,14 @@ class IESO(ISOBase):
         end: datetime.date | datetime.datetime | None = None,
         verbose: bool = False,
     ):
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         retired_data_warning()
 
         url = f"https://reports-public.ieso.ca/public/PriceHOEPPredispOR/PUB_PriceHOEPPredispOR_{date.year}.csv"
 
-        data = self._read_csv(url, skiprows=1, header=2)
+        data = self._read_csv(url, skiprows=1, header=2, thousands=",")
 
         data["Interval End"] = (
             pd.to_datetime(data["Date"]) + pd.to_timedelta(data["Hour"], unit="h")
@@ -803,9 +825,13 @@ class IESO(ISOBase):
                 "OR 10 Min non-sync",
                 "OR 30 Min",
             ]
-        ]
+        ].sort_values("Interval Start")
 
-        return data.sort_values("Interval Start")
+        if end is None:
+            return data
+
+        # The file covers the whole year
+        return data[(data["Interval Start"] >= date) & (data["Interval Start"] < end)]
 
     def _request(self, url: str, verbose: bool = False):
         logger.info(f"Fetching URL: {url}")
@@ -865,8 +891,8 @@ class IESO(ISOBase):
         """Read a CSV report, giving up when the server stops responding and trying
         again when it drops the connection.
 
-        ``pd.read_csv(url)`` opens the URL with no timeout. This raises the same
-        ``urllib.error.HTTPError`` for a missing file.
+        ``pd.read_csv(url)`` opens the URL with no timeout. This raises
+        ``NoDataFoundException`` for a missing file, as ``_request`` does.
         """
         for attempt in range(1, MAXIMUM_REQUEST_ATTEMPTS + 1):
             try:
@@ -874,6 +900,10 @@ class IESO(ISOBase):
                     content = response.read()
                 break
             except (ConnectionError, URLError) as error:
+                if isinstance(error, HTTPError) and error.code == 404:
+                    raise NoDataFoundException(
+                        f"File not found at {url}. Please check the URL.",
+                    ) from error
                 # A connection dropped while it opens is the reason of a URLError
                 dropped = isinstance(getattr(error, "reason", error), ConnectionError)
                 if not dropped or attempt == MAXIMUM_REQUEST_ATTEMPTS:
@@ -901,6 +931,9 @@ class IESO(ISOBase):
         Returns:
             pd.DataFrame: The Resource Adequacy Report df for the given date
         """
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         if last_modified:
             last_modified = utils._handle_date(last_modified, tz=self.default_timezone)
 
@@ -922,7 +955,8 @@ class IESO(ISOBase):
                 df = self._parse_resource_adequacy_report(json_data)
                 df["Last Modified"] = file_last_modified
                 dfs.append(df)
-            df = pd.concat(dfs)
+            # The unversioned file is a copy of the highest version
+            df = pd.concat(dfs).drop_duplicates()
 
         df = utils.move_cols_to_front(
             df,
@@ -959,20 +993,18 @@ class IESO(ISOBase):
         )
         dfs = []
         for json_data, file_last_modified in json_data_with_times:
-            try:
-                df = self._parse_resource_adequacy_report(json_data)
-                df["Last Modified"] = file_last_modified
-                dfs.append(df)
-            except Exception as e:
-                logger.warning(
-                    f"Failed to parse resource adequacy report: {e!s}",
-                )
-                continue
+            # A report that can't be parsed raises. Skipping it would return the
+            # later reports, and a caller that tracks the newest last modified
+            # time would never ask for it again.
+            df = self._parse_resource_adequacy_report(json_data)
+            df["Last Modified"] = file_last_modified
+            dfs.append(df)
 
         if not dfs:
             return pd.DataFrame()
 
-        df = pd.concat(dfs, ignore_index=True) if len(dfs) > 1 else dfs[0]
+        # The unversioned file is a copy of the highest version
+        df = pd.concat(dfs, ignore_index=True).drop_duplicates()
         df = utils.move_cols_to_front(
             df,
             [
@@ -1012,12 +1044,13 @@ class IESO(ISOBase):
         file_prefix = f"PUB_Adequacy3_{date_str}"
 
         r = self._request(base_url)
-        files = re.findall(f'href="({file_prefix}.*?.xml)"', r.text)
-        last_modified_times = re.findall(r"(\d{2}-\w{3}-\d{4} \d{2}:\d{2})", r.text)
-        files_and_times = zip(files, last_modified_times)
+        files_and_times = re.findall(
+            rf'<a href="({file_prefix}.*?\.xml)">.*?</a>\s+(\d{{2}}-\w{{3}}-\d{{4}} \d{{2}}:\d{{2}})',
+            r.text,
+        )
 
-        if not files:
-            raise FileNotFoundError(
+        if not files_and_times:
+            raise NoDataFoundException(
                 f"No resource adequacy files found for date {date_str}",
             )
 
@@ -1037,10 +1070,10 @@ class IESO(ISOBase):
                 f"Found {len(filtered_files)} files after last modified time {last_modified}",
             )
         else:
-            filtered_files = list(files_and_times)
+            filtered_files = files_and_times
 
         if not filtered_files:
-            raise FileNotFoundError(
+            raise NoDataFoundException(
                 f"No files found for date {date_str} after last modified time {last_modified}",
             )
 
@@ -1101,7 +1134,7 @@ class IESO(ISOBase):
         file_rows = re.findall(pattern.format(file_prefix), r.text)
 
         if not file_rows:
-            raise FileNotFoundError(
+            raise NoDataFoundException(
                 f"No resource adequacy files found for date {date_str}",
             )
 
@@ -1124,65 +1157,60 @@ class IESO(ISOBase):
             filtered_files = file_rows
 
         if not filtered_files:
-            raise FileNotFoundError(
+            raise NoDataFoundException(
                 f"No files found for date {date_str} after last modified time {last_modified}",
             )
 
         json_data_with_times = []
         max_retries = 3
-        retry_delay = 2
+
+        def fetch_with_retries(file: str) -> dict:
+            retry_delay = 2
+            for attempt in range(1, max_retries + 1):
+                try:
+                    return self._fetch_and_parse_file(base_url, file)
+                except (
+                    http.client.RemoteDisconnected,
+                    requests.exceptions.ConnectionError,
+                    requests.exceptions.Timeout,
+                ) as error:
+                    if attempt == max_retries:
+                        error.add_note(
+                            f"Failed to fetch {file} after {max_retries} attempts",
+                        )
+                        raise
+                    logger.warning(
+                        f"Connection error for file {file}: {error!s}. Retrying in {retry_delay} seconds...",
+                    )
+                    time.sleep(retry_delay)
+                    retry_delay *= 2
 
         with ThreadPoolExecutor(max_workers=min(10, len(filtered_files))) as executor:
             future_to_file = {
-                executor.submit(self._fetch_and_parse_file, base_url, file): (
-                    file,
-                    last_modified_time,
-                )
+                executor.submit(fetch_with_retries, file): (file, last_modified_time)
                 for file, last_modified_time in filtered_files
             }
 
             for future in as_completed(future_to_file):
                 file, last_modified_time = future_to_file[future]
-                retries = 0
-                while retries < max_retries:
-                    try:
-                        logger.info(f"Processing file {file}...")
-                        json_data = future.result()
-                        json_data_with_times.append(
-                            (
-                                json_data,
-                                pd.Timestamp(
-                                    last_modified_time,
-                                    tz=self.default_timezone,
-                                ),
-                            ),
-                        )
-                        break
-                    except NoDataFoundException as e:
-                        # IESO can list a report before the file is available.
-                        logger.warning(
-                            "Skipping unavailable resource adequacy file %s: %s",
-                            file,
-                            e,
-                        )
-                        break
-                    except http.client.RemoteDisconnected as e:
-                        retries += 1
-                        if retries == max_retries:
-                            logger.error(
-                                f"Remote connection closed for file {file}: {e!s}",
-                            )
-                            break
-                        logger.warning(
-                            f"Remote connection closed for file {file}: {e!s}. Retrying in {retry_delay} seconds...",
-                        )
-                        time.sleep(retry_delay)
-                        retry_delay *= 2
-                    except Exception as e:
-                        logger.error(
-                            f"Unexpected error processing file {file}: {e!s}",
-                        )
-                        break
+                try:
+                    json_data = future.result()
+                except NoDataFoundException as e:
+                    # IESO can list a report before the file is available.
+                    logger.warning(
+                        "Skipping unavailable resource adequacy file %s: %s",
+                        file,
+                        e,
+                    )
+                    continue
+                # Any other failure is raised: returning the other versions would
+                # pass this one off as missing.
+                json_data_with_times.append(
+                    (
+                        json_data,
+                        pd.Timestamp(last_modified_time, tz=self.default_timezone),
+                    ),
+                )
 
         return json_data_with_times
 
@@ -1216,7 +1244,7 @@ class IESO(ISOBase):
         file_rows = re.findall(pattern, r.text)
 
         if not file_rows:
-            raise FileNotFoundError("No resource adequacy files found")
+            raise NoDataFoundException("No resource adequacy files found")
 
         # Filter by last_modified time across all files
         if last_modified.tz is None:
@@ -1237,7 +1265,7 @@ class IESO(ISOBase):
         )
 
         if not filtered_files:
-            raise FileNotFoundError(
+            raise NoDataFoundException(
                 f"No files found after last modified time {last_modified}",
             )
 
@@ -1291,8 +1319,9 @@ class IESO(ISOBase):
                         )
                         raise
                 except Exception as e:
-                    logger.error(f"Unexpected error processing file {file}: {e!s}")
-                    break  # Don't retry for unexpected errors
+                    # Not retried, and not skipped either, for the same reason
+                    e.add_note(f"Failed to process {file}")
+                    raise
 
         return json_data_with_times
 
@@ -1774,6 +1803,10 @@ class IESO(ISOBase):
                 last_modified_time = pd.Timestamp(file_time, tz=self.default_timezone)
             else:
                 versioned_files = [f for f in files if "_v" in f]
+                if not versioned_files:
+                    raise NoDataFoundException(
+                        f"No intertie schedule flow files found for {year}",
+                    )
                 latest_file = max(
                     versioned_files,
                     key=lambda x: int(x.split("_v")[1].replace(".csv", "")),
@@ -1788,8 +1821,9 @@ class IESO(ISOBase):
                 last_modified_time = pd.Timestamp(file_time, tz=self.default_timezone)
 
             if last_modified and last_modified_time < last_modified:
-                logger.info(f"No files for year {year} modified after {last_modified}")
-                return pd.DataFrame()
+                raise NoDataFoundException(
+                    f"No files for year {year} modified after {last_modified}",
+                )
 
             logger.info(f"Fetching intertie schedule flow data from {url}")
             return self._parse_intertie_schedule_flow_file(
@@ -1815,6 +1849,11 @@ class IESO(ISOBase):
                     f"Found {len(filtered_files)} files after last modified time {last_modified}",
                 )
                 files_with_times = filtered_files
+
+            if not files_with_times:
+                raise NoDataFoundException(
+                    f"No intertie schedule flow files found for {year}",
+                )
 
             all_data = []
             for file, time in files_with_times:
@@ -2971,7 +3010,7 @@ class IESO(ISOBase):
         urls = [
             f"{file_directory}/{file}"
             for file, date_time in files_and_datetimes
-            if date <= date_time <= end
+            if date <= date_time < end
         ]
 
         if not urls:
@@ -3288,7 +3327,7 @@ class IESO(ISOBase):
         urls = [
             f"{file_directory}/{file}"
             for file, date_time in files_and_datetimes
-            if date <= date_time <= end
+            if date <= date_time < end
         ]
 
         if not urls:
@@ -3409,10 +3448,13 @@ class IESO(ISOBase):
                 url = future_to_url[future]
                 try:
                     file_data = future.result()
-                    data_list.append(file_data)
-                except Exception as e:
-                    logger.error(f"Error processing {url}: {e!s}")
-                    continue
+                except Exception as error:
+                    # Returning the other files would pass a publication off as
+                    # missing, and a caller that tracks the newest publish time
+                    # would never ask for it again.
+                    error.add_note(f"Failed to process {url}")
+                    raise
+                data_list.append(file_data)
 
         if not data_list:
             raise NoDataFoundException(error_message)
@@ -3597,23 +3639,29 @@ class IESO(ISOBase):
                 f"{PUBLIC_REPORTS_URL_PREFIX}/TxLimitsOutage3to34Days/PUB_TxLimitsOutage3to34Days.xml",
             ]
         else:
+            # Each file is named for the first day it covers, so the 3 to 34 day file
+            # published on a date is named for three days later
             urls = [
                 f"{PUBLIC_REPORTS_URL_PREFIX}/TxLimitsOutage0to2Days/PUB_TxLimitsOutage0to2Days_{date.strftime('%Y%m%d')}.xml",
-                f"{PUBLIC_REPORTS_URL_PREFIX}/TxLimitsOutage3to34Days/PUB_TxLimitsOutage3to34Days_{date.strftime('%Y%m%d')}.xml",
+                f"{PUBLIC_REPORTS_URL_PREFIX}/TxLimitsOutage3to34Days/PUB_TxLimitsOutage3to34Days_{(date + pd.DateOffset(days=3)).strftime('%Y%m%d')}.xml",
             ]
 
         data_list = []
         for url in urls:
-            xml_content = self._request(url, verbose).text
+            try:
+                xml_content = self._request(url, verbose).text
+            except NoDataFoundException:
+                # The day's 3 to 34 day file is first posted at about 8:45 AM
+                continue
             data_list.append(self._process_transmission_limits(xml_content))
 
-        data = pd.concat(data_list)
+        if not data_list:
+            raise NoDataFoundException(
+                f"No outage transmission limits files found for {date}",
+            )
 
-        # Drop rows duplicated on every column except Publish Time
-        data = data.drop_duplicates(
-            subset=[c for c in data.columns if c != "Publish Time"],
-            keep="last",
-        ).reset_index(drop=True)
+        # A limit in both files is kept once for each of their publish times
+        data = pd.concat(data_list).drop_duplicates().reset_index(drop=True)
 
         return data
 
@@ -3743,9 +3791,7 @@ class IESO(ISOBase):
         for year in range(date.year, last_year + 1):
             try:
                 years.append(self._read_load_zonal_file(f"{report_url}_{year}.csv"))
-            except HTTPError as error:
-                if error.code != 404:
-                    raise
+            except NoDataFoundException:
                 # A new year's file doesn't exist until IESO has load to put in it,
                 # and IESO removes the old year's 5-minute file in the new year. The
                 # other years' files still hold their part of the range.
@@ -3762,6 +3808,9 @@ class IESO(ISOBase):
 
     def _read_load_zonal_file(self, url: str) -> pd.DataFrame:
         df = self._read_csv(url, skiprows=3, parse_dates=["Date"])
+        if df.empty:
+            # On January 1 IESO posts the new year's file with a header and no rows
+            raise NoDataFoundException(f"IESO's file has no rows yet: {url}")
 
         interval_start = df["Date"] + pd.to_timedelta(df["Hour"] - 1, unit="h")
         interval_length = pd.Timedelta(hours=1)
@@ -3977,6 +4026,7 @@ class IESO(ISOBase):
             for json_data, last_modified_time in json_data_with_times
         ]
         df = pd.concat(dfs).reset_index(drop=True)
+        df.drop_duplicates(inplace=True)
         df = df[
             (df["Organization Type"] == "Market Participant") & (df["Type"] == "Wind")
         ].reset_index(drop=True)
@@ -4017,7 +4067,7 @@ class IESO(ISOBase):
         files_with_times = re.findall(pattern, r.text)
 
         if not files_with_times:
-            raise FileNotFoundError(
+            raise NoDataFoundException(
                 f"No variable generation forecast files found for date {date_str}",
             )
 
@@ -4061,15 +4111,19 @@ class IESO(ISOBase):
                     file, time = future_to_file[future]
                     try:
                         json_data = future.result()
-                        json_data_with_times.append(
-                            (json_data, pd.Timestamp(time, tz=self.default_timezone)),
-                        )
-                    except Exception as e:
-                        logger.error(f"Error processing file {file}: {e!s}")
+                    except Exception as error:
+                        # Returning the other versions would pass this one off as
+                        # missing
+                        error.add_note(f"Failed to process {file}")
+                        raise
+                    json_data_with_times.append(
+                        (json_data, pd.Timestamp(time, tz=self.default_timezone)),
+                    )
             logger.info(
                 f"Found {len(json_data_with_times)} variable generation forecast files for {date_str}",
             )
-            return json_data_with_times
+            # Downloads finish in any order
+            return sorted(json_data_with_times, key=lambda item: item[1])
 
     def _parse_variable_generation_forecast(
         self,
@@ -4385,7 +4439,9 @@ class IESO(ISOBase):
         pattern = '<a href="({}.*?.xml)">.*?</a>\\s+(\\d{{2}}-\\w{{3}}-\\d{{4}} \\d{{2}}:\\d{{2}})'
         file_rows = re.findall(pattern.format(file_prefix), r.text)
         if not file_rows:
-            raise FileNotFoundError(f"No shadow price files found for date {date_str}")
+            raise NoDataFoundException(
+                f"No shadow price files found for date {date_str}",
+            )
         if last_modified:
             filtered_files = [
                 (file, time)
@@ -4395,7 +4451,7 @@ class IESO(ISOBase):
         else:
             filtered_files = file_rows
         if not filtered_files:
-            raise FileNotFoundError(
+            raise NoDataFoundException(
                 f"No files found for date {date_str} after last modified time {last_modified}",
             )
         json_data_with_times = []
@@ -4461,11 +4517,13 @@ class IESO(ISOBase):
                 file, _ = future_to_file[future]
                 try:
                     json_data, ts = future.result()
-                    json_data_with_times.append((json_data, ts))
-                except Exception as e:
-                    logger.error(
-                        f"Failed to process file {file} after {max_retries} attempts: {e}",
+                except Exception as error:
+                    # Returning the other files would pass this one off as missing
+                    error.add_note(
+                        f"Failed to process {file} after {max_retries} attempts",
                     )
+                    raise
+                json_data_with_times.append((json_data, ts))
 
         return json_data_with_times
 

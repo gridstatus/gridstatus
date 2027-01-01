@@ -136,6 +136,16 @@ def _read_oasis_postings_csv(url: str) -> pd.DataFrame:
     return pd.read_csv(BytesIO(_get_oasis_postings_file(url).content))
 
 
+def _get_archive_zip(url: str, verbose: bool = False) -> ZipFile:
+    if verbose:
+        logger.info(f"Requesting {url}")
+    response = requests.get(url)
+    if response.status_code == 404:
+        raise NoDataFoundException(f"No archive at {url}")
+    response.raise_for_status()
+    return ZipFile(BytesIO(response.content))
+
+
 def _read_latest_oasis_postings_csv(folder: str) -> tuple[pd.DataFrame, pd.Timestamp]:
     """A folder's latest-interval file and when it was last modified."""
     response = _get_oasis_postings_file(
@@ -182,6 +192,31 @@ def _read_queue_sheet(
 class DatasetInterval(NamedTuple):
     time_type: Literal["start", "end", "instantaneous"]
     interval_duration_minutes: int | None
+
+
+# Current headers of the active interconnection queue sheets, keyed to the names the
+# other sheets use
+ACTIVE_QUEUE_COLUMN_RENAMES = {
+    "Developer/Interconnection Customer": "Developer Name",
+    "Interconnection Customer Name": "Developer Name",
+    # Active projects can have multiple values for "Points of Interconnection"
+    "Points of Interconnection": "Interconnection Point",
+    "NYISO Zone": "Z",
+    "Project Status #": "S",
+    "IA Tender Date": "SGIA Tender Date",
+    "Proposed In-Service/Initial Backfeed Date": "Proposed In-Service Date",
+    "Proposed Sync Date": "Proposed Initial-Sync Date",
+}
+
+# Reserve price files before June 23, 2016 have a column per region and product
+# instead of a row per zone. The header units vary, so match on the product name.
+AS_PRICES_REGIONS = ["SENY", "East", "West"]
+AS_PRICES_REGIONAL_PRODUCTS = {
+    "10 Min Spinning Reserve": "10 Min Spin Reserves",
+    "10 Min Non-Synchronous Reserve": "10 Min Non-Spin Reserves",
+    "30 Min Operating Reserve": "30 Min Reserves",
+    "Regulation": "Regulation Capacity",
+}
 
 
 DATASET_INTERVAL_MAP: dict[str, DatasetInterval] = {
@@ -563,6 +598,7 @@ class NYISO(ISOBase):
             filename="btminstalledcapacitytracking",
             verbose=verbose,
         )
+        data["Interval End"] = data["Interval Start"] + pd.DateOffset(days=1)
 
         return data[
             [
@@ -681,7 +717,7 @@ class NYISO(ISOBase):
         df["Interval Start"] = pd.to_datetime(df["Interval Start"]).dt.tz_localize(
             self.default_timezone,
         )
-        df["Interval End"] = df["Interval Start"] + pd.Timedelta(days=1)
+        df["Interval End"] = df["Interval Start"] + pd.DateOffset(days=1)
         df["Publish Time"] = publish_time
 
         df["Generation Outage"] = pd.to_numeric(
@@ -783,6 +819,9 @@ class NYISO(ISOBase):
         scheduled: bool,
         verbose: bool,
     ) -> pd.DataFrame:
+        if day == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         filename = "SCLineOutages" if scheduled else "RTLineOutages"
         posting = OASIS_POSTINGS[filename]
         if day.date() < pd.Timestamp(posting.first_date).date():
@@ -825,6 +864,9 @@ class NYISO(ISOBase):
         files retain that time in their ZIP entry with two-second precision.
         Set archive=True to use that same timestamp for recent reports and replays.
         """
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         day = date.normalize()
         recent = pd.Timestamp.now(tz=self.default_timezone).normalize() - pd.DateOffset(
             days=7,
@@ -1451,8 +1493,7 @@ class NYISO(ISOBase):
                 subset=["Queue Pos.", "Project Name"],
             )
             .copy()
-            # Active projects can have multiple values for "Points of Interconnection"
-        ).rename(columns={"Points of Interconnection": "Interconnection Point"})
+        ).rename(columns=ACTIVE_QUEUE_COLUMN_RENAMES)
 
         cluster_active = (
             pd.read_excel(excel_file, sheet_name=" Cluster Projects")
@@ -1460,8 +1501,7 @@ class NYISO(ISOBase):
                 subset=["Queue Pos.", "Project Name"],
             )
             .copy()
-            # Active projects can have multiple values for "Points of Interconnection"
-        ).rename(columns={"Points of Interconnection": "Interconnection Point"})
+        ).rename(columns=ACTIVE_QUEUE_COLUMN_RENAMES)
 
         active = pd.concat([active, cluster_active])
 
@@ -1552,9 +1592,11 @@ class NYISO(ISOBase):
 
         # fix extra space in column name
 
+        queue["Type/ Fuel"] = queue["Type/ Fuel"].str.strip()
         queue["Type/ Fuel"] = queue["Type/ Fuel"].map(
             {
                 "S": "Solar",
+                "Solar": "Solar",
                 "ES": "Energy Storage",
                 "W": "Wind",
                 "AC": "AC Transmission",
@@ -1562,7 +1604,7 @@ class NYISO(ISOBase):
                 "CT": "Combustion Turbine",
                 "CC": "Combined Cycle",
                 "M": "Methane",
-                #    "CR": "",
+                "CR": "Energy Storage + Solar",
                 "H": "Hydro",
                 "L": "Load",
                 "ST": "Steam Turbine",
@@ -1571,33 +1613,31 @@ class NYISO(ISOBase):
                 "PS": "Pumped Storage",
                 "NU": "Nuclear",
                 "D": "Dual Fuel",
-                #    "C": "",
+                "C": "Coal",
+                "O": "Oil",
                 "NG": "Natural Gas",
                 "Wo": "Wood",
                 "F": "Flywheel",
-                #    "CW": "",
+                "CW": "Energy Storage + Wind",
+                "OSW": "Offshore Wind",
                 "CC-D": "Combined Cycle - Dual Fuel",
-                "SW": "=Solid Waste",
-                #    "CR=CSR - ES + Solar": "",
+                "SW": "Solid Waste",
                 "CT-NG": "Combustion Turbine - Natural Gas",
                 "DC/AC": "DC/AC Transmission",
                 "CT-D": "Combustion Turbine - Dual Fuel",
+                "CS": "Steam Turbine & Combustion Turbine",
                 "CS-NG": "Steam Turbine & Combustion Turbine-  Natural Gas",
                 "ST-NG": "Steam Turbine - Natural Gas",
             },
         )
 
-        queue["Capacity (MW)"] = (
-            queue[["SP (MW)", "WP (MW)"]]
-            .replace(
-                "TBD",
-                0,
-            )
-            .replace(" ", 0)
-            .fillna(0)
-            .astype(float)
-            .max(axis=1)
+        # Some projects have "TBD" or a blank for capacity
+        capacity_columns = ["SP (MW)", "WP (MW)"]
+        queue[capacity_columns] = queue[capacity_columns].apply(
+            pd.to_numeric,
+            errors="coerce",
         )
+        queue["Capacity (MW)"] = queue[capacity_columns].max(axis=1)
 
         queue["Date of IR"] = pd.to_datetime(queue["Date of IR"])
         queue["Proposed COD"] = pd.to_datetime(
@@ -1883,6 +1923,9 @@ class NYISO(ISOBase):
             pandas.DataFrame: the downloaded data
 
         """
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         if filename is None:
             filename = dataset_name
 
@@ -1953,7 +1996,7 @@ class NYISO(ISOBase):
                 df["File Date"] = self._get_load_forecast_file_date(date, verbose)
         else:
             zip_url = f"http://mis.nyiso.com/public/csv/{dataset_name}/{month}{filename}_csv.zip"
-            z = utils.get_zip_folder(zip_url, verbose=verbose)
+            z = _get_archive_zip(zip_url, verbose=verbose)
 
             all_dfs = []
             for d in self._archive_days(date, end):
@@ -1975,6 +2018,8 @@ class NYISO(ISOBase):
                 df = self._handle_time(df, dataset_name, groupby=groupby)
                 all_dfs.append(df)
 
+            if not all_dfs:
+                raise NoDataFoundException(f"No {dataset_name} files in {zip_url}")
             df = pd.concat(all_dfs)
 
         return df.sort_values("Time").reset_index(drop=True)
@@ -2182,6 +2227,9 @@ class NYISO(ISOBase):
         df: pd.DataFrame,
         rt_or_dam: Literal["rt", "dam"],
     ) -> pd.DataFrame:
+        if "Name" not in df.columns:
+            df = self._regional_as_prices_to_rows(df)
+
         df = df.rename(
             columns={
                 "Name": "Zone",
@@ -2210,6 +2258,37 @@ class NYISO(ISOBase):
                 "Regulation Capacity",
             ]
         ]
+
+    @staticmethod
+    def _regional_as_prices_to_rows(df: pd.DataFrame) -> pd.DataFrame:
+        regions = []
+        for region in AS_PRICES_REGIONS:
+            columns = {
+                column: product
+                for column in df.columns
+                for prefix, product in AS_PRICES_REGIONAL_PRODUCTS.items()
+                if column.startswith(f"{region} {prefix}")
+            }
+            if columns:
+                regions.append(
+                    df[["Interval Start", *columns]]
+                    .rename(columns=columns)
+                    .assign(Name=region)
+                    # SENY has no regulation price
+                    .reindex(
+                        columns=[
+                            "Interval Start",
+                            "Name",
+                            *AS_PRICES_REGIONAL_PRODUCTS.values(),
+                        ],
+                    ),
+                )
+
+        return (
+            pd.concat(regions)
+            .sort_values(["Interval Start", "Name"])
+            .reset_index(drop=True)
+        )
 
     @support_date_range(frequency="DAY_START")
     def get_limiting_constraints_real_time(
@@ -2322,6 +2401,9 @@ class NYISO(ISOBase):
         end: pd.Timestamp | None = None,
         verbose: bool = False,
     ) -> pd.DataFrame:
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         # zip/csv are named ace-<YYYYMM01> rather than the usual <YYYYMMDD>.
         date = gridstatus.utils._handle_date(date, self.default_timezone)
         month = date.strftime("%Y%m01")
@@ -2333,7 +2415,7 @@ class NYISO(ISOBase):
             )
         else:
             zip_url = f"http://mis.nyiso.com/public/{AREA_CONTROL_ERROR_DATASET}/ace-{month}.zip"
-        z = utils.get_zip_folder(zip_url, verbose=verbose)
+        z = _get_archive_zip(zip_url, verbose=verbose)
 
         csv_filename = f"ace-{month}.csv"
         df = pd.read_csv(z.open(csv_filename))

@@ -221,6 +221,21 @@ def test_fuel_type():
 
 
 @pytest.mark.integration
+def test_local_hourly_returns_the_same_intervals_as_hourly():
+    arguments = {
+        "dataset": "electricity/rto/region-data",
+        "start": "2025-11-02",
+        "end": "2025-11-03",
+        "facets": {"respondent": ["CISO"]},
+    }
+
+    local = EIA().get_dataset(**arguments, frequency="local-hourly")
+
+    assert len(local) == 25
+    pd.testing.assert_frame_equal(local, EIA().get_dataset(**arguments))
+
+
+@pytest.mark.integration
 def test_get_dataset_no_data_found():
     eia = gridstatus.EIA()
 
@@ -313,10 +328,13 @@ def test_daily_spots_keeps_crack_spread_separate_from_diesel() -> None:
 
 
 @pytest.mark.integration
-def test_daily_spots_and_futures():
+def test_daily_spots_and_futures(capsys):
     eia = gridstatus.EIA(api_key="abcd")  # no need for API key to scrape.
 
-    d = eia.get_daily_spots_and_futures()
+    d = eia.get_daily_spots_and_futures(verbose=True)
+
+    # A log call that fails prints its traceback instead of raising
+    assert "Logging error" not in capsys.readouterr().err
 
     cols_petrol = [
         "date",
@@ -518,6 +536,15 @@ def _check_henry_hub_natural_gas_spot_prices(df):
 
 
 @pytest.mark.integration
+def test_get_henry_hub_natural_gas_spot_prices_across_pages():
+    # Five series a day fill more than one page of 5,000 rows
+    df = EIA().get_henry_hub_natural_gas_spot_prices("2018-01-01", "2022-12-31")
+
+    assert len(df) > 5_000
+    assert not df.duplicated(["period", "series"]).any()
+
+
+@pytest.mark.integration
 def test_get_henry_hub_natural_gas_spot_prices_historical_date():
     df = EIA().get_henry_hub_natural_gas_spot_prices(
         "2024-01-02",
@@ -692,8 +719,7 @@ def test_get_generators_relative_date():
 
 
 def test_get_generators_absolute_date_with_missing_columns():
-    # Older month where we have to fill in some columns with np.nan. This is also the
-    # first month with data that works in our parsing.
+    # Older month where we have to fill in some columns with np.nan
     date = pd.Timestamp("2015-12-22")
 
     with api_vcr.use_cassette(
@@ -704,7 +730,7 @@ def test_get_generators_absolute_date_with_missing_columns():
     for generator_status, columns, expected_rows in [
         # The row values come from inspecting the spreadsheet
         ("operating", OPERATING_GENERATOR_COLUMNS, 20_070),
-        ("planned", PLANNED_GENERATOR_COLUMNS, 1_028),
+        ("planned", PLANNED_GENERATOR_COLUMNS, 1_029),
         ("retired", RETIRED_GENERATOR_COLUMNS, 3_053),
         ("canceled_or_postponed", CANCELED_OR_POSTPONED_GENERATOR_COLUMNS, 717),
     ]:
@@ -728,6 +754,72 @@ def test_get_generators_absolute_date_with_missing_columns():
                 "Unit Code",
             ],
         )
+
+
+def test_get_generators_keeps_generators_whose_id_is_na(monkeypatch):
+    # Two operating rows of the October 2025 file. The battery's Generator ID is "NA".
+    header = {
+        "Entity ID": [63560, 62844],
+        "Entity Name": ["Some Owner", "Cranberry Point Energy Storage LLC"],
+        "Plant ID": [57995, 62844],
+        "Plant Name": ["Some Plant", "Cranberry Point Energy Storage"],
+        "Balancing Authority Code": ["NA", "ISNE"],
+        "Generator ID": ["GEN1", "NA"],
+        "Nameplate Capacity (MW)": [1.5, 150],
+    }
+    notes = pd.DataFrame({"Entity ID": [None, "NOTES:"]})
+    rows = pd.concat([pd.DataFrame(header), notes])
+    content = io.BytesIO()
+    with pd.ExcelWriter(content, engine="openpyxl") as writer:
+        for sheet in ["Operating", "Planned", "Retired", "Canceled or Postponed"]:
+            rows.reindex(
+                columns=[
+                    *header,
+                    *(
+                        {
+                            *OPERATING_GENERATOR_COLUMNS,
+                            *PLANNED_GENERATOR_COLUMNS,
+                            *RETIRED_GENERATOR_COLUMNS,
+                        }
+                        - {*header, "Period", "Updated At", "Nameplate Capacity"}
+                    ),
+                ],
+            ).to_excel(writer, sheet_name=sheet, startrow=2, index=False)
+    workbook = pd.ExcelFile(content, engine="openpyxl")
+    monkeypatch.setattr(pd, "ExcelFile", lambda url, engine: workbook)
+
+    generators = EIA(api_key="test").get_generators("2025-10-01")
+
+    for generators_with_status in generators.values():
+        assert generators_with_status["Generator ID"].tolist() == ["GEN1", "NA"]
+        assert generators_with_status["Nameplate Capacity"].tolist() == [1.5, 150]
+        balancing_authorities = generators_with_status["Balancing Authority Code"]
+        assert balancing_authorities.isna().tolist() == [True, False]
+
+
+def test_handle_generator_data_fills_columns_missing_from_first_files():
+    # The files for July to November 2015 don't have these four columns
+    missing_columns = ["County", "Sector", "Latitude", "Longitude"]
+    raw = pd.DataFrame(
+        {
+            "Plant ID": [2],
+            "Plant Name": ["Bankhead Dam"],
+            "Generator ID": ["1"],
+        },
+    )
+    columns = ["Period", "Updated At", *raw.columns, *missing_columns]
+
+    df = EIA(api_key="test")._handle_generator_data(
+        raw,
+        period=datetime.date(2015, 7, 1),
+        updated_at=pd.Timestamp("2015-10-13 13:07:34", tz="UTC"),
+        columns=columns,
+        generator_status="operating",
+    )
+
+    assert df.columns.tolist() == columns
+    assert df["Plant ID"].tolist() == [2]
+    assert df[missing_columns].isna().all(axis=None)
 
 
 def test_handle_generator_data_drops_rows_with_blank_plant_id():

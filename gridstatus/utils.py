@@ -10,7 +10,13 @@ import requests
 import tqdm
 
 import gridstatus
-from gridstatus.base import ISOBase, Markets, NotSupported, _interconnection_columns
+from gridstatus.base import (
+    ISOBase,
+    Markets,
+    NoDataFoundException,
+    NotSupported,
+    _interconnection_columns,
+)
 from gridstatus.caiso import CAISO
 from gridstatus.ercot import Ercot
 from gridstatus.gs_logging import log
@@ -217,6 +223,9 @@ def get_zip_folder(url: str, verbose: bool = False, **kwargs) -> ZipFile:
     msg = f"Requesting {url}"
     log(msg, verbose)
     r = requests.get(url, **kwargs)
+    if r.status_code == 404:
+        raise NoDataFoundException(f"No file found at {url}")
+    r.raise_for_status()
     z = ZipFile(io.BytesIO(r.content))
     return z
 

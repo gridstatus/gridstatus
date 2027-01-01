@@ -181,10 +181,9 @@ class ISONEAPI:
             if response.status_code == 200:
                 break
             elif response.status_code == 429 and retries <= self.max_retries:
-                log.warn(
+                log.warning(
                     f"Warn: Rate-limited: waiting {delay} seconds before retry {retries}/{self.max_retries} "
                     f"requesting url: {url} with params: {api_params}",
-                    verbose,
                 )
                 time.sleep(delay)
                 delay *= 2
@@ -555,7 +554,13 @@ class ISONEAPI:
             pandas.DataFrame: A DataFrame containing the location information.
         """
         url = f"{self.base_url}/locations/{location_id}"
-        response = self.make_api_call(url)
+        try:
+            response = self.make_api_call(url)
+        except requests.HTTPError as error:
+            # An unknown ID gets an empty 204 response
+            if error.response.status_code != 204:
+                raise
+            response = {}
 
         if "Location" not in response:
             raise NoDataFoundException(f"No data found for location ID: {location_id}")
@@ -604,7 +609,10 @@ class ISONEAPI:
         url = f"{self.base_url}/genfuelmix/day/{date.strftime('%Y%m%d')}"
 
         response = self.make_api_call(url)
-        df = pd.DataFrame(response["GenFuelMixes"]["GenFuelMix"])
+        records = self._safe_get(response, "GenFuelMixes", "GenFuelMix")
+        if not records:
+            raise NoDataFoundException(f"No fuel mix data found for {date}")
+        df = pd.DataFrame(self._prepare_records(records))
 
         mix_df = df.pivot_table(
             index="BeginDate",
@@ -616,6 +624,8 @@ class ISONEAPI:
 
         mix_df = mix_df.rename(columns={"BeginDate": "Time"})
         mix_df["Time"] = mix_df["Time"].apply(self.parse_problematic_datetime)
+        # The offsets in the source's text sort the repeated hour out of order
+        mix_df = mix_df.sort_values("Time").reset_index(drop=True)
         mix_df = mix_df.fillna(0)
         mix_df = utils.move_cols_to_front(mix_df, ["Time"])
 
@@ -648,7 +658,10 @@ class ISONEAPI:
         url = f"{self.base_url}/genfuelmix/day/{date.strftime('%Y%m%d')}"
 
         response = self.make_api_call(url)
-        df = pd.DataFrame(response["GenFuelMixes"]["GenFuelMix"])
+        records = self._safe_get(response, "GenFuelMixes", "GenFuelMix")
+        if not records:
+            raise NoDataFoundException(f"No fuel mix data found for {date}")
+        df = pd.DataFrame(self._prepare_records(records))
         df["IsMarginal"] = (df["MarginalFlag"] == "Y").astype(int)
 
         pivoted = df.pivot_table(
@@ -661,6 +674,7 @@ class ISONEAPI:
 
         pivoted = pivoted.rename(columns={"BeginDate": "Time"})
         pivoted["Time"] = pivoted["Time"].apply(self.parse_problematic_datetime)
+        pivoted = pivoted.sort_values("Time").reset_index(drop=True)
 
         fuel_cols = sorted(c for c in pivoted.columns if c != "Time")
         pivoted[fuel_cols] = pivoted[fuel_cols].fillna(0).astype(bool)
@@ -675,6 +689,9 @@ class ISONEAPI:
         verbose: bool = False,
     ) -> pd.DataFrame:
         """Get ISO-NE's daily morning report for the operating day."""
+        if date == "latest":
+            raise NotSupported(LATEST_NOT_SUPPORTED)
+
         url = f"{self.base_url}/morningreport/day/{date.strftime('%Y%m%d')}/all"
         response = self.make_api_call(url, verbose=verbose)
         reports = self._prepare_records(
@@ -826,7 +843,9 @@ class ISONEAPI:
 
             url = f"{self.base_url}/realtimehourlydemand/day/{date.strftime('%Y%m%d')}/location/{location_id}"
             response = self.make_api_call(url)
-            data = response["HourlyRtDemands"]["HourlyRtDemand"]
+            data = self._prepare_records(
+                self._safe_get(response, "HourlyRtDemands", "HourlyRtDemand"),
+            )
             if not data:
                 raise NoDataFoundException(
                     f"No data found for location: {location}. In favor of not returning incomplete data based on the request, no data has been returned. Please try again.",
@@ -870,7 +889,9 @@ class ISONEAPI:
 
         url = f"{self.base_url}/hourlysysload/day/{date.strftime('%Y%m%d')}"
         response = self.make_api_call(url)
-        raw_data = response["HourlySystemLoads"]["HourlySystemLoad"]
+        raw_data = self._safe_get(response, "HourlySystemLoads", "HourlySystemLoad")
+        if not raw_data:
+            raise NoDataFoundException(f"No hourly load data found for {date}")
 
         df = pd.json_normalize(
             raw_data,
@@ -935,7 +956,9 @@ class ISONEAPI:
 
             url = f"{self.base_url}/dayaheadhourlydemand/day/{date.strftime('%Y%m%d')}/location/{location_id}"
             response = self.make_api_call(url)
-            data = response["HourlyDaDemands"]["HourlyDaDemand"]
+            data = self._prepare_records(
+                self._safe_get(response, "HourlyDaDemands", "HourlyDaDemand"),
+            )
             for item in data:
                 item["Location"] = location
                 item["LocId"] = location_id
@@ -1048,7 +1071,12 @@ class ISONEAPI:
             url = f"{self.base_url}/hourlyloadforecast/day/{date.strftime('%Y%m%d')}"
 
         response = self.make_api_call(url)
-        df = pd.DataFrame(response["HourlyLoadForecasts"]["HourlyLoadForecast"])
+        records = self._prepare_records(
+            self._safe_get(response, "HourlyLoadForecasts", "HourlyLoadForecast"),
+        )
+        if not records:
+            raise NoDataFoundException(f"No hourly load forecast found for {date}")
+        df = pd.DataFrame(records)
         return self._handle_load_forecast(df, interval_minutes=60)
 
     @support_date_range("DAY_START")
@@ -1080,9 +1108,18 @@ class ISONEAPI:
             url = f"{self.base_url}/reliabilityregionloadforecast/day/{date.strftime('%Y%m%d')}"
 
         response = self.make_api_call(url)
-        df = pd.DataFrame(
-            response["ReliabilityRegionLoadForecasts"]["ReliabilityRegionLoadForecast"],
+        records = self._prepare_records(
+            self._safe_get(
+                response,
+                "ReliabilityRegionLoadForecasts",
+                "ReliabilityRegionLoadForecast",
+            ),
         )
+        if not records:
+            raise NoDataFoundException(
+                f"No reliability region load forecast found for {date}",
+            )
+        df = pd.DataFrame(records)
         return self._handle_load_forecast(df, interval_minutes=60)
 
     def _handle_load_forecast(
@@ -1748,8 +1785,11 @@ class ISONEAPI:
         verbose: bool = False,
     ) -> pd.DataFrame:
         response = self.make_api_call(url)
+        records = self._safe_get(response, "SevenDayForecasts", "SevenDayForecast")
+        if not records:
+            raise NoDataFoundException(f"No capacity forecast found at {url}")
         df = pd.json_normalize(
-            response["SevenDayForecasts"]["SevenDayForecast"],
+            records,
             record_path=["MarketDay"],
             meta=["CreationDate"],
         )
@@ -1760,7 +1800,7 @@ class ISONEAPI:
         df["Interval Start"] = pd.to_datetime(df["MarketDate"], utc=True).dt.tz_convert(
             self.default_timezone,
         )
-        df["Interval End"] = df["Interval Start"] + pd.Timedelta(days=1)
+        df["Interval End"] = df["Interval Start"] + pd.DateOffset(days=1)
 
         df = df.rename(
             columns={
@@ -2504,7 +2544,8 @@ class ISONEAPI:
             auction_type="monthly",
         )
 
-    @support_date_range(frequency="YEAR_START")
+    # Commitment periods run from June through May
+    @support_date_range(frequency="YS-JUN")
     def get_fcm_reconfiguration_annual(
         self,
         date: str | pd.Timestamp,
@@ -2618,6 +2659,11 @@ class ISONEAPI:
         auction_records: list[tuple[dict, pd.Timestamp, pd.Timestamp]],
         auction_type: str = "monthly",
     ) -> pd.DataFrame:
+        if not auction_records:
+            raise NoDataFoundException(
+                f"No {auction_type} reconfiguration auction data found",
+            )
+
         frames: list[pd.DataFrame] = []
 
         zone_column_map = {

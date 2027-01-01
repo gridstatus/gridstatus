@@ -1,4 +1,4 @@
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import numpy as np
 import pandas as pd
@@ -113,6 +113,7 @@ class TestISONEAPI(TestHelperMixin):
             "get_load_forecast_hourly",
             "get_load_hourly",
             "get_marginal_fuel_type",
+            "get_morning_report",
             "get_realtime_hourly_demand",
             "get_regulation_clearing_prices_real_time_5_min",
             "get_reliability_region_load_forecast",
@@ -132,6 +133,26 @@ class TestISONEAPI(TestHelperMixin):
         assert self.iso.max_retries == 2
         assert self.iso.username is not None
         assert self.iso.password is not None
+
+    def test_rate_limited_request_logs_a_warning_and_retries(self, caplog):
+        responses = [Mock(status_code=429), Mock(status_code=200)]
+        with (
+            patch("gridstatus.isone_api.isone_api.requests.get", side_effect=responses),
+            patch("gridstatus.isone_api.isone_api.time.sleep"),
+        ):
+            result = self.iso.make_api_call("https://example.com/rate-limited")
+
+        assert result is responses[1].json.return_value
+        assert "Rate-limited" in caplog.text
+
+    def test_get_location_by_id_unknown_location_raises_no_data_found(self):
+        # ISO-NE answers an unknown ID with an empty 204 response
+        with patch(
+            "gridstatus.isone_api.isone_api.requests.get",
+            return_value=Mock(status_code=204),
+        ):
+            with pytest.raises(NoDataFoundException):
+                self.iso.get_location_by_id(999999)
 
     def test_get_locations(self):
         with api_vcr.use_cassette("test_get_locations.yaml"):
@@ -1405,6 +1426,51 @@ class TestISONEAPI(TestHelperMixin):
             expected_interval=pd.Timedelta(minutes=5),
         )
 
+    @pytest.mark.parametrize(
+        "method,response",
+        [
+            ("get_capacity_forecast_7_day", {"SevenDayForecasts": {}}),
+            ("get_dayahead_hourly_demand", {"HourlyDaDemands": {}}),
+            ("get_fuel_mix", {"GenFuelMixes": {}}),
+            ("get_load_forecast_hourly", {"HourlyLoadForecasts": {}}),
+            ("get_load_hourly", {"HourlySystemLoads": {}}),
+            ("get_marginal_fuel_type", {"GenFuelMixes": {}}),
+            ("get_realtime_hourly_demand", {"HourlyRtDemands": {}}),
+            (
+                "get_reliability_region_load_forecast",
+                {"ReliabilityRegionLoadForecasts": {}},
+            ),
+        ],
+    )
+    def test_unpublished_day_raises_no_data_found(self, method, response):
+        with patch.object(self.iso, "make_api_call", return_value=response):
+            with pytest.raises(NoDataFoundException):
+                getattr(self.iso, method)("2027-01-05")
+
+    @pytest.mark.parametrize("method", ["get_fuel_mix", "get_marginal_fuel_type"])
+    def test_fuel_mix_repeated_hour_in_order(self, method):
+        times = [
+            "2025-11-02T01:03:22.000-04:00",
+            "2025-11-02T01:58:55.000-04:00",
+            "2025-11-02T01:05:08.000-05:00",
+            "2025-11-02T02:01:00.000-05:00",
+        ]
+        records = [
+            {
+                "BeginDate": time,
+                "GenMw": 1,
+                "FuelCategory": "Hydro",
+                "FuelCategoryRollup": "Hydro",
+                "MarginalFlag": "Y",
+            }
+            for time in times
+        ]
+        response = {"GenFuelMixes": {"GenFuelMix": records}}
+        with patch.object(self.iso, "make_api_call", return_value=response):
+            df = getattr(self.iso, method)("2025-11-02")
+
+        assert df["Time"].tolist() == [pd.Timestamp(time) for time in times]
+
     def _check_fcm_reconfiguration(self, df: pd.DataFrame, annual: bool) -> None:
         assert isinstance(df, pd.DataFrame)
         assert len(df) > 0
@@ -1446,6 +1512,63 @@ class TestISONEAPI(TestHelperMixin):
 
             self._check_fcm_reconfiguration(result, annual=False)
             assert result["Interval Start"].min().date() == date.date()
+
+    @pytest.mark.parametrize(
+        "date,end,commitment_years",
+        [
+            ("2024-06-01", "2026-06-01", [2024, 2025]),
+            ("2025-01-01", "2026-01-01", [2024, 2025]),
+        ],
+    )
+    def test_get_fcm_reconfiguration_annual_requests_each_period_once(
+        self,
+        date,
+        end,
+        commitment_years,
+    ):
+        def serve_auction(endpoint, verbose=False):
+            period, _, auction_type = endpoint.split("/cp/")[1].split("/")
+            year = int(period.split("-")[0])
+            auction = {
+                "Type": auction_type,
+                "CommitmentPeriod": {
+                    "BeginDate": f"{year}-06-01T00:00:00.000-04:00",
+                    "EndDate": f"{year + 1}-06-01T00:00:00.000-04:00",
+                },
+                "ClearedCapacityZones": {
+                    "ClearedCapacityZone": [
+                        {
+                            "CapacityZoneID": 8500,
+                            "CapacityZoneName": "Rest-of-Pool",
+                            "CapacityZoneType": "ROP",
+                            "SupplySubmitted": 1,
+                            "DemandSubmitted": 1,
+                            "SupplyCleared": 1,
+                            "DemandCleared": 1,
+                            "NetCapacityCleared": 0,
+                            "ClearingPrice": 1,
+                            "ClearedExternalInterfaces": {
+                                "ClearedExternalInterface": [],
+                            },
+                        },
+                    ],
+                },
+            }
+            return {"FCMRAResults": {"FCMRAResult": [{"Auction": auction}]}}
+
+        with patch.object(self.iso, "make_api_call", side_effect=serve_auction):
+            df = self.iso.get_fcm_reconfiguration_annual(date, end=end)
+
+        assert list(zip(df["Interval Start"].dt.year, df["ARA"])) == [
+            (year, auction_number)
+            for year in commitment_years
+            for auction_number in (1, 2, 3)
+        ]
+
+    def test_get_fcm_reconfiguration_annual_without_auctions(self):
+        with patch.object(self.iso, "make_api_call", return_value={}):
+            with pytest.raises(NoDataFoundException):
+                self.iso.get_fcm_reconfiguration_annual("2031-10-01")
 
     @pytest.mark.parametrize(
         "date",
@@ -1499,6 +1622,56 @@ HISTORICAL_OFFER_DATASETS = [
         3723,
     ),
 ]
+
+
+def test_capacity_forecast_7_day_ends_at_the_next_midnight_on_a_25_hour_day() -> None:
+    iso = ISONEAPI(sleep_seconds=0.1, max_retries=2)
+    market_day = {
+        "MarketDate": "2026-11-01T00:00:00.000-04:00",
+        "Weather": {"CityWeather": []},
+    }
+    for field in [
+        "TotAvailGenMw",
+        "CsoMw",
+        "ColdWeatherOutagesMw",
+        "OtherGenOutagesMw",
+        "DelistMw",
+        "PeakImportMw",
+        "TotAvailGenImportMw",
+        "PeakLoadMw",
+        "ReplReserveReqMw",
+        "ReqdReserveMw",
+        "ReqdReserveInclReplMw",
+        "TotLoadPlusReqdReserveMw",
+        "SurplusDeficiencyMw",
+        "DrrMw",
+        "PowerWatch",
+        "PowerWarn",
+        "ColdWeatherWatch",
+        "ColdWeatherWarn",
+        "ColdWeatherEvent",
+    ]:
+        market_day[field] = 1
+    response = {
+        "SevenDayForecasts": {
+            "SevenDayForecast": [
+                {
+                    "CreationDate": "2026-10-31T10:00:00.000-04:00",
+                    "MarketDay": [market_day],
+                },
+            ],
+        },
+    }
+
+    with patch.object(iso, "make_api_call", return_value=response):
+        df = iso.get_capacity_forecast_7_day("2026-10-31")
+
+    assert df["Interval Start"].tolist() == [
+        pd.Timestamp("2026-11-01", tz=iso.default_timezone),
+    ]
+    assert df["Interval End"].tolist() == [
+        pd.Timestamp("2026-11-02", tz=iso.default_timezone),
+    ]
 
 
 class TestISONEHistoricalOffersAPI:
