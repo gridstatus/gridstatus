@@ -384,6 +384,56 @@ class TestMISO(BaseTestISO):
         assert df["Interval Start"].item() == pd.Timestamp("2026-12-08 10:00", tz="EST")
         assert df["Interval End"].item() == pd.Timestamp("2026-12-08 10:05", tz="EST")
 
+    def test_get_lmp_real_time_5_min_final_types_nodes_from_the_prices_week(self):
+        """A node retired during the week is in the first day's file only, and a node
+        added during it is in the last day's only. Neither is in today's."""
+        weekly_file = pd.DataFrame(
+            {
+                "MKTHOUR_EST": ["12/07/2026 00:05", "12/13/2026 23:55"],
+                "PNODENAME": ["RETIRED.NODE", "ADDED.NODE"],
+                "LMP": [16.78, 20.0],
+                "CON_LMP": [0.0, 0.0],
+                "LOSS_LMP": [-0.46, 0.0],
+            },
+        )
+        day_ahead_files = {
+            "20261207": pd.DataFrame({"Node": ["RETIRED.NODE"], "Type": ["Gennode"]}),
+            "20261213": pd.DataFrame({"Node": ["ADDED.NODE"], "Type": ["Loadzone"]}),
+        }
+
+        def read_csv(url, **kwargs):
+            return day_ahead_files[url.split("/")[-1].split("_")[0]]
+
+        with patch("gridstatus.miso.pd.read_csv", side_effect=read_csv):
+            df = self.iso._handle_lmp_real_time_5_min_final(weekly_file)
+
+        assert df.set_index("Location")["Location Type"].to_dict() == {
+            "RETIRED.NODE": "Gennode",
+            "ADDED.NODE": "Loadzone",
+        }
+
+    @pytest.mark.parametrize("status_code", [404, 503])
+    def test_node_types_use_todays_file_only_when_the_days_file_is_gone(
+        self,
+        status_code,
+    ):
+        todays_file = pd.DataFrame({"Node": ["AECI"], "Type": ["Interface"]})
+
+        def read_csv(url, **kwargs):
+            if "20200101" in url:
+                raise HTTPError(url, status_code, "error", None, None)
+            return todays_file
+
+        with patch("gridstatus.miso.pd.read_csv", side_effect=read_csv):
+            if status_code == 404:
+                node_types = self.iso._get_node_to_type_mapping(date="2020-01-01")
+                assert node_types.to_dict("records") == [
+                    {"Node": "AECI", "Location Type": "Interface"},
+                ]
+            else:
+                with pytest.raises(HTTPError):
+                    self.iso._get_node_to_type_mapping(date="2020-01-01")
+
     def test_get_lmp_real_time_5_min_final_raises_error_if_no_data(self):
         date = self.local_today() - pd.DateOffset(days=5)
         cassette_name = f"test_get_lmp_real_time_5_min_final_raises_error_if_no_data_{date.strftime('%Y-%m-%d')}.yaml"

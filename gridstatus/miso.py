@@ -626,7 +626,14 @@ class MISO(ISOBase):
                 "PNODENAME": "Location",
             },
         )
-        node_to_type = self._get_node_to_type_mapping(verbose)
+        # Types come from the first and last day of the prices. Today's file lacks
+        # nodes retired since, and one day lacks nodes retired or added in the week.
+        node_to_type = pd.concat(
+            [
+                self._get_node_to_type_mapping(verbose, date=day)
+                for day in [df["Interval Start"].max(), df["Interval Start"].min()]
+            ],
+        ).drop_duplicates("Node")
 
         df = df.merge(
             node_to_type,
@@ -1077,12 +1084,23 @@ class MISO(ISOBase):
 
         return data
 
-    def _get_node_to_type_mapping(self, verbose: bool = False) -> pd.DataFrame:
-        # use dam to get location types
+    def _get_node_to_type_mapping(
+        self,
+        verbose: bool = False,
+        date: str | pd.Timestamp = "today",
+    ) -> pd.DataFrame:
+        """Location types from the day-ahead ex-post prices of ``date``. MISO removes
+        the daily files after a few years, so older dates use today's file."""
+        date = utils._handle_date(date, self.default_timezone)
         today = utils._handle_date("today", self.default_timezone)
-        url = f"https://docs.misoenergy.org/marketreports/{today.strftime('%Y%m%d')}_da_expost_lmp.csv"
+        url = f"https://docs.misoenergy.org/marketreports/{date.strftime('%Y%m%d')}_da_expost_lmp.csv"
         logger.info(f"Downloading LMP data from {url}")
-        today_dam_data = pd.read_csv(url, skiprows=4)
+        try:
+            today_dam_data = pd.read_csv(url, skiprows=4)
+        except urllib.error.HTTPError as error:
+            if error.code != 404 or date.date() == today.date():
+                raise
+            return self._get_node_to_type_mapping(verbose)
         node_to_type = (
             today_dam_data[["Node", "Type"]]
             .drop_duplicates()

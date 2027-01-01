@@ -118,6 +118,7 @@
 #### MISO
 * `get_lmp_real_time_5_min_final` reads MISO's interval label as the interval end. `Interval Start` and `Interval End` were five minutes late.
 * `get_subregional_power_balance_constraints_day_ahead_hourly` reads MISO's hour label as the interval start. Intervals were one hour early.
+* `get_lmp_real_time_5_min_final` takes `Location Type` from the day-ahead prices of the first and last day of the prices. It used today's file, so nodes retired since had no type.
 * `get_binding_constraints_real_time_yearly_historical` returns five-minute intervals and numeric shadow prices instead of one-hour intervals and text.
 * `get_binding_constraints_day_ahead_yearly_historical` reads MISO's yearly files instead of raising `ParserError`.
 * Hourly LMP methods return intervals on the hour, and generation outage methods set `Publish Time` to midnight of the report date, when the requested date has a time of day.
