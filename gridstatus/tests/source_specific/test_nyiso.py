@@ -1787,7 +1787,11 @@ class TestNYISO(BaseTestISO):
     """get_interface_limits_and_flows_5_min"""
 
     def test_get_interface_limits_and_flows_5_min_historical_date_range(self):
-        start = self.local_start_of_today() - pd.DateOffset(days=10)
+        # The 15th, so the range never ends on the first of a month: a range that
+        # does leaves out its end date, which the last assertion expects
+        start = self.local_start_of_today().replace(day=15) - pd.DateOffset(
+            months=1,
+        )
         end = start + pd.DateOffset(days=1)
 
         with nyiso_vcr.use_cassette(
@@ -1867,7 +1871,11 @@ class TestNYISO(BaseTestISO):
     """get_lake_erie_circulation_real_time"""
 
     def test_get_lake_erie_circulation_real_time_historical_date_range(self):
-        start = self.local_start_of_today() - pd.DateOffset(days=30)
+        # The 15th, so the range never ends on the first of a month: a range that
+        # does leaves out its end date, which the last assertion expects
+        start = self.local_start_of_today().replace(day=15) - pd.DateOffset(
+            months=1,
+        )
         end = start + pd.DateOffset(days=1)
 
         with nyiso_vcr.use_cassette(
@@ -1887,7 +1895,11 @@ class TestNYISO(BaseTestISO):
     """get_lake_erie_circulation_day_ahead"""
 
     def test_get_lake_erie_circulation_day_ahead_historical_date_range(self):
-        start = self.local_start_of_today() - pd.DateOffset(days=60)
+        # The 15th, so the range never ends on the first of a month: a range that
+        # does leaves out its end date, which the last assertion expects
+        start = self.local_start_of_today().replace(day=15) - pd.DateOffset(
+            months=2,
+        )
         end = start + pd.DateOffset(days=1)
 
         with nyiso_vcr.use_cassette(

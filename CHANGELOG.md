@@ -2,6 +2,185 @@
 
 ## v.Next
 
+### Fixes
+
+#### AESO
+* `get_load` and `get_load_forecast` raise `NoDataFoundException` instead of `KeyError` for dates without data.
+* `get_load_forecast` returns a 7 AM `Publish Time` on the days clocks change. It was 8 AM in spring and 6 AM in fall.
+* `get_system_marginal_price` stops at the current minute when `end` is in the future, instead of repeating the last price through `end`.
+* `get_system_marginal_price` starts at the requested time instead of midnight when given a range.
+* `get_pool_price` returns `Rolling 30 Day Average Pool Price` as a number instead of text.
+* Historical wind and solar generation and forecasts (before April 2025) return values of 1,000 MW and above, which were missing because the files write them with a thousands separator.
+* Historical wind and solar generation and forecasts exclude the interval that starts at `end`.
+* `get_wind_hourly`, `get_solar_hourly`, `get_wind_forecast_7_day` and `get_solar_forecast_7_day` return one day for a single historical date, instead of everything after it.
+* Wind and solar methods raise `NotSupported` for an unsupported date range instead of `ValueError: No objects to concatenate`.
+* `get_generator_outages_hourly` honors times of day in a date range.
+* `get_transmission_outages` accepts a tuple of dates, and raises `NoDataFoundException` when no report was published.
+
+#### CAISO
+* OASIS methods no longer treat a data file as an error answer when its compressed bytes happen to contain `.xml`, which lost about one all-nodes LMP file in a thousand, such as HASP LMPs for 2026-12-23 07:00 UTC. An error answer is now recognized by the name of the file in the zip.
+* `get_storage_energy_bids_fmm` and `get_storage_energy_bids_ifm` label positive bids `Discharge` and negative bids `Charge`, as CAISO's report does. The labels were reversed.
+* `get_curtailed_non_operational_generator_report` returns both 1 AM hours on the day clocks go back, instead of dropping curtailments or raising.
+* `get_lmp_day_ahead_hourly` for all nodes splits a date range at local midnight, so a range across a clock change has no duplicate or out-of-range hours.
+* `get_tie_flows_real_time` stops at the requested end instead of returning duplicate and later intervals when a range does not start at midnight.
+* OASIS methods raise `NoDataFoundException` instead of `KeyError` when OASIS has no data, and raise the HTTP or OASIS error when a request fails, such as on a rate limit.
+* `get_edam_wind_solar_forecast` raises `NoDataFoundException` instead of `AttributeError` when OASIS returns no forecast.
+* Curtailment, renewables and curtailed generator reports raise `NoDataFoundException` when the report is not published, instead of `BadZipFile` or `ValueError`.
+* `get_lmp_hasp_15_min`, `get_lmp_scheduling_point_tie_real_time_5_min` and `get_lmp_scheduling_point_tie_real_time_15_min` return the whole day for a single date instead of its first hour.
+* The `CAISO` total in `get_renewables_forecast_dam` and `get_renewables_hourly` sums the NP15, SP15 and ZP26 trading hubs only. It included other balancing areas that OASIS lists as hubs.
+* `get_renewables_forecast_dam` returns a 7 AM publish time on the days clocks change.
+* Day-ahead, two-day-ahead and seven-day-ahead load forecasts no longer have a publish time one day early after clocks go forward.
+* `get_caiso_renewables_report` labels the rolling monthly curtailment with the right months in reports for the 1st of a month, returns the year-to-date monthly curtailment as numbers instead of text, and ends daily curtailment at midnight on the days clocks change.
+* `get_curtailment_legacy` returns the right hours on the days clocks change, and curtailment as numbers instead of text.
+* `get_storage` returns older dates, whose files hold only the battery total, instead of raising.
+* `get_lmp_day_ahead_hourly` for all nodes returns older dates whose files have no GHG component, with `GHG` as 0, instead of raising.
+* `get_renewables_hourly` no longer misses the first hour of some days.
+* `get_oasis_dataset` returns each day of a range once for group datasets such as `schedule_by_tie` and `tie_schedule_day_ahead_hourly`.
+* `get_oasis_dataset` parses `public_bids` with `raw_data=False` instead of raising `KeyError`.
+* `get_ghg_allowance` ends each day at local midnight on the days clocks change.
+* `get_aggregated_generation_outages` and `get_as_prices_real_time_15_min` raise `NoDataFoundException` when there is no data, instead of returning an empty DataFrame, and raise the HTTP or OASIS error when a request fails.
+* `get_load`, `get_fuel_mix`, `get_storage` and `get_seven_day_resource_adequacy_outlook` raise `NoDataFoundException` instead of `HTTPError` for dates without a file.
+* `get_load` returns 2020-03-08, whose file has values in the hour that the clock change skips, instead of raising `NonExistentTimeError`.
+* Twenty-one methods raise `NotSupported` for `"latest"` instead of `AttributeError` or a date parsing error.
+* `get_caiso_renewables_report` accepts date strings.
+
+#### EIA
+* `get_generators` keeps generators whose `Generator ID` is `NA`, such as the 150 MW Cranberry Point battery, instead of dropping them as missing.
+* `get_henry_hub_natural_gas_spot_prices` no longer duplicates and drops rows in ranges longer than one page.
+* `get_dataset` works with `frequency="local-hourly"`, which EIA answered with a 500 error.
+* `get_daily_spots_and_futures(verbose=True)` no longer prints a logging traceback.
+* `get_generators` returns July to November 2015, the first files EIA published, instead of raising `KeyError`.
+
+#### ERCOT
+* `Ercot.get_hourly_load_post_settlements` no longer swaps the two 1 AM hours on the day clocks go back, returns the hour starting 2022-12-01 00:00, which was missing, and raises `NoDataFoundException` for a year ERCOT has no file for.
+* `Ercot.get_rtm_spp` labels energy-weighted load zone prices as `Load Zone Energy Weighted` with an `_EW` location, as `get_spp` does, instead of mixing them with the load zone prices.
+* `Ercot.get_dam_price_corrections` supports `DAM_EBLMP`, and `Ercot.get_rtm_price_corrections` supports `RTM_SPLMP`, `RTM_EBLMP`, `RTM_ShadowPrice` and `RTM_SOGPRICE`. They raised `KeyError`.
+* `Ercot.get_spp` accepts `error=` like other date range methods.
+* `get_60_day_sced_disclosure` returns `AS Capability RRSPF` and `AS Capability RRSFF` for energy storage resources again for operating days from March 29, 2026, when ERCOT renamed the columns.
+* `ErcotAPI.get_60_day_sced_disclosure` skips archive documents that repost only some files, such as for 2025-12-07, instead of raising `AssertionError`.
+* `ErcotAPI` 60-day DAM and SCED disclosure ranges that span the files ERCOT added on 2025-12-06 no longer raise `KeyError`.
+* `ErcotAPI` wind, solar, load forecast by model and resource outage capacity reports published in the repeated hour on the day clocks go back keep their own publish times. Both reports got the same time, and `get_hourly_resource_outage_capacity` dropped them.
+* `ErcotAPI.get_as_plan` returns `Publish Time` in US/Central instead of without a time zone.
+* `ErcotAPI.get_shadow_prices_dam` no longer includes the end date for dates in the last 90 days.
+* `ErcotAPI.get_lmp_by_bus` returns one day when `end` is not given for a recent date, instead of everything since that date.
+* `ErcotAPI` methods called with an evening start time and no `end` stop at the next midnight instead of a day later.
+* `ErcotAPI.get_as_prices`, `get_as_reports`, `get_as_reports_dam` and `get_as_reports_sced` raise `NoDataFoundException` when ERCOT has no data.
+* `ErcotAPI.get_historical_data` with `bulk_download=False` keeps each document with its own post time, retries every document, and works with `read_as_csv=False`.
+* `ErcotAPI.hit_ercot_api` uses the same subscription key for every page of results from the energy storage resource API.
+* Forty-five `Ercot` methods raise `NotSupported` for `"latest"` instead of `TypeError`, `AttributeError` or a date parsing error.
+* `Ercot.get_lmp_by_bus_dam`, `get_mcpc_dam`, `get_shadow_prices_dam` and `get_dam_asdc_aggregated` return the delivery day of a range that ends partway through a day, instead of raising `NoDataFoundException` or leaving it out.
+* `Ercot.get_operations_messages` and `Ercot.get_hourly_load_post_settlements` raise `NoDataFoundException` instead of returning an empty DataFrame for a range without data.
+* `ErcotAPI.get_shadow_prices_sced` returns the requested hours for dates more than 90 days ago. It returned the hour before the range and missed the last hour.
+* `ErcotAPI` daily reports return the operating day for a range that covers part of a day, instead of raising `NoDataFoundException`.
+* `ErcotAPI` 60-day disclosures return the requested day when `date` has a time and `end` is not given, instead of the following day.
+* `ErcotAPI` ranges that start or end in the repeated 1 AM hour on the day clocks go back return only the requested hour.
+* `ErcotAPI` methods raise `NoDataFoundException` instead of returning an empty DataFrame when ERCOT has no rows.
+* Every dated `ErcotAPI` method raises `NotSupported` for `"latest"`. Thirteen raised `AttributeError` or `TypeError`.
+* `ErcotAPI.get_historical_data` and `ErcotAPI.get_system_load_charging_4_seconds` ask for one day when `end` is not given.
+
+#### IESO
+* `get_fuel_mix` returns only the requested day for a single date more than 90 days ago, instead of every day from it to the end of the year. For those dates it also fills `Other`, which IESO has reported since April 2025, and returns a missing value instead of 0 where the yearly file has no output for a fuel.
+* `get_fuel_mix` and `get_generator_report_hourly` include today's hours when `end="today"`.
+* `get_resource_adequacy_report` returns the report's own `Last Modified` time for `vintage="latest"` instead of another file's.
+* `get_resource_adequacy_report(vintage="all")`, `get_resource_adequacy_report_by_last_modified` and `get_wind_market_participant_forecast(vintage="all")` no longer return the newest version twice.
+* The wind and solar forecast methods return versions in publish order for `vintage="all"`, instead of the order their downloads finished.
+* `get_lmp_predispatch_hourly_intertie` and `get_lmp_predispatch_hourly_ontario_zonal` treat `end` as exclusive, like the other predispatch methods.
+* `get_outage_transmission_limits` returns the 3 to 34 day limits published on the requested date instead of the ones published three days earlier, and returns the 0 to 2 day limits alone before that day's 3 to 34 day file is posted.
+* `get_yearly_intertie_actual_schedule_flow_hourly` raises `NoDataFoundException` when IESO has no file for the year or none after `last_modified`.
+* Methods that read CSV reports, such as `get_lmp_real_time_5_min`, raise `NoDataFoundException` instead of `HTTPError` when IESO has no file for the date.
+* `get_mcp_historical_5_min` and `get_hoep_historical_hourly` return only the requested range when `end` is given, instead of the whole year.
+* `get_mcp_historical_5_min` returns 2010 to 2017 instead of raising. Those files write prices with a thousands separator.
+* `get_hoep_historical_hourly` returns numbers instead of text for years with prices of 1,000 or more.
+* `get_mcp_historical_5_min`, `get_hoep_historical_hourly` and `get_resource_adequacy_report` raise `NotSupported` for `"latest"`.
+* Adequacy, wind and solar forecast and shadow price methods raise `NoDataFoundException` when IESO has no file, instead of `FileNotFoundError` or `ValueError`.
+* `get_hoep_real_time_hourly` raises `NoDataFoundException` when IESO has no file.
+
+#### ISONE
+* `ISONE.get_load_forecast` returns both days on the day clocks go back, returns each hour of a range once, and excludes the end date.
+* `ISONE.get_energy_offers_day_ahead`, `ISONE.get_lmp_day_ahead_hourly` and `ISONE.get_reserve_zone_prices_designations_real_time_5_min_final` raise `NoDataFoundException` for a report ISO-NE has not published.
+* Eight `ISONEAPI` load, demand, fuel mix and capacity forecast methods raise `NoDataFoundException` instead of `KeyError` when ISO-NE has no data for the day.
+* `ISONEAPI.get_fuel_mix` and `ISONEAPI.get_marginal_fuel_type` return rows in time order on the day clocks go back.
+* `ISONEAPI.get_fcm_reconfiguration_annual` returns each commitment period in a range once, and raises `NoDataFoundException` when there are no auctions.
+* `ISONE.get_btm_solar`, `ISONE.get_load_forecast` and `ISONEAPI.get_morning_report` raise `NotSupported` for `"latest"`.
+* `ISONEAPI` logs a warning when it is rate limited instead of printing a logging error.
+* `ISONEAPI.get_location_by_id` raises `NoDataFoundException` for an unknown location ID instead of `HTTPError`.
+
+#### MISO
+* `get_lmp_real_time_5_min_final` reads MISO's interval label as the interval end. `Interval Start` and `Interval End` were five minutes late.
+* `get_subregional_power_balance_constraints_day_ahead_hourly` reads MISO's hour label as the interval start. Intervals were one hour early.
+* `get_binding_constraints_real_time_yearly_historical` returns five-minute intervals and numeric shadow prices instead of one-hour intervals and text.
+* `get_binding_constraints_day_ahead_yearly_historical` reads MISO's yearly files instead of raising `ParserError`.
+* Hourly LMP methods return intervals on the hour, and generation outage methods set `Publish Time` to midnight of the report date, when the requested date has a time of day.
+* Reserve product binding constraint methods read older reports that have no `Constraint Description` column.
+* `get_load_forecast` returns numeric forecast columns instead of `object`.
+* Report methods raise `NoDataFoundException` when MISO has no file for the date.
+* `MISOAPI` load, generation and forecast methods raise `NoDataFoundException` for a day MISO hasn't published.
+* `MISOAPI` LMP methods fill `Location Type` for nodes retired at the end of a quarter, and `MISOAPI.get_pricing_nodes` accepts date strings.
+* `MISO.get_binding_constraints_real_time_5_min`, `MISO.get_binding_constraint_overrides_real_time_5_min` and `MISO.get_binding_constraints_real_time_yearly_historical` date the interval ending at midnight at the end of the market day instead of 24 hours early.
+* `MISO.get_binding_constraints_real_time_5_min` and `MISO.get_binding_constraint_overrides_real_time_5_min` read a reissued report whose `Hour of  Occurrence` column holds Excel times, such as the one for 2026-01-24, instead of raising `TypeError`.
+* Constraint, operating margin, regional fuel mix, mid-term load forecast, LMP and ancillary service price methods raise `NotSupported` for `"latest"`.
+* `MISO.get_area_control_error`, `MISO.get_binding_constraints_real_time_intraday` and `MISO.get_interchange_5_min` raise `NotSupported` for a date range.
+* `MISO.get_binding_constraint_overrides_real_time_5_min` returns a numeric `Override` column when a day has no overrides.
+* `MISO.get_lmp_real_time_5_min_final` and `MISO.get_historical_zonal_load_hourly` raise the HTTP error when a request fails instead of `NoDataFoundException`.
+* `MISOAPI` load forecast methods raise `NoDataFoundException` for a day outside the published forecasts.
+* `MISOAPI` ancillary service price methods return only the requested range with `use_daily_requests=True`.
+
+#### NYISO
+* `get_interconnection_queue` again returns the developer, zone, status and proposed dates of active projects, whose columns NYISO renamed.
+* `get_interconnection_queue` returns a missing value instead of 0 or `TBD` for projects without a capacity, and all capacity columns are numeric.
+* `get_interconnection_queue` names the offshore wind, co-located storage, coal, oil and combined turbine fuel codes, and returns `Solid Waste` instead of `=Solid Waste`.
+* Methods raise `NoDataFoundException` instead of `BadZipFile` for dates NYISO has no archive for.
+* `get_as_prices_day_ahead_hourly` and `get_as_prices_real_time_5_min` work before June 23, 2016, when prices were by region (`East`, `West`, `SENY`).
+* Seventeen methods raise `NotSupported` for `"latest"` instead of a date parsing, attribute or type error.
+* `get_interconnection_queue` returns `Solar` as the `Generation Type` of projects NYISO lists as `Solar` or `S `.
+
+#### PJM
+* `get_load_forecast_5_min` returns five-minute intervals. `Interval End` was one hour after `Interval Start`.
+* `get_regulation_market_monthly` returns 30-minute intervals from October 1, 2025, when PJM moved the regulation market from hourly to half-hourly. `Interval End` was one hour after `Interval Start`, so intervals overlapped.
+* Solar and wind forecasts requested with an `end` keep the forecast for the interval that starts at `end`.
+* Data Miner requests for a single date return the rows in the last minute of the day, which 15-second feeds such as `get_area_control_error` were missing.
+* `get_lmp_real_time_unverified_hourly` returns rows for `locations="hubs"`, `"zones"` or a list of node names.
+* `get_emergency_postings` returns the postings made on the day clocks go back when a request ends on it.
+* `get_solar_generation_by_area` returns days with no `OTHER` values instead of raising `KeyError`.
+* `get_generation_capacity_daily`, `get_cleared_virtuals_daily` and `get_inc_and_dec_bids_day_ahead_hourly` no longer return the interval that starts at `end`.
+* `get_marginal_emission_rates_5_min` accepts ranges that cross a year end or PJM's archive date.
+* LMP ranges that cross the archive date no longer skip the day clocks go forward when the archive date is the day after it, and ranges that end exactly at the archive date are no longer rejected by Data Miner.
+* Node and reserve list methods read `as_of="now"` as the current Eastern time on any machine.
+* Data Miner methods raise `NoDataFoundException` when the only row PJM returns starts at `end`, instead of returning an empty DataFrame or raising `KeyError`.
+* `get_load_forecast`, `get_load_forecast_historical`, `get_cleared_virtuals_daily`, `get_as_market_results_real_time_hourly` and `get_marginal_emission_rates_5_min` raise `NotSupported` for `"latest"`.
+* `get_as_market_results_real_time_hourly` rejects a range that ends after September 1, 2022, when PJM moved the results to five-minute intervals, instead of returning them labelled as hours.
+* `get_solar_generation_5_min` returns intervals on the minute. Some started a second or two off the minute, such as 11:00:01 or 04:34:58.955.
+* `get_wind_generation_by_area` returns numeric `SOUTH` and `OTHER` columns when PJM has no values for them.
+* `get_load_forecast` raises `NotSupported` for a range that does not start today, instead of `ValueError: No objects to concatenate`.
+
+#### SPP
+* `SPP.get_load_forecast_short_term` and `SPP.get_solar_and_wind_forecast_short_term` read the forecasts published from 01:00 to 01:55 on the day daylight saving time starts. SPP files them in folder `03`, and the methods looked in `02`.
+* `get_interchange_real_time` and `get_west_interchange_real_time` return only the requested range for historical dates, no longer miss the last day of each month or March 1 to 24, 2026, and drop the rows that SPP's monthly files repeat.
+* `get_ver_curtailments` and `get_ver_curtailments_annual` return missing values instead of zero where SPP reports no curtailment data.
+* `get_binding_constraints_real_time_5_min` accepts a tuple of dates, and includes the current day when `end="today"`.
+* `get_interconnection_queue` fills `Status` for projects that are terminated, in a facility, special, ICS or DISIS phase two study, or listed as `None`.
+* `get_ver_curtailments_annual` and `get_ver_curtailments_by_baa_annual` count each interval once from 2022 on. SPP's yearly files repeat the daily files as monthly files, which doubled the values.
+* `get_interchange_real_time` and `get_west_interchange_real_time` return exactly the requested range when it is recent or runs through today.
+* `get_solar_and_wind_forecast_by_reserve_zone` works for dates before SPP's western expansion, whose files have no `BAA` column.
+* Methods raise `NoDataFoundException` instead of `HTTPError` when SPP has no file for the date.
+* `get_capacity_of_generation_on_outage`, `get_ver_curtailments`, `get_ver_curtailments_by_baa`, `get_day_ahead_operating_reserve_prices` and `get_lmp_real_time_5_min_by_location` with daily files raise `NotSupported` for `"latest"`.
+
+#### All ISOs
+* Date ranges with no data raise `NoDataFoundException` instead of `ValueError: No objects to concatenate`. A range where every request failed for another reason, such as a timeout, raises the last of those errors instead of the `ValueError`.
+* Zip downloads, such as `SPP.get_hourly_load_annual`, raise `NoDataFoundException` when the file does not exist, instead of `BadZipFile`.
+* Methods that split requests by hour or by 5 minutes no longer ignore `end` when `date` is `"today"`.
+* `"latest"` works together with `error=` and `start=` on date range methods instead of raising `TypeError`.
+* `viz.dam_heat_map` labels hours as hour ending, accepts filtered data, and no longer adds a column to the caller's DataFrame.
+
+## v0.38.0 - December 30, 2026
+
+### Documentation & Packaging
+
+* The logo and the Tests badge show on PyPI, and the README's links to repository files work there
+* The README's getting-started example, the LMP guide and the example notebooks use current methods and dates the sources still serve
+* The EIA examples appear in the documentation's navigation, and executed pages no longer show the library's request log
+* Package metadata declares the license as `BSD-3-Clause` and lists Python 3.11 through 3.14
+
 ### Breaking Changes
 
 * Drop support for Python 3.10, which reached end of life in October 2026. The releases of Pillow, soupsieve and tornado that fix their known vulnerabilities require Python 3.11.
@@ -18,6 +197,7 @@
 
 #### EPA
 * Hourly CAMPD emissions and generation via `EPA.get_clean_air_markets_program_data` in [#917](https://github.com/gridstatus/gridstatus/pull/917)
+* Bulk downloads of CAMPD history via `EPA.get_clean_air_markets_program_data_bulk` in [#1007](https://github.com/gridstatus/gridstatus/pull/1007)
 
 #### ERCOT
 * `get_60_day_dam_disclosure` and `get_60_day_sced_disclosure` process a disclosure much faster, with the same output: the DAM AS offer curves (about 220 s to 1 s per day) and the curve strings with `output_format=CurveOutputFormat.PG_ARRAY_AS_STRING` are built from whole-frame operations instead of row by row.
@@ -49,63 +229,25 @@
 * Transmission outage reports can be read back to the earliest one. The search stopped after 100 publications, about a year.
 * Price methods raise `NoDataFoundException` instead of `KeyError` when there is no data.
 * `get_daily_average_pool_price` returns `Daily On Peak Average` as a number (`NaN`) for today before 8 AM, when no on-peak hour is over. The whole column held `None` objects.
-* `get_load` and `get_load_forecast` raise `NoDataFoundException` instead of `KeyError` for dates without data.
-* `get_load_forecast` returns a 7 AM `Publish Time` on the days clocks change. It was 8 AM in spring and 6 AM in fall.
-* `get_system_marginal_price` stops at the current minute when `end` is in the future, instead of repeating the last price through `end`.
-* `get_system_marginal_price` starts at the requested time instead of midnight when given a range.
-* `get_pool_price` returns `Rolling 30 Day Average Pool Price` as a number instead of text.
-* Historical wind and solar generation and forecasts (before April 2025) return values of 1,000 MW and above, which were missing because the files write them with a thousands separator.
-* Historical wind and solar generation and forecasts exclude the interval that starts at `end`.
-* `get_wind_hourly`, `get_solar_hourly`, `get_wind_forecast_7_day` and `get_solar_forecast_7_day` return one day for a single historical date, instead of everything after it.
-* Wind and solar methods raise `NotSupported` for an unsupported date range instead of `ValueError: No objects to concatenate`.
-* `get_generator_outages_hourly` honors times of day in a date range.
-* `get_transmission_outages` accepts a tuple of dates, and raises `NoDataFoundException` when no report was published.
 
 #### CAISO
 * `get_curtailment`, `get_caiso_renewables_report` and the nine daily energy storage methods (`get_storage_awards_fmm`, `get_storage_awards_ifm`, `get_storage_awards_rtd`, `get_storage_energy_awards_ruc`, `get_storage_energy_bids_fmm`, `get_storage_energy_bids_ifm`, `get_storage_soc_fmm`, `get_storage_soc_hourly`, `get_storage_soc_rtd`) place values on the right hour on DST change days. CAISO's daily reports always hold a 24-hour wall clock (288 five-minute values), but the values were laid out as consecutive intervals from midnight. On a DST end day every value after 1 AM was stamped one hour early and the last hour of the day was missing; on a DST start day every value after 2 AM was stamped one hour late and the last hour spilled into the next day. The report's single 1 AM hour on a DST end day is placed in the first (daylight time) hour, and the 2 AM slots of a DST start day, which CAISO leaves empty, are dropped.
-* OASIS methods no longer treat a data file as an error answer when its compressed bytes happen to contain `.xml`, which lost about one all-nodes LMP file in a thousand, such as HASP LMPs for 2026-12-23 07:00 UTC. An error answer is now recognized by the name of the file in the zip.
 * `get_price_corrections` reads `Report Generated` as UTC, which is what OASIS reports. It was localized as Pacific, so every correction appeared 7 or 8 hours later than it was issued: CAISO's October 20, 2026 day-ahead repricing, posted at 10:43 PST on November 3, showed as 18:43 PST.
 * `get_price_corrections` drops rows that OASIS repeats with a blank `Correction Reason`, keeping the row with the reason. On October 6, 2026, two RTD Interval Replacement corrections each appeared twice.
 * `get_price_corrections` handles a correction with several reasons. OASIS separates them with an unquoted newline, so the second reason was read as a new row whose `Trade Date` failed to parse. Since October 23, 2026, every range that included trade date October 13, 2026 raised `ValueError`. The reasons are now joined with `; ` in `Correction Reason`.
 * `get_price_corrections` logs why each failed attempt failed: the HTTP status, or the OASIS error code and description, such as `1015` while OASIS is still building the summary. Failed attempts were retried without a log, so a trade date that returned nothing gave no reason.
 * Daily energy storage methods raise `NotSupported` for `"latest"` instead of a date parsing error.
+* `get_curtailment_legacy` no longer logs a `CropBox missing from /Page` warning for every page of every report.
+* OASIS methods asked for a single date cover the whole local day on the days the clocks change. They requested 24 hours from midnight, so November 1, 2026, a 25 hour day, came back without its last hour, and March 8, 2026, a 23 hour day, came back with the first hour of March 9. [#1017](https://github.com/gridstatus/gridstatus/pull/1017)
+* `get_lmp_day_ahead_hourly` returns older days, with `GHG` missing, instead of failing with `KeyError: "['GHG'] not in index"`. OASIS leaves the GHG component out of the day-ahead all-node file for those days.
 * `get_load`, `get_fuel_mix` and `get_storage` keep the newest interval between midnight and 1 AM Pacific, which was always dropped. Just after midnight, `get_load("today")` could return the whole previous day's load labeled as today, because the previous day's file ends with a midnight row.
 * `get_seven_day_resource_adequacy_outlook("today")` raises `NoDataFoundException` while CAISO still serves the previous day's file, instead of giving it today's `Publish Time`.
-* `get_storage_energy_bids_fmm` and `get_storage_energy_bids_ifm` label positive bids `Discharge` and negative bids `Charge`, as CAISO's report does. The labels were reversed.
-* `get_curtailed_non_operational_generator_report` returns both 1 AM hours on the day clocks go back, instead of dropping curtailments or raising.
-* `get_lmp_day_ahead_hourly` for all nodes splits a date range at local midnight, so a range across a clock change has no duplicate or out-of-range hours.
-* `get_tie_flows_real_time` stops at the requested end instead of returning duplicate and later intervals when a range does not start at midnight.
-* OASIS methods raise `NoDataFoundException` instead of `KeyError` when OASIS has no data, and raise the HTTP or OASIS error when a request fails, such as on a rate limit.
-* `get_edam_wind_solar_forecast` raises `NoDataFoundException` instead of `AttributeError` when OASIS returns no forecast.
-* Curtailment, renewables and curtailed generator reports raise `NoDataFoundException` when the report is not published, instead of `BadZipFile` or `ValueError`.
-* `get_lmp_hasp_15_min`, `get_lmp_scheduling_point_tie_real_time_5_min` and `get_lmp_scheduling_point_tie_real_time_15_min` return the whole day for a single date instead of its first hour.
-* The `CAISO` total in `get_renewables_forecast_dam` and `get_renewables_hourly` sums the NP15, SP15 and ZP26 trading hubs only. It included other balancing areas that OASIS lists as hubs.
-* `get_renewables_forecast_dam` returns a 7 AM publish time on the days clocks change.
-* Day-ahead, two-day-ahead and seven-day-ahead load forecasts no longer have a publish time one day early after clocks go forward.
-* `get_caiso_renewables_report` labels the rolling monthly curtailment with the right months in reports for the 1st of a month, returns the year-to-date monthly curtailment as numbers instead of text, and ends daily curtailment at midnight on the days clocks change.
-* `get_curtailment_legacy` returns the right hours on the days clocks change, and curtailment as numbers instead of text.
-* `get_storage` returns older dates, whose files hold only the battery total, instead of raising.
-* `get_lmp_day_ahead_hourly` for all nodes returns older dates whose files have no GHG component, with `GHG` as 0, instead of raising.
-* `get_renewables_hourly` no longer misses the first hour of some days.
-* `get_oasis_dataset` returns each day of a range once for group datasets such as `schedule_by_tie` and `tie_schedule_day_ahead_hourly`.
-* `get_oasis_dataset` parses `public_bids` with `raw_data=False` instead of raising `KeyError`.
-* `get_ghg_allowance` ends each day at local midnight on the days clocks change.
-* `get_aggregated_generation_outages` and `get_as_prices_real_time_15_min` raise `NoDataFoundException` when there is no data, instead of returning an empty DataFrame, and raise the HTTP or OASIS error when a request fails.
-* `get_load`, `get_fuel_mix`, `get_storage` and `get_seven_day_resource_adequacy_outlook` raise `NoDataFoundException` instead of `HTTPError` for dates without a file.
-* `get_load` returns 2020-03-08, whose file has values in the hour that the clock change skips, instead of raising `NonExistentTimeError`.
-* Twenty-one methods raise `NotSupported` for `"latest"` instead of `AttributeError` or a date parsing error.
-* `get_caiso_renewables_report` accepts date strings.
 
 #### EIA
 * Keep the crack spread separate from low-sulfur diesel prices in `get_daily_spots_and_futures` and include the Los Angeles diesel price.
 * Preserve missing hourly fuel values as NaN when EIA supplies only nulls for a fuel. Reported zeros remain zero.
 * `get_daily_spots_and_futures` returns NaN when EIA lists a petroleum price change as `NA`. Previously, one missing change could prevent the entire report from loading.
 * `get_dataset` returns `MW` as floats for `electricity/rto/interchange-data` and `electricity/rto/region-sub-ba-data`. The EIA API sends values as strings, and these two datasets passed them through, so `df["MW"].sum()` joined the strings (`'-433-96'`) instead of adding them.
-* `get_generators` keeps generators whose `Generator ID` is `NA`, such as the 150 MW Cranberry Point battery, instead of dropping them as missing.
-* `get_henry_hub_natural_gas_spot_prices` no longer duplicates and drops rows in ranges longer than one page.
-* `get_dataset` works with `frequency="local-hourly"`, which EIA answered with a 500 error.
-* `get_daily_spots_and_futures(verbose=True)` no longer prints a logging traceback.
-* `get_generators` returns July to November 2015, the first files EIA published, instead of raising `KeyError`.
 
 #### ERCOT
 * `ErcotAPI.get_historical_data` raises `NoDataFoundException` instead of `ValueError` when the archive can't serve any of the documents.
@@ -131,52 +273,12 @@
 * `ErcotAPI.get_lmp_by_settlement_point` raises `NoDataFoundException` when ERCOT returns no rows.
 * `ErcotAPI` bulk downloads wait up to 90 seconds for ERCOT to start sending, which takes over 20 seconds for hundreds of documents.
 * `get_as_monitor` and `get_real_time_adders_and_reserves` raise `NotSupported` and name the method that replaces them, `get_system_as_capacity_monitor` and `get_real_time_adders`. ERCOT removed the page the first one read, and the reserves the second one returned ended when real-time co-optimization started on December 5, 2025.
-* `Ercot.get_hourly_load_post_settlements` no longer swaps the two 1 AM hours on the day clocks go back, returns the hour starting 2022-12-01 00:00, which was missing, and raises `NoDataFoundException` for a year ERCOT has no file for.
-* `Ercot.get_rtm_spp` labels energy-weighted load zone prices as `Load Zone Energy Weighted` with an `_EW` location, as `get_spp` does, instead of mixing them with the load zone prices.
-* `Ercot.get_dam_price_corrections` supports `DAM_EBLMP`, and `Ercot.get_rtm_price_corrections` supports `RTM_SPLMP`, `RTM_EBLMP`, `RTM_ShadowPrice` and `RTM_SOGPRICE`. They raised `KeyError`.
-* `Ercot.get_spp` accepts `error=` like other date range methods.
-* `get_60_day_sced_disclosure` returns `AS Capability RRSPF` and `AS Capability RRSFF` for energy storage resources again for operating days from March 29, 2026, when ERCOT renamed the columns.
-* `ErcotAPI.get_60_day_sced_disclosure` skips archive documents that repost only some files, such as for 2025-12-07, instead of raising `AssertionError`.
-* `ErcotAPI` 60-day DAM and SCED disclosure ranges that span the files ERCOT added on 2025-12-06 no longer raise `KeyError`.
-* `ErcotAPI` wind, solar, load forecast by model and resource outage capacity reports published in the repeated hour on the day clocks go back keep their own publish times. Both reports got the same time, and `get_hourly_resource_outage_capacity` dropped them.
-* `ErcotAPI.get_as_plan` returns `Publish Time` in US/Central instead of without a time zone.
-* `ErcotAPI.get_shadow_prices_dam` no longer includes the end date for dates in the last 90 days.
-* `ErcotAPI.get_lmp_by_bus` returns one day when `end` is not given for a recent date, instead of everything since that date.
-* `ErcotAPI` methods called with an evening start time and no `end` stop at the next midnight instead of a day later.
-* `ErcotAPI.get_as_prices`, `get_as_reports`, `get_as_reports_dam` and `get_as_reports_sced` raise `NoDataFoundException` when ERCOT has no data.
-* `ErcotAPI.get_historical_data` with `bulk_download=False` keeps each document with its own post time, retries every document, and works with `read_as_csv=False`.
-* `ErcotAPI.hit_ercot_api` uses the same subscription key for every page of results from the energy storage resource API.
-* Forty-five `Ercot` methods raise `NotSupported` for `"latest"` instead of `TypeError`, `AttributeError` or a date parsing error.
-* `Ercot.get_lmp_by_bus_dam`, `get_mcpc_dam`, `get_shadow_prices_dam` and `get_dam_asdc_aggregated` return the delivery day of a range that ends partway through a day, instead of raising `NoDataFoundException` or leaving it out.
-* `Ercot.get_operations_messages` and `Ercot.get_hourly_load_post_settlements` raise `NoDataFoundException` instead of returning an empty DataFrame for a range without data.
-* `ErcotAPI.get_shadow_prices_sced` returns the requested hours for dates more than 90 days ago. It returned the hour before the range and missed the last hour.
-* `ErcotAPI` daily reports return the operating day for a range that covers part of a day, instead of raising `NoDataFoundException`.
-* `ErcotAPI` 60-day disclosures return the requested day when `date` has a time and `end` is not given, instead of the following day.
-* `ErcotAPI` ranges that start or end in the repeated 1 AM hour on the day clocks go back return only the requested hour.
-* `ErcotAPI` methods raise `NoDataFoundException` instead of returning an empty DataFrame when ERCOT has no rows.
-* Every dated `ErcotAPI` method raises `NotSupported` for `"latest"`. Thirteen raised `AttributeError` or `TypeError`.
-* `ErcotAPI.get_historical_data` and `ErcotAPI.get_system_load_charging_4_seconds` ask for one day when `end` is not given.
 
 #### IESO
 * Requests to `www.ieso.ca` (`get_forecast_surplus_baseload_generation`) verify against certifi's roots plus the bundled DigiCert Global G2 TLS RSA SHA256 2020 CA1 intermediate, instead of a bundled chain that replaced certifi. The intermediate still covers the server leaving it out of its chain, and a move to another root that certifi trusts no longer breaks these requests.
 * Requests are tried up to 3 times when IESO drops the connection.
 * `get_forecast_surplus_baseload_generation` raises `NoDataFoundException` for a day IESO skipped, such as December 14, 2026, instead of an XML parsing error.
 * `get_load_zonal_5_min` and `get_load_zonal_hourly` raise `NoDataFoundException` instead of `ValueError` when IESO serves none of the years in the range. A year IESO doesn't serve is still left out of the result. IESO serves the 5-minute file only for the current year.
-* `get_fuel_mix` returns only the requested day for a single date more than 90 days ago, instead of every day from it to the end of the year. For those dates it also fills `Other`, which IESO has reported since April 2025, and returns a missing value instead of 0 where the yearly file has no output for a fuel.
-* `get_fuel_mix` and `get_generator_report_hourly` include today's hours when `end="today"`.
-* `get_resource_adequacy_report` returns the report's own `Last Modified` time for `vintage="latest"` instead of another file's.
-* `get_resource_adequacy_report(vintage="all")`, `get_resource_adequacy_report_by_last_modified` and `get_wind_market_participant_forecast(vintage="all")` no longer return the newest version twice.
-* The wind and solar forecast methods return versions in publish order for `vintage="all"`, instead of the order their downloads finished.
-* `get_lmp_predispatch_hourly_intertie` and `get_lmp_predispatch_hourly_ontario_zonal` treat `end` as exclusive, like the other predispatch methods.
-* `get_outage_transmission_limits` returns the 3 to 34 day limits published on the requested date instead of the ones published three days earlier, and returns the 0 to 2 day limits alone before that day's 3 to 34 day file is posted.
-* `get_yearly_intertie_actual_schedule_flow_hourly` raises `NoDataFoundException` when IESO has no file for the year or none after `last_modified`.
-* Methods that read CSV reports, such as `get_lmp_real_time_5_min`, raise `NoDataFoundException` instead of `HTTPError` when IESO has no file for the date.
-* `get_mcp_historical_5_min` and `get_hoep_historical_hourly` return only the requested range when `end` is given, instead of the whole year.
-* `get_mcp_historical_5_min` returns 2010 to 2017 instead of raising. Those files write prices with a thousands separator.
-* `get_hoep_historical_hourly` returns numbers instead of text for years with prices of 1,000 or more.
-* `get_mcp_historical_5_min`, `get_hoep_historical_hourly` and `get_resource_adequacy_report` raise `NotSupported` for `"latest"`.
-* Adequacy, wind and solar forecast and shadow price methods raise `NoDataFoundException` when IESO has no file, instead of `FileNotFoundError` or `ValueError`.
-* `get_hoep_real_time_hourly` raises `NoDataFoundException` when IESO has no file.
 
 #### ISONE
 * `ISONEAPI.get_lmp_real_time_5_min_prelim` and `get_lmp_real_time_5_min_final` return both 1 AM hours on the DST end day. The API serves the daylight-time 1 AM hour under `starthour/00` and the standard-time one under `starthour/01`, so a request for the daylight-time hour returned the standard-time hour instead, and a range covering both hours returned the standard-time hour twice. On November 1, 2026, real-time runs that started after 1:00 EDT never received 1:05 to 1:55 EDT. Each request now returns only its own hour.
@@ -185,14 +287,6 @@
 * `Publish Time` of `get_solar_forecast` and `get_wind_forecast` is 10:00 on the days the clocks change, instead of 9:00 or 11:00.
 * `get_fuel_mix`, `get_load` and the LMP methods localize the repeated 1 AM hour when the data has only one of the two hours.
 * `ISONEAPI` day-ahead ancillary service strike prices no longer fail when ISO-NE leaves out the closeout charge override.
-* `ISONE.get_load_forecast` returns both days on the day clocks go back, returns each hour of a range once, and excludes the end date.
-* `ISONE.get_energy_offers_day_ahead`, `ISONE.get_lmp_day_ahead_hourly` and `ISONE.get_reserve_zone_prices_designations_real_time_5_min_final` raise `NoDataFoundException` for a report ISO-NE has not published.
-* Eight `ISONEAPI` load, demand, fuel mix and capacity forecast methods raise `NoDataFoundException` instead of `KeyError` when ISO-NE has no data for the day.
-* `ISONEAPI.get_fuel_mix` and `ISONEAPI.get_marginal_fuel_type` return rows in time order on the day clocks go back.
-* `ISONEAPI.get_fcm_reconfiguration_annual` returns each commitment period in a range once, and raises `NoDataFoundException` when there are no auctions.
-* `ISONE.get_btm_solar`, `ISONE.get_load_forecast` and `ISONEAPI.get_morning_report` raise `NotSupported` for `"latest"`.
-* `ISONEAPI` logs a warning when it is rate limited instead of printing a logging error.
-* `ISONEAPI.get_location_by_id` raises `NoDataFoundException` for an unknown location ID instead of `HTTPError`.
 
 #### MISO
 * `MISOAPI` requests now time out (10 seconds to connect, 75 seconds without a response) and raise `requests.Timeout`. They previously had no timeout, so a connection the API stopped answering could block a call indefinitely.
@@ -206,24 +300,6 @@
 * Missing load forecast and look-ahead files raise `NoDataFoundException` instead of `HTTPError`.
 * `MISO.get_load` raises `NoDataFoundException` instead of `KeyError` just after midnight Eastern Standard Time, while MISO has no interval for the new day yet.
 * `MISOAPI.get_interchange_hourly` raises `NoDataFoundException` for a day MISO hasn't published. MISO publishes a day's interchange the next morning.
-* `get_lmp_real_time_5_min_final` reads MISO's interval label as the interval end. `Interval Start` and `Interval End` were five minutes late.
-* `get_subregional_power_balance_constraints_day_ahead_hourly` reads MISO's hour label as the interval start. Intervals were one hour early.
-* `get_binding_constraints_real_time_yearly_historical` returns five-minute intervals and numeric shadow prices instead of one-hour intervals and text.
-* `get_binding_constraints_day_ahead_yearly_historical` reads MISO's yearly files instead of raising `ParserError`.
-* Hourly LMP methods return intervals on the hour, and generation outage methods set `Publish Time` to midnight of the report date, when the requested date has a time of day.
-* Reserve product binding constraint methods read older reports that have no `Constraint Description` column.
-* `get_load_forecast` returns numeric forecast columns instead of `object`.
-* Report methods raise `NoDataFoundException` when MISO has no file for the date.
-* `MISOAPI` load, generation and forecast methods raise `NoDataFoundException` for a day MISO hasn't published.
-* `MISOAPI` LMP methods fill `Location Type` for nodes retired at the end of a quarter, and `MISOAPI.get_pricing_nodes` accepts date strings.
-* `MISO.get_binding_constraints_real_time_5_min`, `MISO.get_binding_constraint_overrides_real_time_5_min` and `MISO.get_binding_constraints_real_time_yearly_historical` date the interval ending at midnight at the end of the market day instead of 24 hours early.
-* `MISO.get_binding_constraints_real_time_5_min` and `MISO.get_binding_constraint_overrides_real_time_5_min` read a reissued report whose `Hour of  Occurrence` column holds Excel times, such as the one for 2026-01-24, instead of raising `TypeError`.
-* Constraint, operating margin, regional fuel mix, mid-term load forecast, LMP and ancillary service price methods raise `NotSupported` for `"latest"`.
-* `MISO.get_area_control_error`, `MISO.get_binding_constraints_real_time_intraday` and `MISO.get_interchange_5_min` raise `NotSupported` for a date range.
-* `MISO.get_binding_constraint_overrides_real_time_5_min` returns a numeric `Override` column when a day has no overrides.
-* `MISO.get_lmp_real_time_5_min_final` and `MISO.get_historical_zonal_load_hourly` raise the HTTP error when a request fails instead of `NoDataFoundException`.
-* `MISOAPI` load forecast methods raise `NoDataFoundException` for a day outside the published forecasts.
-* `MISOAPI` ancillary service price methods return only the requested range with `use_daily_requests=True`.
 
 #### NYISO
 * `NYISO.get_interconnection_queue` returns real withdrawn projects. The `Withdrawn` sheet's blank padding rows, which have only `State` filled in, were returned as about 1,060 empty Withdrawn projects, and a title row added above the `Cluster Projects-Withdrawn` header made all of its 312 projects come back with empty values. Blank rows are now dropped and the header row is found by its `Queue Pos.` cell, so on November 26, 2026 the queue held 2,148 projects instead of 3,215, and `Interconnection Location` was missing for 11 of them instead of 1,386.
@@ -233,13 +309,6 @@
 * `NYISO.get_limiting_constraints_real_time` now reads NYISO's `Time Stamp` as the end of the interval instead of the start, so every interval was previously reported 5 minutes late. Real-time limiting constraints use the same convention as real-time LBMPs: from July to September 2026, when a single constraint bound for one isolated interval, zonal congestion appeared in the LBMP with the same timestamp in 108 of 109 cases. Each daily file holds the stamps 00:00 through 23:55, so a single day's intervals now end between 00:00 and 23:55.
 * `NYISO.get_generators` downloads the Gold Book generator workbook with `requests` instead of `pd.read_excel(url)`. The read went through urllib, whose default certificate store often lacks the root that nyiso.com chains to, so it raised `SSLCertVerificationError: unable to get local issuer certificate`.
 * Capacity price and generator downloads raise an error with the HTTP status when NYISO doesn't return the file.
-* `get_interconnection_queue` again returns the developer, zone, status and proposed dates of active projects, whose columns NYISO renamed.
-* `get_interconnection_queue` returns a missing value instead of 0 or `TBD` for projects without a capacity, and all capacity columns are numeric.
-* `get_interconnection_queue` names the offshore wind, co-located storage, coal, oil and combined turbine fuel codes, and returns `Solid Waste` instead of `=Solid Waste`.
-* Methods raise `NoDataFoundException` instead of `BadZipFile` for dates NYISO has no archive for.
-* `get_as_prices_day_ahead_hourly` and `get_as_prices_real_time_5_min` work before June 23, 2016, when prices were by region (`East`, `West`, `SENY`).
-* Seventeen methods raise `NotSupported` for `"latest"` instead of a date parsing, attribute or type error.
-* `get_interconnection_queue` returns `Solar` as the `Generation Type` of projects NYISO lists as `Solar` or `S `.
 
 #### PJM
 * LMP methods build `Location Name` and `Location Short Name` from the LMP feed instead of PJM's pnode directory, which lags PJM's model. On December 16, 2026 PJM priced 118 new nodes, 116 of which the directory didn't list, so those rows had no `Location Name`. The day-ahead and verified real-time feeds send the short name, voltage and equipment: the full name is the short name and the voltage, each padded to 8 characters, then the equipment, or the short name alone for a node without equipment or with a name longer than 8 characters. The unverified real-time and IT SCED feeds send the full name, and the short name is its first 8 characters when a voltage and equipment follow. Full names match the directory's for every node in the first day-ahead hour of eight days from 2008 to 2026, except node 5022438 in 2008 and 2011, which the feed calls `HARRISON` and the directory `HARRISONTAP`. A few nodes whose short name was an empty string, such as WALLENPAUPACK and OVEC, now have one. LMP methods no longer download the pnode directory, which took about 19 seconds per call.
@@ -248,50 +317,20 @@
 * Data Miner requests with a start and end now filter on the feed's UTC timestamp instead of its EPT timestamp. Data Miner reads an EPT time in the repeated 1 AM hour as standard time, so on November 1, 2026 a request starting at 1:00 EDT (05:00 UTC) returned the 1:00 EST hour (06:00 UTC) instead. Feeds whose date filter only exists in EPT (`generated_at`, `forecast_execution_date`) still filter in EPT. Rows at the exclusive `end` are now dropped by UTC time, so the other copy of a repeated hour is kept.
 * Ranges ending on December 31 Eastern no longer fail on archived feeds, which reject the UTC range because it spans two years.
 * A query made just after a feed updates no longer fails when PJM's `totalRows` is behind the rows it returned.
-* `get_load_forecast_5_min` returns five-minute intervals. `Interval End` was one hour after `Interval Start`.
-* `get_regulation_market_monthly` returns 30-minute intervals from October 1, 2025, when PJM moved the regulation market from hourly to half-hourly. `Interval End` was one hour after `Interval Start`, so intervals overlapped.
-* Solar and wind forecasts requested with an `end` keep the forecast for the interval that starts at `end`.
-* Data Miner requests for a single date return the rows in the last minute of the day, which 15-second feeds such as `get_area_control_error` were missing.
-* `get_lmp_real_time_unverified_hourly` returns rows for `locations="hubs"`, `"zones"` or a list of node names.
-* `get_emergency_postings` returns the postings made on the day clocks go back when a request ends on it.
-* `get_solar_generation_by_area` returns days with no `OTHER` values instead of raising `KeyError`.
-* `get_generation_capacity_daily`, `get_cleared_virtuals_daily` and `get_inc_and_dec_bids_day_ahead_hourly` no longer return the interval that starts at `end`.
-* `get_marginal_emission_rates_5_min` accepts ranges that cross a year end or PJM's archive date.
-* LMP ranges that cross the archive date no longer skip the day clocks go forward when the archive date is the day after it, and ranges that end exactly at the archive date are no longer rejected by Data Miner.
-* Node and reserve list methods read `as_of="now"` as the current Eastern time on any machine.
-* Data Miner methods raise `NoDataFoundException` when the only row PJM returns starts at `end`, instead of returning an empty DataFrame or raising `KeyError`.
-* `get_load_forecast`, `get_load_forecast_historical`, `get_cleared_virtuals_daily`, `get_as_market_results_real_time_hourly` and `get_marginal_emission_rates_5_min` raise `NotSupported` for `"latest"`.
-* `get_as_market_results_real_time_hourly` rejects a range that ends after September 1, 2022, when PJM moved the results to five-minute intervals, instead of returning them labelled as hours.
-* `get_solar_generation_5_min` returns intervals on the minute. Some started a second or two off the minute, such as 11:00:01 or 04:34:58.955.
-* `get_wind_generation_by_area` returns numeric `SOUTH` and `OTHER` columns when PJM has no values for them.
-* `get_load_forecast` raises `NotSupported` for a range that does not start today, instead of `ValueError: No objects to concatenate`.
 
 #### SPP
+* `get_as_prices_real_time_5_min(use_daily_files=True)` now combines mileage and service prices within each interval and balancing area. Previously, daily files returned zero mileage for numbered zones and zero service prices for balancing areas.
 * `get_fuel_mix` and `get_fuel_mix_detailed` only return intervals that both the SPP and SWPW BAAs report. Each BAA's rolling 2-hour file holds 24 intervals, so when one file was an interval ahead, the oldest interval of the other came back as a single-BAA total, for example West-only wind of 132.6 MW instead of 15,139.1 MW. Intervals before SWPW joined on April 1, 2026 still come from SPP alone. The summing logic is now available as `gridstatus.spp.combine_baa_fuel_mix`.
 * `get_binding_constraints_real_time_5_min` and single-date `get_fuel_mix` requests end a day at the next local midnight. They added 24 hours to midnight, so November 1, 2026, a 25 hour day, ended at 23:00 CST: a real-time binding constraints range crossing midnight that night skipped the intervals from 23:00 CST (after its first interval, when it started after 23:00).
 * The short-term and mid-term load and solar and wind forecast methods, `get_solar_and_wind_forecast_by_reserve_zone`, `get_load_forecast`, `get_load_forecast_by_baa`, `get_load`, and `get_load_by_baa` read the right file for each 1am hour when DST ends, every year, not only November 2, 2025. On November 1, 2026 SPP posted the first 1am hour's 5-minute files without a suffix and the second hour's with a "d" (`0100d` through `0155d`), and named the hourly file published in the second 1am hour `0200` and the 2am one `0200d`. Both 1am hours read the same file, so ranges returned duplicate rows and missed the second hour. `Publish Time` now comes from the requested time instead of the file name.
-* `SPP.get_load_forecast_short_term` and `SPP.get_solar_and_wind_forecast_short_term` read the forecasts published from 01:00 to 01:55 on the day daylight saving time starts. SPP files them in folder `03`, and the methods looked in `02`.
 * `get_interchange_real_time` returns historical data again. The cutoff for SPP's March 2026 file rename (`TieFlows_SPP_` prefix) was a timezone-naive timestamp compared with the timezone-aware start date, so every date more than two days old, such as `get_interchange_real_time("2025-01-01")`, raised `TypeError: Cannot compare tz-naive and tz-aware timestamps`, and date ranges raised `ValueError: No objects to concatenate`. The cutoff is now in Central time, and the start of a date range goes through the same date handling as a single date.
 * `get_west_interchange_real_time` reads SWPW historical files from April 2026 on. Since `TieFlows_SWPW_Apr2026.csv`, SPP names the time column `#GMTTIME` instead of `GMTTIME`, so `get_west_interchange_real_time("2026-04-01")` raised `KeyError: 'GMTTime'` and a March to May 2026 range returned only March. A leading `#` is now stripped from column names in both interchange methods.
 * `get_interchange_real_time` and `get_west_interchange_real_time` retry a download that SPP interrupts, or cuts off in the middle of a line, while it rewrites the file.
-* `get_interchange_real_time` and `get_west_interchange_real_time` return only the requested range for historical dates, no longer miss the last day of each month or March 1 to 24, 2026, and drop the rows that SPP's monthly files repeat.
-* `get_ver_curtailments` and `get_ver_curtailments_annual` return missing values instead of zero where SPP reports no curtailment data.
-* `get_binding_constraints_real_time_5_min` accepts a tuple of dates, and includes the current day when `end="today"`.
-* `get_interconnection_queue` fills `Status` for projects that are terminated, in a facility, special, ICS or DISIS phase two study, or listed as `None`.
-* `get_ver_curtailments_annual` and `get_ver_curtailments_by_baa_annual` count each interval once from 2022 on. SPP's yearly files repeat the daily files as monthly files, which doubled the values.
-* `get_interchange_real_time` and `get_west_interchange_real_time` return exactly the requested range when it is recent or runs through today.
-* `get_solar_and_wind_forecast_by_reserve_zone` works for dates before SPP's western expansion, whose files have no `BAA` column.
-* Methods raise `NoDataFoundException` instead of `HTTPError` when SPP has no file for the date.
-* `get_capacity_of_generation_on_outage`, `get_ver_curtailments`, `get_ver_curtailments_by_baa`, `get_day_ahead_operating_reserve_prices` and `get_lmp_real_time_5_min_by_location` with daily files raise `NotSupported` for `"latest"`.
 
 #### All ISOs
+* Date ranges that are split into chunks of whole days keep every chunk at the range's local time of day across a clock change. Each day was counted as 24 hours, so after the spring change the chunks started at 01:00, and sources that only accept whole days rejected them. A request for one CAISO node's day-ahead prices from January to July 2024 returned 49 of April's 720 hours and none of May's. This affects the CAISO OASIS methods that request 31 days at a time (`get_oasis_dataset`, the load forecasts, `get_load_hourly`, `get_gas_prices`, `get_ghg_allowance`, `get_as_procurement`, `get_nomogram_branch_shadow_prices_day_ahead_hourly` and LMPs for named locations), `AESO.get_generator_outages_hourly`, and the PJM methods that request 30 or 365 days at a time.
 * `viz.load_over_time` works with load data that has `Interval Start` and `Interval End` columns instead of raising `ValueError`.
 * Methods that split requests by hour or 5 minutes return the whole day for `"today"` on DST days. The range was 24 hours, so it stopped at 23:00 on the 25 hour fall-back day and ran into the next day on the 23 hour spring-forward day.
-* Date ranges with no data raise `NoDataFoundException` instead of `ValueError: No objects to concatenate`. A range where every request failed for another reason, such as a timeout, raises the last of those errors instead of the `ValueError`.
-* Zip downloads, such as `SPP.get_hourly_load_annual`, raise `NoDataFoundException` when the file does not exist, instead of `BadZipFile`.
-* Methods that split requests by hour or by 5 minutes no longer ignore `end` when `date` is `"today"`.
-* `"latest"` works together with `error=` and `start=` on date range methods instead of raising `TypeError`.
-* `viz.dam_heat_map` labels hours as hour ending, accepts filtered data, and no longer adds a column to the caller's DataFrame.
 
 ## v0.37.0 - October 22, 2026
 
