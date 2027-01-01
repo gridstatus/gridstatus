@@ -1876,6 +1876,18 @@ class TestIESO(BaseTestISO):
         self._check_load_zonal(data, minutes)
         assert data["Interval Start"].tolist() == list(intervals[intervals < new_year])
 
+        # Later that day, IESO posts the new year's file with headers and no rows
+        self._write_load_zonal_file(public_reports, report, 2026)
+        new_file = public_reports / report / f"PUB_{report}_2026.csv"
+        headers = new_file.read_text().splitlines(keepends=True)[:4]
+        new_file.write_text("".join(headers))
+
+        data = get_load(start, end=end)
+        self._check_load_zonal(data, minutes)
+        assert data["Interval Start"].tolist() == list(intervals[intervals < new_year])
+        with pytest.raises(NoDataFoundException, match="2026 to 2026"):
+            get_load(new_year, end=end)
+
         self._write_load_zonal_file(public_reports, report, 2026)
 
         data = get_load(start, end=end)
