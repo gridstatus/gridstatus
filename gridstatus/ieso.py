@@ -289,12 +289,12 @@ class IESO(ISOBase):
 
         if end:
             end = utils._handle_date(end, tz=self.default_timezone)
+        else:
+            end = date.normalize() + pd.DateOffset(days=1)
 
-            return data[
-                (data["Interval Start"] >= date) & (data["Interval Start"] <= end)
-            ].reset_index(drop=True)
-
-        return data[data["Interval Start"] >= date].reset_index(drop=True)
+        return data[
+            (data["Interval Start"] >= date) & (data["Interval Start"] < end)
+        ].reset_index(drop=True)
 
     def get_generator_report_hourly(
         self,
