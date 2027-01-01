@@ -183,3 +183,27 @@ class TestLoadForecastVintages(unittest.TestCase):
         self.frame = self.frame.rename(columns={"Publish Time": "Forecast Time"})
         with self.assertRaisesRegex(ValueError, "native Publish Time"):
             self.select("ercot")
+
+    def test_same_release_at_one_start_and_before_the_next(self):
+        # A single release can be too late for one delivery and valid for the
+        # next. Neither the order of the rows nor the cutoff changes that.
+        first = pd.Timestamp("2025-08-22T01:00:00Z")
+        second = first + pd.Timedelta(hours=1)
+        earlier = first - pd.Timedelta(hours=1)
+        self.frame = pd.DataFrame(
+            {
+                "Interval Start": [second, first, second, first],
+                "Interval End": [second, first, second, first],
+                "Publish Time": [earlier, first, first, earlier],
+                "Load Forecast": [41000, 45000, 42869, 44095],
+            },
+        )
+        self.frame["Interval End"] += pd.Timedelta(hours=1)
+        for frame in (self.frame, self.frame.iloc[::-1]):
+            result = select_load_forecast_vintages(
+                frame,
+                iso_id="ercot",
+                as_of=first,
+            ).sort_values("Interval Start")
+            self.assertEqual(result["Vintage Time"].tolist(), [earlier, first])
+            self.assertEqual(result["Load Forecast"].tolist(), [44095, 42869])
