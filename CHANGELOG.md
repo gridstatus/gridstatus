@@ -18,6 +18,7 @@
 * `get_transmission_outages` accepts a tuple of dates, and raises `NoDataFoundException` when no report was published.
 * `get_wind_forecast_12_hour`, `get_wind_forecast_7_day`, `get_solar_forecast_12_hour` and `get_solar_forecast_7_day` return the latest forecast sorted by `Interval Start`.
 * `get_daily_average_pool_price` ends each day at the next local midnight, so `Interval End` is right on the days the clocks change.
+* `get_transmission_outages` raises the error when a report in the requested range can't be read, or when the history of older reports can't be followed. It returned the reports it could read as if the range were complete.
 
 #### CAISO
 * OASIS methods no longer treat a data file as an error answer when its compressed bytes happen to contain `.xml`, which lost about one all-nodes LMP file in a thousand, such as HASP LMPs for 2026-12-23 07:00 UTC. An error answer is now recognized by the name of the file in the zip.
@@ -79,6 +80,7 @@
 * `ErcotAPI` methods raise `NoDataFoundException` instead of returning an empty DataFrame when ERCOT has no rows.
 * Every dated `ErcotAPI` method raises `NotSupported` for `"latest"`. Thirteen raised `AttributeError` or `TypeError`.
 * `ErcotAPI.get_historical_data` and `ErcotAPI.get_system_load_charging_4_seconds` ask for one day when `end` is not given.
+* `ErcotAPI.get_historical_data` with `bulk_download=False` raises when a document still fails after three attempts. It skipped the document and returned the others. A document the archive can't serve, which answers 400, is still skipped.
 
 #### IESO
 * `get_fuel_mix` returns only the requested day for a single date more than 90 days ago, instead of every day from it to the end of the year. For those dates it also fills `Other`, which IESO has reported since April 2025, and returns a missing value instead of 0 where the yearly file has no output for a fuel.
@@ -97,6 +99,9 @@
 * Adequacy, wind and solar forecast and shadow price methods raise `NoDataFoundException` when IESO has no file, instead of `FileNotFoundError` or `ValueError`.
 * `get_hoep_real_time_hourly` raises `NoDataFoundException` when IESO has no file.
 * `get_fuel_mix` leaves out the hour starting at `end` for dates more than 90 days ago, as it does for recent dates.
+* `get_lmp_predispatch_hourly`, `get_lmp_predispatch_hourly_virtual_zonal`, `get_lmp_predispatch_hourly_intertie`, `get_lmp_predispatch_hourly_ontario_zonal`, the four solar and wind forecast methods with `vintage="all"`, `get_shadow_prices_real_time_5_min` and `get_shadow_prices_day_ahead_hourly` raise the error when one of the listed files fails. They logged it and returned the other files, so a publication went missing without an error.
+* `get_resource_adequacy_report` with `vintage="all"` retries a file whose connection drops and raises when a file fails. The retry asked for the same failed result again, and the file was then skipped.
+* `get_resource_adequacy_report_by_last_modified` raises when a report can't be fetched or parsed instead of skipping it and returning the later reports.
 
 #### ISONE
 * `ISONE.get_load_forecast` returns both days on the day clocks go back, returns each hour of a range once, and excludes the end date.
@@ -108,6 +113,7 @@
 * `ISONEAPI` logs a warning when it is rate limited instead of printing a logging error.
 * `ISONEAPI.get_location_by_id` raises `NoDataFoundException` for an unknown location ID instead of `HTTPError`.
 * `ISONEAPI.get_capacity_forecast_7_day` ends each day at the next local midnight, so `Interval End` is right on the days the clocks change.
+* `get_lmp_real_time_5_min` raises the error when one of a day's four-hour files fails to download for a reason other than not being published yet (404). It returned the day with four hours missing.
 
 #### MISO
 * `get_lmp_real_time_5_min_final` reads MISO's interval label as the interval end. `Interval Start` and `Interval End` were five minutes late.

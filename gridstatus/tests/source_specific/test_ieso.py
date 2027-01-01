@@ -2929,3 +2929,151 @@ def silent_server_url():
         server.bind(("127.0.0.1", 0))
         server.listen()
         yield f"http://127.0.0.1:{server.getsockname()[1]}/report.csv"
+
+
+class TestIESOFailedFilesAreNotSkipped:
+    iso = IESO()
+
+    @staticmethod
+    def _listing(report: str) -> Mock:
+        files = [f"PUB_{report}_20260601_v1.xml", f"PUB_{report}_20260601_v2.xml"]
+        return Mock(
+            text="\n".join(
+                f'<a href="{file}">{file}</a>  01-Jun-2026 0{hour}:00'
+                for hour, file in enumerate(files, start=5)
+            ),
+        )
+
+    @pytest.mark.parametrize(
+        ("report", "fetch_method_name", "fetch"),
+        [
+            (
+                "Adequacy3",
+                "_fetch_and_parse_file",
+                lambda iso: iso._get_all_resource_adequacy_jsons("2026-06-01"),
+            ),
+            (
+                "Adequacy3",
+                "_fetch_and_parse_file",
+                lambda iso: iso._get_all_resource_adequacy_jsons_by_last_modified(
+                    pd.Timestamp("2026-06-01", tz=iso.default_timezone),
+                ),
+            ),
+            (
+                "VGForecastSummary",
+                "_fetch_and_parse_file",
+                lambda iso: iso._get_variable_generation_forecast_json(
+                    pd.Timestamp("2026-06-01", tz=iso.default_timezone),
+                    vintage="all",
+                ),
+            ),
+            (
+                "RealtimeConstrShadowPrices",
+                "_fetch_and_parse_shadow_prices_file",
+                lambda iso: iso._get_all_shadow_prices_jsons("2026-06-01"),
+            ),
+        ],
+        ids=[
+            "resource_adequacy",
+            "resource_adequacy_by_last_modified",
+            "variable_generation_forecast",
+            "shadow_prices",
+        ],
+    )
+    def test_a_report_version_that_fails_raises(
+        self,
+        monkeypatch,
+        report,
+        fetch_method_name,
+        fetch,
+    ):
+        def fetch_file(base_url: str, file: str) -> dict:
+            if file.endswith("_v2.xml"):
+                raise ValueError("not well-formed")
+            return {"file": file}
+
+        monkeypatch.setattr(
+            self.iso,
+            "_request",
+            lambda *args, **kwargs: self._listing(report),
+        )
+        monkeypatch.setattr(self.iso, fetch_method_name, fetch_file)
+        monkeypatch.setattr(ieso.time, "sleep", lambda seconds: None)
+
+        # Returning version 1 alone would pass version 2 off as missing
+        with pytest.raises(ValueError, match="not well-formed"):
+            fetch(self.iso)
+
+    def test_all_resource_adequacy_jsons_retries_a_dropped_connection(
+        self,
+        monkeypatch,
+    ):
+        attempts = []
+
+        def fetch_file(base_url: str, file: str) -> dict:
+            attempts.append(file)
+            if file.endswith("_v2.xml") and attempts.count(file) == 1:
+                raise RemoteDisconnected("Remote end closed connection")
+            return {"file": file}
+
+        monkeypatch.setattr(
+            self.iso,
+            "_request",
+            lambda *args, **kwargs: self._listing("Adequacy3"),
+        )
+        monkeypatch.setattr(self.iso, "_fetch_and_parse_file", fetch_file)
+        monkeypatch.setattr(ieso.time, "sleep", lambda seconds: None)
+
+        fetched = self.iso._get_all_resource_adequacy_jsons("2026-06-01")
+
+        assert sorted(json_data["file"] for json_data, _ in fetched) == [
+            "PUB_Adequacy3_20260601_v1.xml",
+            "PUB_Adequacy3_20260601_v2.xml",
+        ]
+
+    def test_resource_adequacy_report_that_cannot_be_parsed_raises(self, monkeypatch):
+        monkeypatch.setattr(
+            self.iso,
+            "_get_all_resource_adequacy_jsons_by_last_modified",
+            lambda last_modified: [
+                ({"Document": {}}, pd.Timestamp("2026-06-01 05:00", tz="EST")),
+            ],
+        )
+
+        # An empty frame would tell the caller there was nothing new
+        with pytest.raises(KeyError):
+            self.iso.get_resource_adequacy_report_by_last_modified("2026-06-01")
+
+    def test_predispatch_prices_raise_when_one_file_fails(self, monkeypatch):
+        start = pd.Timestamp("2026-06-01 00:00", tz=self.iso.default_timezone)
+        monkeypatch.setattr(
+            self.iso,
+            "_get_directory_files_and_timestamps",
+            lambda *args, **kwargs: [
+                ("first.csv", start + pd.Timedelta(minutes=10)),
+                ("second.csv", start + pd.Timedelta(minutes=70)),
+            ],
+        )
+
+        def parse(url: str, verbose: bool = False, predispatch: bool = False):
+            if url.endswith("second.csv"):
+                raise requests.exceptions.ConnectionError("Connection reset by peer")
+            return pd.DataFrame(
+                {
+                    "Interval Start": [start],
+                    "Interval End": [start + pd.Timedelta(hours=1)],
+                    "Publish Time": [start],
+                    "Location": ["EAST"],
+                    "LMP": [30.0],
+                },
+            )
+
+        monkeypatch.setattr(self.iso, "_parse_lmp_hourly_virtual_zonal", parse)
+
+        # Returning the first file alone would pass the second publication off
+        # as missing
+        with pytest.raises(requests.exceptions.ConnectionError):
+            self.iso.get_lmp_predispatch_hourly_virtual_zonal(
+                start,
+                end=start + pd.Timedelta(hours=2),
+            )

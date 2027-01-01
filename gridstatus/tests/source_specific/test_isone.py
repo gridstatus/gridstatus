@@ -1,4 +1,5 @@
 from unittest.mock import patch
+from urllib.error import HTTPError
 
 import pandas as pd
 import pytest
@@ -213,10 +214,21 @@ class TestISONE(BaseTestISO):
         )
         assert df["Interval Start"].max() >= newest
 
+    def test_get_lmp_real_time_historical_failed_download_raises(self):
+        # Skipping the file would return the day with four hours missing
+        with (
+            patch(
+                "gridstatus.isone.pd.read_csv",
+                side_effect=HTTPError("url", 503, "Service Unavailable", None, None),
+            ),
+            pytest.raises(HTTPError, match="503"),
+        ):
+            self.iso.get_lmp_real_time_5_min(date="2024-01-01", verbose=VERBOSE)
+
     def test_get_lmp_real_time_historical_no_data(self):
         with patch(
             "gridstatus.isone.pd.read_csv",
-            side_effect=Exception("Failed to download interval"),
+            side_effect=HTTPError("url", 404, "Not Found", None, None),
         ):
             with pytest.raises(
                 NoDataFoundException,

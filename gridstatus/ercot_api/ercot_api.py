@@ -2409,6 +2409,28 @@ class ErcotAPI:
                     break
 
                 except Exception as e:
+                    if (
+                        isinstance(e, requests.exceptions.HTTPError)
+                        and e.response is not None
+                        and e.response.status_code == status_codes.codes.BAD_REQUEST
+                    ):
+                        # The archive answers 400 for a document it can't serve.
+                        # Keep the documents aligned with the links.
+                        logger.warning(
+                            f"Skipping {link}, which the archive can't serve",
+                        )
+                        documents.append(None)
+                        break
+
+                    retries += 1
+                    if retries == max_retries:
+                        # Skipping the document would return the other documents
+                        # as if the range were complete.
+                        e.add_note(
+                            f"Link: {link} failed after {max_retries} attempts",
+                        )
+                        raise
+
                     if "429 Client Error" in str(e):
                         logger.info(
                             f"Rate limited. Sleeping {self.sleep_seconds * 10} seconds",
@@ -2417,15 +2439,6 @@ class ErcotAPI:
                     else:
                         logger.error(f"Link: {link} failed with error: {e}")
                         time.sleep(self.sleep_seconds)
-
-                    retries += 1
-
-            if retries == max_retries:
-                logger.error(
-                    f"Max retries reached. Link: {link} failed after {max_retries} attempts.",
-                )
-                # Keep the documents aligned with the links
-                documents.append(None)
 
         return documents
 

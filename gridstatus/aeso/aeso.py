@@ -1071,7 +1071,6 @@ class AESO:
             )
             historical_files = []
             jumped_to_archives = False
-            navigation_error = None
 
             for _ in range(
                 self.MAX_NAVIGATION_ATTEMPTS,
@@ -1166,16 +1165,15 @@ class AESO:
                         else:
                             current_url = f"http://ets.aeso.ca/outage_reports/archives/{prev_href_clean}"
 
-                except Exception as e:
-                    logger.error(f"Error accessing {current_url}: {e}")
-                    navigation_error = e
-                    break
+                except Exception as error:
+                    # The reports found so far are the newest ones. Returning them
+                    # would leave out every older report in the range.
+                    error.add_note(
+                        f"Could not follow the outage report history past {current_url}",
+                    )
+                    raise
 
             if not historical_files:
-                if navigation_error:
-                    raise ValueError(
-                        "No historical files found",
-                    ) from navigation_error
                 raise NoDataFoundException(
                     f"No transmission outage report was published from "
                     f"{start_date.date()} to {end_date.date()}",
@@ -1218,9 +1216,11 @@ class AESO:
                     ]
 
                     all_dfs.append(df_hist)
-                except Exception as e:
-                    logger.error(f"Error accessing {csv_url}: {e}")
-                    continue
+                except Exception as error:
+                    # Skipping the report would return the others as if the range
+                    # were complete
+                    error.add_note(f"Could not read {csv_url}")
+                    raise
 
             if all_dfs:
                 df = pd.concat(all_dfs, ignore_index=True)

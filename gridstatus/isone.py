@@ -1,6 +1,7 @@
 import io
 import warnings
 from typing import BinaryIO
+from urllib.error import HTTPError
 
 import numpy as np
 import pandas as pd
@@ -456,8 +457,9 @@ class ISONE(ISOBase):
                 msg = f"Loading interval {interval}"
                 log(msg, verbose=verbose)
                 u = f"https://www.iso-ne.com/static-transform/csv/histRpts/5min-rt-prelim/lmp_5min_{date_str}_{interval}.csv"
-                # Use a try and except in case the data for previous intervals is not
-                # published yet.
+                # A four-hour file that is not published yet answers 404. Any other
+                # failure is raised, because skipping the file would return the day
+                # with four hours missing.
                 try:
                     dfs.append(
                         pd.read_csv(
@@ -467,8 +469,10 @@ class ISONE(ISOBase):
                             engine="python",
                         ),
                     )
-                except Exception as e:
-                    log(f"Failed to load {u} with {e}", verbose=verbose)
+                except HTTPError as error:
+                    if error.code != 404:
+                        raise
+                    log(f"{u} is not published yet", verbose=verbose)
 
             data_intervals = None
 

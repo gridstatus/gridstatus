@@ -993,15 +993,12 @@ class IESO(ISOBase):
         )
         dfs = []
         for json_data, file_last_modified in json_data_with_times:
-            try:
-                df = self._parse_resource_adequacy_report(json_data)
-                df["Last Modified"] = file_last_modified
-                dfs.append(df)
-            except Exception as e:
-                logger.warning(
-                    f"Failed to parse resource adequacy report: {e!s}",
-                )
-                continue
+            # A report that can't be parsed raises. Skipping it would return the
+            # later reports, and a caller that tracks the newest last modified
+            # time would never ask for it again.
+            df = self._parse_resource_adequacy_report(json_data)
+            df["Last Modified"] = file_last_modified
+            dfs.append(df)
 
         if not dfs:
             return pd.DataFrame()
@@ -1166,59 +1163,54 @@ class IESO(ISOBase):
 
         json_data_with_times = []
         max_retries = 3
-        retry_delay = 2
+
+        def fetch_with_retries(file: str) -> dict:
+            retry_delay = 2
+            for attempt in range(1, max_retries + 1):
+                try:
+                    return self._fetch_and_parse_file(base_url, file)
+                except (
+                    http.client.RemoteDisconnected,
+                    requests.exceptions.ConnectionError,
+                    requests.exceptions.Timeout,
+                ) as error:
+                    if attempt == max_retries:
+                        error.add_note(
+                            f"Failed to fetch {file} after {max_retries} attempts",
+                        )
+                        raise
+                    logger.warning(
+                        f"Connection error for file {file}: {error!s}. Retrying in {retry_delay} seconds...",
+                    )
+                    time.sleep(retry_delay)
+                    retry_delay *= 2
 
         with ThreadPoolExecutor(max_workers=min(10, len(filtered_files))) as executor:
             future_to_file = {
-                executor.submit(self._fetch_and_parse_file, base_url, file): (
-                    file,
-                    last_modified_time,
-                )
+                executor.submit(fetch_with_retries, file): (file, last_modified_time)
                 for file, last_modified_time in filtered_files
             }
 
             for future in as_completed(future_to_file):
                 file, last_modified_time = future_to_file[future]
-                retries = 0
-                while retries < max_retries:
-                    try:
-                        logger.info(f"Processing file {file}...")
-                        json_data = future.result()
-                        json_data_with_times.append(
-                            (
-                                json_data,
-                                pd.Timestamp(
-                                    last_modified_time,
-                                    tz=self.default_timezone,
-                                ),
-                            ),
-                        )
-                        break
-                    except NoDataFoundException as e:
-                        # IESO can list a report before the file is available.
-                        logger.warning(
-                            "Skipping unavailable resource adequacy file %s: %s",
-                            file,
-                            e,
-                        )
-                        break
-                    except http.client.RemoteDisconnected as e:
-                        retries += 1
-                        if retries == max_retries:
-                            logger.error(
-                                f"Remote connection closed for file {file}: {e!s}",
-                            )
-                            break
-                        logger.warning(
-                            f"Remote connection closed for file {file}: {e!s}. Retrying in {retry_delay} seconds...",
-                        )
-                        time.sleep(retry_delay)
-                        retry_delay *= 2
-                    except Exception as e:
-                        logger.error(
-                            f"Unexpected error processing file {file}: {e!s}",
-                        )
-                        break
+                try:
+                    json_data = future.result()
+                except NoDataFoundException as e:
+                    # IESO can list a report before the file is available.
+                    logger.warning(
+                        "Skipping unavailable resource adequacy file %s: %s",
+                        file,
+                        e,
+                    )
+                    continue
+                # Any other failure is raised: returning the other versions would
+                # pass this one off as missing.
+                json_data_with_times.append(
+                    (
+                        json_data,
+                        pd.Timestamp(last_modified_time, tz=self.default_timezone),
+                    ),
+                )
 
         return json_data_with_times
 
@@ -1327,8 +1319,9 @@ class IESO(ISOBase):
                         )
                         raise
                 except Exception as e:
-                    logger.error(f"Unexpected error processing file {file}: {e!s}")
-                    break  # Don't retry for unexpected errors
+                    # Not retried, and not skipped either, for the same reason
+                    e.add_note(f"Failed to process {file}")
+                    raise
 
         return json_data_with_times
 
@@ -3455,10 +3448,13 @@ class IESO(ISOBase):
                 url = future_to_url[future]
                 try:
                     file_data = future.result()
-                    data_list.append(file_data)
-                except Exception as e:
-                    logger.error(f"Error processing {url}: {e!s}")
-                    continue
+                except Exception as error:
+                    # Returning the other files would pass a publication off as
+                    # missing, and a caller that tracks the newest publish time
+                    # would never ask for it again.
+                    error.add_note(f"Failed to process {url}")
+                    raise
+                data_list.append(file_data)
 
         if not data_list:
             raise NoDataFoundException(error_message)
@@ -4117,11 +4113,14 @@ class IESO(ISOBase):
                     file, time = future_to_file[future]
                     try:
                         json_data = future.result()
-                        json_data_with_times.append(
-                            (json_data, pd.Timestamp(time, tz=self.default_timezone)),
-                        )
-                    except Exception as e:
-                        logger.error(f"Error processing file {file}: {e!s}")
+                    except Exception as error:
+                        # Returning the other versions would pass this one off as
+                        # missing
+                        error.add_note(f"Failed to process {file}")
+                        raise
+                    json_data_with_times.append(
+                        (json_data, pd.Timestamp(time, tz=self.default_timezone)),
+                    )
             logger.info(
                 f"Found {len(json_data_with_times)} variable generation forecast files for {date_str}",
             )
@@ -4520,11 +4519,13 @@ class IESO(ISOBase):
                 file, _ = future_to_file[future]
                 try:
                     json_data, ts = future.result()
-                    json_data_with_times.append((json_data, ts))
-                except Exception as e:
-                    logger.error(
-                        f"Failed to process file {file} after {max_retries} attempts: {e}",
+                except Exception as error:
+                    # Returning the other files would pass this one off as missing
+                    error.add_note(
+                        f"Failed to process {file} after {max_retries} attempts",
                     )
+                    raise
+                json_data_with_times.append((json_data, ts))
 
         return json_data_with_times
 

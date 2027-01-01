@@ -3,6 +3,7 @@ from types import SimpleNamespace
 
 import pandas as pd
 import pytest
+import requests
 import time_machine
 from requests.exceptions import RequestException
 
@@ -1159,6 +1160,50 @@ def test_transmission_outages_walks_past_one_hundred_versions(monkeypatch) -> No
     df = iso.get_transmission_outages(date=target)
 
     assert df["Publish Time"].dt.date.tolist() == [target.date()]
+
+
+@pytest.mark.parametrize("failing_step", ["older_report_page", "report_file"])
+def test_transmission_outages_raise_when_a_report_cannot_be_read(
+    monkeypatch,
+    failing_step,
+) -> None:
+    newest = pd.Timestamp("2026-01-03")
+
+    def fake_get(url):
+        number = int(url.rsplit("_", 1)[-1]) if "version_" in url else 0
+        if failing_step == "older_report_page" and number == 1:
+            raise requests.exceptions.ConnectionError("Connection reset by peer")
+        published = newest - pd.Timedelta(days=number)
+        return SimpleNamespace(
+            text=(
+                f'<a href="csvData/_{published:%Y-%m-%d}_12-00-00.csv">CSV</a>'
+                f'<a href="archives/version_{number + 1}">Previous Version</a>'
+            ),
+        )
+
+    def fake_read_csv(url, **kwargs):
+        if failing_step == "report_file" and "2026-01-02" in url:
+            raise requests.exceptions.ConnectionError("Connection reset by peer")
+        return pd.DataFrame(
+            {
+                "From": ["01-Jan-26 00:00"],
+                "To": ["02-Jan-26 00:00"],
+                "Owner": ["owner"],
+                "Type": ["type"],
+                "Element": ["element"],
+                "Scheduled Activity": ["activity"],
+                "Date/Time Comments": ["comment"],
+                "Interconnection": ["interconnection"],
+            },
+        )
+
+    iso = AESO(api_key="test")
+    monkeypatch.setattr(iso, "_get", fake_get)
+    monkeypatch.setattr(iso, "_read_csv", fake_read_csv)
+
+    # The report of January 3 alone would pass the two older reports off as missing
+    with pytest.raises(requests.exceptions.ConnectionError):
+        iso.get_transmission_outages(date="2026-01-01", end="2026-01-03")
 
 
 @pytest.mark.parametrize("method", ["get_load", "get_load_forecast"])

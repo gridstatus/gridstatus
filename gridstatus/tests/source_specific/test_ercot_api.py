@@ -300,8 +300,8 @@ class TestErcotAPI(TestHelperMixin):
         self._check_hourly_resource_outage_capacity(df)
 
     def test_individually_downloaded_documents_stay_with_their_post_times(self):
-        """A document that fails every attempt doesn't shift or stop the ones after
-        it."""
+        """A document the archive can't serve, which answers 400, doesn't shift or
+        stop the ones after it."""
         documents = {}
         for number in [1, 3]:
             buffer = io.BytesIO()
@@ -311,7 +311,10 @@ class TestErcotAPI(TestHelperMixin):
 
         def make_api_call(url, **kwargs):
             if url not in documents:
-                raise requests.HTTPError("404 Client Error")
+                raise requests.HTTPError(
+                    "400 Client Error",
+                    response=mock.Mock(status_code=400),
+                )
             return documents[url]
 
         iso = ErcotAPI(sleep_seconds=0)
@@ -552,6 +555,21 @@ class TestErcotAPI(TestHelperMixin):
             )
 
         assert [int(link) for link, _ in links] == expected
+
+    def test_individual_download_that_keeps_failing_raises(self):
+        def make_api_call(link, parse_json):
+            if link == "times_out":
+                raise RuntimeError("Error: Failed after 3 retries")
+            return b"content"
+
+        # Skipping the document would return the other one as if the range were
+        # complete
+        with (
+            mock.patch.object(self.iso, "make_api_call", side_effect=make_api_call),
+            mock.patch("gridstatus.ercot_api.ercot_api.time.sleep"),
+            pytest.raises(RuntimeError, match="Failed after 3 retries"),
+        ):
+            self.iso._individually_download_documents(["served", "times_out"])
 
     @pytest.mark.parametrize("date, end, expected", REPEATED_HOUR_RANGES)
     def test_sced_runs_in_the_repeated_hour(self, date, end, expected):
@@ -2561,7 +2579,7 @@ class TestErcotAPI(TestHelperMixin):
 
         assert df["Interval Start"].max() == self.local_start_of_day(
             date,
-        ) + pd.Timedelta(hours=23)
+        ) + pd.DateOffset(days=1) - pd.Timedelta(hours=1)
 
         assert df["RRS"].isnull().all()
 
@@ -2624,7 +2642,7 @@ class TestErcotAPI(TestHelperMixin):
         assert df["Interval Start"].min() == self.local_start_of_day(date)
         assert df["Interval Start"].max() == self.local_start_of_day(
             date,
-        ) + pd.Timedelta(hours=23)
+        ) + pd.DateOffset(days=1) - pd.Timedelta(hours=1)
 
     """get_system_load_charging_4_seconds"""
 
