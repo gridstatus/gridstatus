@@ -33,7 +33,6 @@
 * `get_caiso_renewables_report` labels the rolling monthly curtailment with the right months in reports for the 1st of a month, returns the year-to-date monthly curtailment as numbers instead of text, and ends daily curtailment at midnight on the days clocks change.
 * `get_curtailment_legacy` returns the right hours on the days clocks change, and curtailment as numbers instead of text.
 * `get_storage` returns older dates, whose files hold only the battery total, instead of raising.
-* `get_lmp_day_ahead_hourly` for all nodes returns older dates whose files have no GHG component, with `GHG` as 0, instead of raising.
 * `get_renewables_hourly` no longer misses the first hour of some days.
 * `get_oasis_dataset` returns each day of a range once for group datasets such as `schedule_by_tie` and `tie_schedule_day_ahead_hourly`.
 * `get_oasis_dataset` parses `public_bids` with `raw_data=False` instead of raising `KeyError`.

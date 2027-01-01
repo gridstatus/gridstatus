@@ -3406,31 +3406,6 @@ class TestOasisParsing:
         ]
         assert windows == list(pairwise(edges))
 
-    def test_all_node_day_ahead_lmp_without_a_ghg_file(
-        self,
-        iso: CAISO,
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        interval_start = pd.Timestamp("2025-11-24 06:00", tz=iso.default_timezone)
-        prices = pd.DataFrame(
-            {
-                "Time": interval_start,
-                "Interval Start": interval_start,
-                "Interval End": interval_start + pd.Timedelta(hours=1),
-                "NODE": "NODE_1",
-                "LMP_TYPE": ["LMP", "MCE", "MCC", "MCL"],
-                "MW": [45.0, 46.0, 0.5, -1.5],
-            },
-        )
-        self._serve(monkeypatch, iso, prices)
-        df = iso.get_lmp_day_ahead_hourly(
-            interval_start,
-            end=interval_start + pd.Timedelta(hours=1),
-        )
-        assert df.columns.tolist() == TestCAISO.lmp_cols
-        assert df["LMP"].tolist() == [45.0]
-        assert df["GHG"].tolist() == [0.0]
-
     def test_tie_flows_real_time_stops_at_the_requested_end(
         self,
         iso: CAISO,

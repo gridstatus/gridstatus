@@ -1776,10 +1776,6 @@ class CAISO(ISOBase):
             aggfunc="first",
         )
 
-        # Older day-ahead files for all nodes leave out this component, which was zero
-        if market == Markets.DAY_AHEAD_HOURLY and "MGHG" not in df.columns:
-            df["MGHG"] = 0.0
-
         df = df.reset_index().rename(
             columns={
                 "NODE": "Location",
