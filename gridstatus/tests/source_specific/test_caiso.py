@@ -1536,7 +1536,6 @@ class TestCAISO(BaseTestISO):
         assert np.allclose(df["LMP"], components, atol=0.01)
 
     def test_get_lmp_day_ahead_hourly_of_all_nodes_historical(self):
-        # OASIS leaves the GHG component out of the all-node file for older days
         start = pd.Timestamp(HISTORICAL_START, tz=self.iso.default_timezone)
         end = start + pd.Timedelta(hours=1)
         with caiso_vcr.use_cassette(
@@ -1547,7 +1546,6 @@ class TestCAISO(BaseTestISO):
         assert df.columns.tolist() == self.lmp_cols
         assert df["Interval Start"].min() == start
         assert df["Location"].nunique() > 8_000
-        assert df["GHG"].isna().all()
         assert df[["LMP", "Energy", "Congestion", "Loss"]].notna().all().all()
 
     # all nodes having problems
@@ -3405,6 +3403,32 @@ class TestOasisParsing:
             for call in get_oasis_dataset.call_args_list
         ]
         assert windows == list(pairwise(edges))
+
+    def test_all_node_day_ahead_lmp_without_a_ghg_component(
+        self,
+        iso: CAISO,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        # OASIS leaves the GHG component out of the all-node file for some older days
+        interval_start = pd.Timestamp("2025-01-15 06:00", tz=iso.default_timezone)
+        prices = pd.DataFrame(
+            {
+                "Time": interval_start,
+                "Interval Start": interval_start,
+                "Interval End": interval_start + pd.Timedelta(hours=1),
+                "NODE": "NODE_1",
+                "LMP_TYPE": ["LMP", "MCE", "MCC", "MCL"],
+                "MW": [45.0, 46.0, 0.5, -1.5],
+            },
+        )
+        self._serve(monkeypatch, iso, prices)
+        df = iso.get_lmp_day_ahead_hourly(
+            interval_start,
+            end=interval_start + pd.Timedelta(hours=1),
+        )
+        assert df.columns.tolist() == TestCAISO.lmp_cols
+        assert df["LMP"].tolist() == [45.0]
+        assert df["GHG"].isna().tolist() == [True]
 
     def test_tie_flows_real_time_stops_at_the_requested_end(
         self,
