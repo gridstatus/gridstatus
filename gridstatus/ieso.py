@@ -3808,6 +3808,9 @@ class IESO(ISOBase):
 
     def _read_load_zonal_file(self, url: str) -> pd.DataFrame:
         df = self._read_csv(url, skiprows=3, parse_dates=["Date"])
+        if df.empty:
+            # On January 1 IESO posts the new year's file with a header and no rows
+            raise NoDataFoundException(f"IESO's file has no rows yet: {url}")
 
         interval_start = df["Date"] + pd.to_timedelta(df["Hour"] - 1, unit="h")
         interval_length = pd.Timedelta(hours=1)

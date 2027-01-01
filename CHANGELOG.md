@@ -104,6 +104,7 @@
 * `get_lmp_predispatch_hourly`, `get_lmp_predispatch_hourly_virtual_zonal`, `get_lmp_predispatch_hourly_intertie`, `get_lmp_predispatch_hourly_ontario_zonal`, the four solar and wind forecast methods with `vintage="all"`, `get_shadow_prices_real_time_5_min` and `get_shadow_prices_day_ahead_hourly` raise the error when one of the listed files fails. They logged it and returned the other files, so a publication went missing without an error.
 * `get_resource_adequacy_report` with `vintage="all"` retries a file whose connection drops and raises when a file fails. The retry asked for the same failed result again, and the file was then skipped.
 * `get_resource_adequacy_report_by_last_modified` raises when a report can't be fetched or parsed instead of skipping it and returning the later reports.
+* `get_load_zonal_5_min` and `get_load_zonal_hourly` read a range that reaches a year whose file IESO has posted with a header and no rows (the 5-minute file on January 1). It raised `UFuncTypeError`.
 
 #### ISONE
 * `ISONE.get_load_forecast` returns both days on the day clocks go back, returns each hour of a range once, and excludes the end date.
@@ -139,6 +140,7 @@
 * `MISOAPI` ancillary service price methods return only the requested range with `use_daily_requests=True`.
 * `get_subregional_power_balance_constraints_day_ahead_hourly` and `get_subregional_power_balance_constraints_real_time_5_min` return no rows on a day with no binding constraints, instead of raising `KeyError`.
 * `get_reserve_product_binding_constraints_day_ahead_hourly` and `get_reserve_product_binding_constraints_real_time_5_min` return no rows on a day with no binding constraints, instead of one empty row or `KeyError`. The day-ahead method no longer prints the report.
+* `get_binding_constraints_supplemental` returns no rows for a report that holds only a blank row and the disclaimer, as on 2027-01-01. It raised `IntCastingNaNError`.
 
 #### NYISO
 * `get_interconnection_queue` again returns the developer, zone, status and proposed dates of active projects, whose columns NYISO renamed.

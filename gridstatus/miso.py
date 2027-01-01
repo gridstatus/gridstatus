@@ -1343,9 +1343,11 @@ class MISO(ISOBase):
             continuation.columns = data.columns
             sheets.append(continuation)
         data = pd.concat(sheets, ignore_index=True)
-        # The final sheet ends with MISO's disclaimer, not another constraint.
+        # The final sheet ends with MISO's disclaimer, not another constraint. A
+        # report with no constraints holds one blank row and the disclaimer.
         data = data.loc[
-            ~data["Constraint ID"]
+            data["Constraint ID"].notna()
+            & ~data["Constraint ID"]
             .astype(str)
             .str.startswith("MISO MAKES NO REPRESENTATIONS")
         ].copy()

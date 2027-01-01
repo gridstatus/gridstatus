@@ -1197,6 +1197,36 @@ class TestMISO(BaseTestISO):
         # Constraint IDs can refer to multiple equipment/flowgate rows.
         assert len(df.loc[df["Constraint ID"] == 429810]) == 2
 
+    def test_get_binding_constraints_supplemental_report_with_no_constraints(self):
+        # MISO's report for 2027-01-01 holds a blank row and the disclaimer
+        with miso_vcr.use_cassette(
+            "test_miso_supplemental_no_constraints_20270101.yaml",
+        ):
+            df = self.iso.get_binding_constraints_supplemental(
+                "2027-01-01",
+                error="raise",
+            )
+        assert df.empty
+        assert df.columns.tolist() == [
+            "Date",
+            "Constraint ID",
+            "Constraint Name",
+            "Contingency Name",
+            "Constraint Type",
+            "Flowgate Name",
+            "Device Type",
+            "Key1",
+            "Key2",
+            "Key3",
+            "Direction",
+            "From Area",
+            "To Area",
+            "From Station",
+            "To Station",
+            "From KV",
+            "To KV",
+        ]
+
     def test_get_binding_constraints_supplemental_xlsx_fallback(self):
         data = pd.DataFrame(
             [

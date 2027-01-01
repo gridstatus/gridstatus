@@ -2298,7 +2298,13 @@ class TestIESO(BaseTestISO):
             pd.date_range(start, end, freq="5min", inclusive="left"),
         )
 
-    def _write_load_zonal_file(self, directory, report: str, year: int) -> None:
+    def _write_load_zonal_file(
+        self,
+        directory,
+        report: str,
+        year: int,
+        with_rows: bool = True,
+    ) -> None:
         """The first and last day of a year in IESO's layout, with the year as load."""
         zones = (
             "NORTHWEST,NORTHEAST,OTTAWA,EAST,TORONTO,ESSA,BRUCE,SOUTHWEST,NIAGARA,WEST"
@@ -2317,7 +2323,9 @@ class TestIESO(BaseTestISO):
         ]
         (directory / report).mkdir(exist_ok=True)
         (directory / report / f"PUB_{report}_{year}.csv").write_text(
-            "\n".join(["Title", " CREATED AT ", f"FOR {year}", header, *rows]),
+            "\n".join(
+                ["Title", " CREATED AT ", f"FOR {year}", header, *(rows * with_rows)],
+            ),
         )
 
     @pytest.mark.parametrize(
@@ -2343,6 +2351,12 @@ class TestIESO(BaseTestISO):
         self._write_load_zonal_file(public_reports, report, 2025)
 
         # Early on January 1, IESO has no file for the new year
+        data = get_load(start, end=end)
+        self._check_load_zonal(data, minutes)
+        assert data["Interval Start"].tolist() == list(intervals[intervals < new_year])
+
+        # Later on January 1, the new year's file is there with a header and no rows
+        self._write_load_zonal_file(public_reports, report, 2026, with_rows=False)
         data = get_load(start, end=end)
         self._check_load_zonal(data, minutes)
         assert data["Interval Start"].tolist() == list(intervals[intervals < new_year])
